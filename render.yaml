@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: bnx-ai-studio
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GITHUB_TOKEN_APK
+        sync: false
+      - key: REPLICATE_API_TOKEN
+        sync: false
+      - key: HF_TOKEN
+        sync: false

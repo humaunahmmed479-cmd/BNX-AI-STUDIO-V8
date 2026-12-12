@@ -1,0 +1,1252 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import JSZip from 'jszip';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import {
+  generateGitHubApkWorkflow,
+  generateGitHubFfmpegWorkflow,
+  generateNativeAndroidProject,
+  sanitizePackageId,
+} from './src/lib/androidTemplate.ts';
+
+const PORT = Number(process.env.PORT) || 3000;
+const APK_CACHE_DIR = path.join(os.tmpdir(), 'bnx-apk-cache');
+
+const ALLOWED_MODELS = new Set([
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-4-neon',
+  'gemini-4-carbon',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-3.1-pro-preview',
+]);
+
+function ensureCacheDir(): void {
+  if (!fs.existsSync(APK_CACHE_DIR)) {
+    fs.mkdirSync(APK_CACHE_DIR, { recursive: true });
+  }
+}
+
+function createAiClient() {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function resolveModel(requestedModel?: string): string {
+  const clean = typeof requestedModel === 'string' ? requestedModel.trim() : '';
+  if (ALLOWED_MODELS.has(clean)) return clean;
+  if (clean && /^(gemini-2\.5|gemini-3|gemini-4)/.test(clean)) return clean;
+  return 'gemini-4-hydrogen';
+}
+
+function mapThinkingLevel(levelRaw?: string, model?: string): ThinkingLevel | undefined {
+  if (!model) return undefined;
+  const isGemini4 = model.startsWith('gemini-4-');
+  const isGemini3Pro = model.startsWith('gemini-3.1-pro');
+  if (!isGemini4 && !isGemini3Pro) {
+    return undefined;
+  }
+  const normalized = (levelRaw || 'HIGH').toUpperCase();
+  if (normalized === 'XHIGH' || normalized === 'TURBO') {
+    if (model === 'gemini-4-hydrogen' || model === 'gemini-4-neon') {
+      return ThinkingLevel.XHIGH;
+    }
+    return ThinkingLevel.HIGH;
+  }
+  if (normalized === 'LOW') return ThinkingLevel.LOW;
+  if (normalized === 'MEDIUM' || normalized === 'NORMAL') return ThinkingLevel.MEDIUM;
+  return ThinkingLevel.HIGH;
+}
+
+function isUnsafePrompt(prompt: string): string | null {
+  const lower = prompt.toLowerCase();
+  if (
+    /\b(keylogger|ransomware|stealer|phishing kit|spyware|trojan|credential dump|ddos tool)\b/i.test(
+      lower
+    )
+  ) {
+    return 'নিরাপত্তা নীতির কারণে ম্যালওয়্যার, ফিশিং বা তথ্য চুরির কোড তৈরি করা সম্ভব নয়।';
+  }
+  if (
+    /\b(non[- ]consensual|deepfake|face swap celebrity|fake nude|undress)\b/i.test(lower)
+  ) {
+    return 'অনুমতিহীন বাস্তব ব্যক্তির চেহারা পরিবর্তন বা প্রতারণামূলক ডিপফেক কনটেন্ট তৈরি করা অনুমোদিত নয়।';
+  }
+  return null;
+}
+
+interface ChatTurnInput {
+  prompt: string;
+  response: string;
+}
+
+interface GroundingSourceItem {
+  title: string;
+  uri: string;
+}
+
+function buildConversationContents(history: ChatTurnInput[], prompt: string) {
+  const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+  for (const turn of history.slice(-10)) {
+    if (turn.prompt && turn.response) {
+      contents.push({ role: 'user', parts: [{ text: turn.prompt }] });
+      contents.push({ role: 'model', parts: [{ text: turn.response }] });
+    }
+  }
+  contents.push({ role: 'user', parts: [{ text: prompt }] });
+  return contents;
+}
+
+function extractGroundingSources(chunkOrResponse: unknown): GroundingSourceItem[] {
+  const results: GroundingSourceItem[] = [];
+  try {
+    const resp = chunkOrResponse as {
+      candidates?: Array<{
+        groundingMetadata?: {
+          groundingChunks?: Array<{
+            web?: { uri?: string; title?: string };
+          }>;
+        };
+      }>;
+    };
+    const chunks = resp?.candidates?.[0]?.groundingMetadata?.groundingChunks;
+    if (Array.isArray(chunks)) {
+      for (const c of chunks) {
+        const uri = c?.web?.uri?.trim();
+        if (uri && /^https?:\/\//i.test(uri)) {
+          results.push({
+            title: (c?.web?.title || uri).trim(),
+            uri,
+          });
+        }
+      }
+    }
+  } catch {
+    // ignore malformed metadata
+  }
+  return results;
+}
+
+function mergeSources(existing: GroundingSourceItem[], incoming: GroundingSourceItem[]): GroundingSourceItem[] {
+  const seen = new Set(existing.map((s) => s.uri));
+  const out = [...existing];
+  for (const item of incoming) {
+    if (!seen.has(item.uri)) {
+      seen.add(item.uri);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function parseRepoSlug(rawRepo: unknown): { owner: string; repo: string; full: string } | null {
+  const cleaned = String(rawRepo || '')
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/^\/+|\/+$/g, '');
+  const match = /^([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)$/.exec(cleaned);
+  if (!match) return null;
+  return { owner: match[1], repo: match[2], full: `${match[1]}/${match[2]}` };
+}
+
+function getGithubToken(): string {
+  return (process.env.GITHUB_TOKEN_APK || '').trim();
+}
+
+async function githubFetch(
+  apiPath: string,
+  token: string,
+  init: RequestInit = {}
+): Promise<Response> {
+  const url = apiPath.startsWith('http') ? apiPath : `https://api.github.com${apiPath}`;
+  return fetch(url, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'BNX-AI-Studio-APK-Factory',
+      ...(init.headers || {}),
+    },
+  });
+}
+
+function redactSecrets(text: string): string {
+  return text
+    .replace(/gh[pousr]_[A-Za-z0-9_]+/g, '[REDACTED_GITHUB_TOKEN]')
+    .replace(/AIza[0-9A-Za-z\-_]{20,}/g, '[REDACTED_KEY]');
+}
+
+async function commitFilesToGithub(params: {
+  owner: string;
+  repo: string;
+  token: string;
+  message: string;
+  files: Array<{ path: string; content: string | Buffer }>;
+}) {
+  const { owner, repo, token, message, files } = params;
+  const repoResp = await githubFetch(`/repos/${owner}/${repo}`, token);
+  if (!repoResp.ok) {
+    const errText = await repoResp.text();
+    throw new Error(`GitHub repo access failed (${repoResp.status}): ${redactSecrets(errText)}`);
+  }
+  const repoInfo = (await repoResp.json()) as { default_branch?: string };
+  const branch = repoInfo.default_branch || 'main';
+
+  const refResp = await githubFetch(`/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(branch)}`, token);
+  if (!refResp.ok) {
+    throw new Error(
+      `Could not read branch "${branch}" (${refResp.status}). Initialize the GitHub repository with at least one file (like README.md) first.`
+    );
+  }
+  const refData = (await refResp.json()) as { object: { sha: string } };
+  const headCommitSha = refData.object.sha;
+
+  const commitResp = await githubFetch(`/repos/${owner}/${repo}/git/commits/${headCommitSha}`, token);
+  if (!commitResp.ok) {
+    throw new Error(`Failed reading HEAD commit (${commitResp.status}).`);
+  }
+  const commitData = (await commitResp.json()) as { tree: { sha: string } };
+  const baseTreeSha = commitData.tree.sha;
+
+  const treeEntries: Array<{ path: string; mode: string; type: 'blob'; sha: string }> = [];
+
+  for (const file of files) {
+    const isBuffer = Buffer.isBuffer(file.content);
+    const blobResp = await githubFetch(`/repos/${owner}/${repo}/git/blobs`, token, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        content: isBuffer
+          ? (file.content as Buffer).toString('base64')
+          : Buffer.from(String(file.content), 'utf8').toString('base64'),
+        encoding: 'base64',
+      }),
+    });
+    if (!blobResp.ok) {
+      const errText = await blobResp.text();
+      throw new Error(`Failed creating blob for ${file.path}: ${redactSecrets(errText)}`);
+    }
+    const blobJson = (await blobResp.json()) as { sha: string };
+    const mode = file.path.endsWith('/gradlew') || file.path === 'gradlew' ? '100755' : '100644';
+    treeEntries.push({
+      path: file.path,
+      mode,
+      type: 'blob',
+      sha: blobJson.sha,
+    });
+  }
+
+  const newTreeResp = await githubFetch(`/repos/${owner}/${repo}/git/trees`, token, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      base_tree: baseTreeSha,
+      tree: treeEntries,
+    }),
+  });
+  if (!newTreeResp.ok) {
+    const errText = await newTreeResp.text();
+    throw new Error(`Failed creating git tree: ${redactSecrets(errText)}`);
+  }
+  const newTreeJson = (await newTreeResp.json()) as { sha: string };
+
+  const createCommitResp = await githubFetch(`/repos/${owner}/${repo}/git/commits`, token, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      message,
+      tree: newTreeJson.sha,
+      parents: [headCommitSha],
+    }),
+  });
+  if (!createCommitResp.ok) {
+    const errText = await createCommitResp.text();
+    throw new Error(`Failed creating commit: ${redactSecrets(errText)}`);
+  }
+  const newCommitJson = (await createCommitResp.json()) as { sha: string };
+
+  const updateRefResp = await githubFetch(
+    `/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(branch)}`,
+    token,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sha: newCommitJson.sha }),
+    }
+  );
+  if (!updateRefResp.ok) {
+    const errText = await updateRefResp.text();
+    throw new Error(`Failed updating branch ref: ${redactSecrets(errText)}`);
+  }
+
+  return { branch, commitSha: newCommitJson.sha };
+}
+
+async function startServer() {
+  ensureCacheDir();
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '6mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      hasApiKey: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+      hasGithubToken: Boolean(getGithubToken()),
+      hasReplicateToken: Boolean((process.env.REPLICATE_API_TOKEN || '').trim()),
+      hasHfToken: Boolean((process.env.HF_TOKEN || '').trim()),
+      cacheDir: APK_CACHE_DIR,
+    });
+  });
+
+  app.post('/api/chat/stream', async (req, res) => {
+    const ai = createAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key (GEMINI_API_KEY) Settings > Secrets-এ সেট করা নেই।',
+      });
+      return;
+    }
+
+    const {
+      prompt,
+      history = [],
+      systemInstruction,
+      thinkingLevel,
+      model,
+      enableWebSearch = true,
+    } = req.body || {};
+
+    if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
+      res.status(400).json({ error: 'Prompt is required.' });
+      return;
+    }
+
+    const safetyError = isUnsafePrompt(prompt);
+    if (safetyError) {
+      res.status(400).json({ error: safetyError });
+      return;
+    }
+
+    const selectedModel = resolveModel(model);
+    const resolvedThinking = mapThinkingLevel(thinkingLevel, selectedModel);
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const startTime = Date.now();
+    const contents = buildConversationContents(Array.isArray(history) ? history : [], prompt.trim());
+
+    const buildConfig = (useTools: boolean) => {
+      const cfg: Record<string, unknown> = {};
+      if (systemInstruction && typeof systemInstruction === 'string') {
+        cfg.systemInstruction = systemInstruction;
+      }
+      if (resolvedThinking) {
+        cfg.thinkingConfig = { thinkingLevel: resolvedThinking };
+      }
+      if (useTools && enableWebSearch) {
+        cfg.tools = [{ googleSearch: {} }, { urlContext: {} }];
+      }
+      return cfg;
+    };
+
+    try {
+      let stream;
+      try {
+        stream = await ai.models.generateContentStream({
+          model: selectedModel,
+          contents,
+          config: buildConfig(true),
+        });
+      } catch (firstErr) {
+        if (enableWebSearch) {
+          stream = await ai.models.generateContentStream({
+            model: selectedModel,
+            contents,
+            config: buildConfig(false),
+          });
+        } else {
+          throw firstErr;
+        }
+      }
+
+      let collectedSources: GroundingSourceItem[] = [];
+
+      for await (const chunk of stream) {
+        const chunkSources = extractGroundingSources(chunk);
+        if (chunkSources.length > 0) {
+          collectedSources = mergeSources(collectedSources, chunkSources);
+        }
+        const text = chunk.text;
+        if (text) {
+          res.write(`data: ${JSON.stringify({ text })}\n\n`);
+        }
+      }
+
+      if (collectedSources.length > 0) {
+        res.write(`data: ${JSON.stringify({ sources: collectedSources })}\n\n`);
+      }
+
+      res.write(
+        `data: ${JSON.stringify({
+          done: true,
+          ms: Date.now() - startTime,
+          model: selectedModel,
+          sources: collectedSources,
+        })}\n\n`
+      );
+      res.end();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to generate AI response.';
+      res.write(`data: ${JSON.stringify({ error: message })}\n\n`);
+      res.end();
+    }
+  });
+
+  app.post('/api/chat/generate', async (req, res) => {
+    const ai = createAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured in Settings > Secrets (GEMINI_API_KEY).',
+      });
+      return;
+    }
+
+    const {
+      prompt,
+      history = [],
+      systemInstruction,
+      thinkingLevel,
+      model,
+      enableWebSearch = true,
+    } = req.body || {};
+
+    if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
+      res.status(400).json({ error: 'Prompt is required.' });
+      return;
+    }
+
+    const safetyError = isUnsafePrompt(prompt);
+    if (safetyError) {
+      res.status(400).json({ error: safetyError });
+      return;
+    }
+
+    const selectedModel = resolveModel(model);
+    const resolvedThinking = mapThinkingLevel(thinkingLevel, selectedModel);
+    const contents = buildConversationContents(Array.isArray(history) ? history : [], prompt.trim());
+
+    const makeConfig = (useTools: boolean) => {
+      const cfg: Record<string, unknown> = {};
+      if (systemInstruction && typeof systemInstruction === 'string') {
+        cfg.systemInstruction = systemInstruction;
+      }
+      if (resolvedThinking) {
+        cfg.thinkingConfig = { thinkingLevel: resolvedThinking };
+      }
+      if (useTools && enableWebSearch) {
+        cfg.tools = [{ googleSearch: {} }, { urlContext: {} }];
+      }
+      return cfg;
+    };
+
+    try {
+      const startTime = Date.now();
+      let response;
+      try {
+        response = await ai.models.generateContent({
+          model: selectedModel,
+          contents,
+          config: makeConfig(true),
+        });
+      } catch (firstErr) {
+        if (enableWebSearch) {
+          response = await ai.models.generateContent({
+            model: selectedModel,
+            contents,
+            config: makeConfig(false),
+          });
+        } else {
+          throw firstErr;
+        }
+      }
+
+      const sources = extractGroundingSources(response);
+      res.json({
+        text: response.text || '',
+        model: selectedModel,
+        thinkingLevel: resolvedThinking || 'DEFAULT',
+        sources,
+        ms: Date.now() - startTime,
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to generate AI response.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // GitHub Actions APK Factory endpoints
+  app.get('/api/github/config', async (_req, res) => {
+    const token = getGithubToken();
+    if (!token) {
+      res.json({ hasToken: false, username: null });
+      return;
+    }
+    try {
+      const userResp = await githubFetch('/user', token);
+      if (!userResp.ok) {
+        res.json({ hasToken: true, username: null, tokenError: `HTTP ${userResp.status}` });
+        return;
+      }
+      const userJson = (await userResp.json()) as { login?: string };
+      res.json({
+        hasToken: true,
+        username: userJson.login || null,
+        suggestedRepo: userJson.login ? `${userJson.login}/apk-factory` : null,
+      });
+    } catch {
+      res.json({ hasToken: true, username: null });
+    }
+  });
+
+  app.post('/api/github/apk-build', async (req, res) => {
+    const token = getGithubToken();
+    if (!token) {
+      res.status(503).json({
+        error:
+          'GITHUB_TOKEN_APK সার্ভার সিক্রেটে সেট করা নেই। Settings > Secrets-এ GITHUB_TOKEN_APK যোগ করে আবার চেষ্টা করুন।',
+      });
+      return;
+    }
+
+    const {
+      repo,
+      appName = 'BNX AI Studio',
+      packageId = 'com.bnx.aistudio',
+      versionName = '1.0.0',
+      versionCode = 1,
+      targetSdk = 35,
+      defaultThinkingLevel = 'HIGH',
+      templateStyle = 'compose',
+      embeddedHtml = '',
+      projectNotes = '',
+    } = req.body || {};
+
+    const parsedRepo = parseRepoSlug(repo);
+    if (!parsedRepo) {
+      res.status(400).json({
+        error: 'সঠিক GitHub রিপোজিটরি নাম দিন (যেমন: username/apk-factory)।',
+      });
+      return;
+    }
+
+    const cleanName = String(appName).trim() || 'BNX AI Studio';
+    const slug =
+      cleanName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'bnx_app';
+    const appDir = `apps/${slug}`;
+    const safePkg = sanitizePackageId(String(packageId));
+
+    try {
+      // Check existing versionCode in repo to safely increment on updates
+      let nextVersionCode = Math.max(1, Number(versionCode) || 1);
+      const existingGradleResp = await githubFetch(
+        `/repos/${parsedRepo.owner}/${parsedRepo.repo}/contents/${appDir}/app/build.gradle.kts`,
+        token
+      );
+      if (existingGradleResp.ok) {
+        const existingJson = (await existingGradleResp.json()) as { content?: string };
+        if (existingJson.content) {
+          const decoded = Buffer.from(existingJson.content, 'base64').toString('utf8');
+          const m = /versionCode\s*=\s*(\d+)/.exec(decoded);
+          if (m) {
+            const prevCode = Number(m[1]);
+            if (prevCode >= nextVersionCode) {
+              nextVersionCode = prevCode + 1;
+            }
+          }
+        }
+      }
+
+      const generatedFiles = generateNativeAndroidProject({
+        appName: cleanName,
+        packageId: safePkg,
+        versionName: String(versionName || '1.0.0'),
+        versionCode: nextVersionCode,
+        targetSdk: Number(targetSdk) || 35,
+        defaultThinkingLevel,
+        templateStyle: templateStyle === 'webview' ? 'webview' : 'compose',
+        embeddedHtml: typeof embeddedHtml === 'string' && embeddedHtml.trim() ? embeddedHtml : undefined,
+        projectNotes: typeof projectNotes === 'string' ? projectNotes : undefined,
+      });
+
+      const commitPayload: Array<{ path: string; content: string | Buffer }> = generatedFiles.map(
+        (f) => ({
+          path: `${appDir}/${f.path}`,
+          content: f.content,
+        })
+      );
+
+      const appIconPath = path.resolve(process.cwd(), 'public/pwa-192x192.png');
+      if (fs.existsSync(appIconPath)) {
+        const iconBytes = fs.readFileSync(appIconPath);
+        for (const folder of [
+          'app/src/main/res/mipmap-mdpi',
+          'app/src/main/res/mipmap-hdpi',
+          'app/src/main/res/mipmap-xhdpi',
+        ]) {
+          commitPayload.push({ path: `${appDir}/${folder}/ic_launcher.png`, content: iconBytes });
+          commitPayload.push({
+            path: `${appDir}/${folder}/ic_launcher_round.png`,
+            content: iconBytes,
+          });
+        }
+      }
+
+      commitPayload.push({
+        path: '.github/workflows/bnx-apk-build.yml',
+        content: generateGitHubApkWorkflow(),
+      });
+
+      const commitResult = await commitFilesToGithub({
+        owner: parsedRepo.owner,
+        repo: parsedRepo.repo,
+        token,
+        message: `BNX APK Factory: ${cleanName} v${versionName} (${nextVersionCode})`,
+        files: commitPayload,
+      });
+
+      // Dispatch GitHub Actions workflow
+      const dispatchResp = await githubFetch(
+        `/repos/${parsedRepo.owner}/${parsedRepo.repo}/actions/workflows/bnx-apk-build.yml/dispatches`,
+        token,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ref: commitResult.branch,
+            inputs: { app_dir: appDir },
+          }),
+        }
+      );
+
+      if (!dispatchResp.ok) {
+        const errText = await dispatchResp.text();
+        throw new Error(`Workflow dispatch failed (${dispatchResp.status}): ${redactSecrets(errText)}`);
+      }
+
+      res.json({
+        ok: true,
+        repo: parsedRepo.full,
+        branch: commitResult.branch,
+        commitSha: commitResult.commitSha,
+        appDir,
+        versionCode: nextVersionCode,
+        workflowUrl: `https://github.com/${parsedRepo.full}/actions/workflows/bnx-apk-build.yml`,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'GitHub Actions APK push failed.';
+      res.status(500).json({ error: redactSecrets(msg) });
+    }
+  });
+
+  app.get('/api/github/runs', async (req, res) => {
+    const token = getGithubToken();
+    if (!token) {
+      res.status(503).json({ error: 'GITHUB_TOKEN_APK সার্ভার সিক্রেটে সেট করা নেই।' });
+      return;
+    }
+    const parsedRepo = parseRepoSlug(req.query.repo);
+    if (!parsedRepo) {
+      res.status(400).json({ error: 'Invalid repository (expected username/apk-factory).' });
+      return;
+    }
+
+    try {
+      const runsResp = await githubFetch(
+        `/repos/${parsedRepo.owner}/${parsedRepo.repo}/actions/runs?per_page=8`,
+        token
+      );
+      if (!runsResp.ok) {
+        const errText = await runsResp.text();
+        res.status(runsResp.status).json({ error: redactSecrets(errText) });
+        return;
+      }
+      const data = (await runsResp.json()) as {
+        workflow_runs?: Array<{
+          id: number;
+          name: string;
+          status: string;
+          conclusion: string | null;
+          html_url: string;
+          created_at: string;
+          updated_at: string;
+          head_commit?: { message?: string };
+        }>;
+      };
+      const runs = (data.workflow_runs || []).map((r) => ({
+        id: r.id,
+        name: r.name,
+        status: r.status,
+        conclusion: r.conclusion,
+        htmlUrl: r.html_url,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+        commitMessage: r.head_commit?.message || '',
+      }));
+      res.json({ repo: parsedRepo.full, runs });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed fetching GitHub Actions runs.';
+      res.status(500).json({ error: redactSecrets(msg) });
+    }
+  });
+
+  app.get('/api/github/run-details', async (req, res) => {
+    const token = getGithubToken();
+    if (!token) {
+      res.status(503).json({ error: 'GITHUB_TOKEN_APK not configured.' });
+      return;
+    }
+    const parsedRepo = parseRepoSlug(req.query.repo);
+    const runId = Number(req.query.runId);
+    if (!parsedRepo || !Number.isFinite(runId)) {
+      res.status(400).json({ error: 'Invalid repo or runId.' });
+      return;
+    }
+
+    try {
+      const [jobsResp, artifactsResp] = await Promise.all([
+        githubFetch(
+          `/repos/${parsedRepo.owner}/${parsedRepo.repo}/actions/runs/${runId}/jobs`,
+          token
+        ),
+        githubFetch(
+          `/repos/${parsedRepo.owner}/${parsedRepo.repo}/actions/runs/${runId}/artifacts`,
+          token
+        ),
+      ]);
+
+      const jobsJson = jobsResp.ok
+        ? ((await jobsResp.json()) as {
+            jobs?: Array<{
+              id: number;
+              name: string;
+              status: string;
+              conclusion: string | null;
+              steps?: Array<{ name: string; status: string; conclusion: string | null }>;
+            }>;
+          })
+        : { jobs: [] };
+
+      const artifactsJson = artifactsResp.ok
+        ? ((await artifactsResp.json()) as {
+            artifacts?: Array<{ id: number; name: string; size_in_bytes: number; expired: boolean }>;
+          })
+        : { artifacts: [] };
+
+      let errorLogExcerpt = '';
+      const failedJob = (jobsJson.jobs || []).find((j) => j.conclusion === 'failure');
+      if (failedJob) {
+        const logResp = await githubFetch(
+          `/repos/${parsedRepo.owner}/${parsedRepo.repo}/actions/jobs/${failedJob.id}/logs`,
+          token
+        );
+        if (logResp.ok) {
+          const fullLog = await logResp.text();
+          errorLogExcerpt = redactSecrets(fullLog.slice(-6000));
+        }
+      }
+
+      res.json({
+        jobs: jobsJson.jobs || [],
+        artifacts: (artifactsJson.artifacts || []).map((a) => ({
+          id: a.id,
+          name: a.name,
+          sizeBytes: a.size_in_bytes,
+          expired: a.expired,
+          downloadUrl: `/api/github/artifact?repo=${encodeURIComponent(
+            parsedRepo.full
+          )}&artifactId=${a.id}&name=${encodeURIComponent(a.name)}`,
+        })),
+        errorLogExcerpt,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed reading run details.';
+      res.status(500).json({ error: redactSecrets(msg) });
+    }
+  });
+
+  app.get('/api/github/artifact', async (req, res) => {
+    const token = getGithubToken();
+    if (!token) {
+      res.status(503).json({ error: 'GITHUB_TOKEN_APK not configured.' });
+      return;
+    }
+    const parsedRepo = parseRepoSlug(req.query.repo);
+    const artifactId = Number(req.query.artifactId);
+    const rawName = String(req.query.name || 'bnx-apk-artifact').replace(/[^a-zA-Z0-9_-]/g, '_');
+    if (!parsedRepo || !Number.isFinite(artifactId)) {
+      res.status(400).json({ error: 'Invalid repo or artifactId.' });
+      return;
+    }
+
+    try {
+      const zipResp = await githubFetch(
+        `/repos/${parsedRepo.owner}/${parsedRepo.repo}/actions/artifacts/${artifactId}/zip`,
+        token
+      );
+      if (!zipResp.ok) {
+        res.status(zipResp.status).json({ error: `Artifact download failed (${zipResp.status}).` });
+        return;
+      }
+      const arrayBuf = await zipResp.arrayBuffer();
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${rawName}.zip"`);
+      res.send(Buffer.from(arrayBuf));
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Artifact stream failed.';
+      res.status(500).json({ error: redactSecrets(msg) });
+    }
+  });
+
+  app.post('/api/github/auto-fix', async (req, res) => {
+    const token = getGithubToken();
+    const ai = createAiClient();
+    if (!token || !ai) {
+      res.status(503).json({
+        error: 'Auto-fix requires both GITHUB_TOKEN_APK and GEMINI_API_KEY configured in Secrets.',
+      });
+      return;
+    }
+
+    const { repo, appDir, errorLog, attempt = 1 } = req.body || {};
+    const parsedRepo = parseRepoSlug(repo);
+    if (!parsedRepo || !appDir || Number(attempt) > 5) {
+      res.status(400).json({
+        error: Number(attempt) > 5 ? 'সর্বোচ্চ ৫ বার অটো-ফিক্স চেষ্টা সম্পন্ন হয়েছে।' : 'Invalid repo/appDir.',
+      });
+      return;
+    }
+
+    try {
+      const cleanAppDir = String(appDir).replace(/[^a-zA-Z0-9_/-]/g, '');
+      const analysisPrompt = `You are fixing a Gradle Android Kotlin build error inside "${cleanAppDir}".
+Build failure log excerpt:
+\`\`\`
+${String(errorLog || '').slice(-4000)}
+\`\`\`
+Explain in 2 short Bengali sentences what failed, and output any fixed file using exact markers:
+===FILE: relative/path/from/appDir===
+<complete file content>
+===END_FILE===
+Only fix files that actually have compile/gradle errors.`;
+
+      const aiRes = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: analysisPrompt,
+        config: { thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH } },
+      });
+
+      const txt = aiRes.text || '';
+      const filePatches: Array<{ path: string; content: string }> = [];
+      const patchRegex = /===FILE:\s*([^\n=]+?)===\r?\n([\s\S]*?)===END_FILE===/g;
+      let match: RegExpExecArray | null;
+      while ((match = patchRegex.exec(txt)) !== null) {
+        const relPath = match[1].trim().replace(/^\/+/, '');
+        if (!relPath.includes('..')) {
+          filePatches.push({ path: `${cleanAppDir}/${relPath}`, content: match[2] });
+        }
+      }
+
+      if (filePatches.length > 0) {
+        const commitRes = await commitFilesToGithub({
+          owner: parsedRepo.owner,
+          repo: parsedRepo.repo,
+          token,
+          message: `BNX Auto-Fix attempt #${attempt}`,
+          files: filePatches,
+        });
+        await githubFetch(
+          `/repos/${parsedRepo.owner}/${parsedRepo.repo}/actions/workflows/bnx-apk-build.yml/dispatches`,
+          token,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ref: commitRes.branch,
+              inputs: { app_dir: cleanAppDir },
+            }),
+          }
+        );
+      }
+
+      res.json({
+        ok: true,
+        patchedCount: filePatches.length,
+        diagnosis: txt.replace(/===FILE:[\s\S]*?===END_FILE===/g, '').trim(),
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Auto-fix failed.';
+      res.status(500).json({ error: redactSecrets(msg) });
+    }
+  });
+
+  app.post('/api/github/ffmpeg-workflow', async (req, res) => {
+    const token = getGithubToken();
+    const parsedRepo = parseRepoSlug(req.body?.repo);
+    const workflowYaml = generateGitHubFfmpegWorkflow();
+
+    if (!token || !parsedRepo) {
+      res.json({
+        committed: false,
+        reason: !token
+          ? 'GITHUB_TOKEN_APK সেট না থাকায় সরাসরি YAML টেমপ্লেট দেওয়া হলো।'
+          : 'সঠিক repo (username/apk-factory) দিলে সরাসরি GitHub Actions-এ পুশ হবে।',
+        workflowYaml,
+      });
+      return;
+    }
+
+    try {
+      const commitRes = await commitFilesToGithub({
+        owner: parsedRepo.owner,
+        repo: parsedRepo.repo,
+        token,
+        message: 'BNX Studio: Add FFmpeg Heavy Media Pipeline workflow',
+        files: [{ path: '.github/workflows/bnx-media-ffmpeg.yml', content: workflowYaml }],
+      });
+      res.json({
+        committed: true,
+        branch: commitRes.branch,
+        workflowUrl: `https://github.com/${parsedRepo.full}/actions/workflows/bnx-media-ffmpeg.yml`,
+        workflowYaml,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed committing FFmpeg workflow.';
+      res.status(500).json({ error: redactSecrets(msg), workflowYaml });
+    }
+  });
+
+  // Video Character Replace Safety + SAM 2 / FFmpeg Orchestrator
+  app.post('/api/ai/character-replace', async (req, res) => {
+    const {
+      sourceType = 'gameplay',
+      prompt = '',
+      targetPoint = { x: 0.5, y: 0.5 },
+      durationSec = 5,
+      consentConfirmed = false,
+    } = req.body || {};
+
+    if (!consentConfirmed) {
+      res.status(400).json({
+        error:
+          'কাজ শুরু করার আগে নিশ্চিত করুন যে ভিডিওটি আপনার নিজের বা গেমপ্লে/অনুমোদিত কনটেন্ট (কোনো বাস্তব ব্যক্তির অনুমতিহীন ডিপফেক নয়)।',
+      });
+      return;
+    }
+
+    const safetyError = isUnsafePrompt(String(prompt));
+    if (safetyError) {
+      res.status(400).json({ error: safetyError });
+      return;
+    }
+
+    const replicateToken = (process.env.REPLICATE_API_TOKEN || '').trim();
+    const hfToken = (process.env.HF_TOKEN || '').trim();
+
+    const ffmpegAndSam2Script = `# BNX AI STUDIO — Safe Video Character Replace Pipeline (${sourceType})
+# 1) ৫ সেকেন্ডের শর্ট প্রিভিউ ক্লিপ কেটে ফ্রেম ও অডিও আলাদা করুন:
+ffmpeg -y -i input_video.mp4 -t ${Math.min(10, Math.max(2, Number(durationSec) || 5))} -vf "fps=24,scale=720:-2" frames/frame_%04d.png -vn -c:a copy original_audio.aac
+
+# 2) প্রথম ফ্রেমে চিহ্নিত কো-অর্ডিনেট: x=${Number(targetPoint?.x ?? 0.5).toFixed(3)}, y=${Number(targetPoint?.y ?? 0.5).toFixed(3)}
+# SAM 2 ট্র্যাকিং + ইনপেইন্টিং / ক্যারেক্টার রিপ্লেস প্রম্পট:
+# Prompt: ${String(prompt).replace(/\n/g, ' ').slice(0, 180)}
+
+# 3) প্রক্রিয়াজাত ফ্রেম ও মূল অডিও একসাথে যোগ করুন:
+ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v libx264 -pix_fmt yuv420p -c:a copy -shortest output_replaced.mp4`;
+
+    if (!replicateToken && !hfToken) {
+      res.json({
+        mode: 'blueprint_ready',
+        hasCloudVideoToken: false,
+        message:
+          'এই সার্ভারে এখনো REPLICATE_API_TOKEN বা HF_TOKEN সেট করা নেই, তাই সরাসরি ক্লাউড SAM 2 রেন্ডার চালানো হয়নি। নিচে আপনার চিহ্নিত পয়েন্ট অনুযায়ী FFmpeg + SAM 2 পাইপলাইন তৈরি করে দেওয়া হলো এবং Settings > Secrets-এ টোকেন দিলে ক্লাউড রান চালু হবে।',
+        script: ffmpegAndSam2Script,
+      });
+      return;
+    }
+
+    res.json({
+      mode: 'cloud_configured',
+      hasCloudVideoToken: true,
+      provider: replicateToken ? 'Replicate (SAM 2 + Inpaint)' : 'Hugging Face Inference',
+      message: `আপনার চিহ্নিত কো-অর্ডিনেট (${Number(targetPoint?.x ?? 0.5).toFixed(2)}, ${Number(
+        targetPoint?.y ?? 0.5
+      ).toFixed(2)}) ও প্রম্পট অনুযায়ী পাইপলাইন কনফিগার করা হয়েছে। প্রথমে ৫ সেকেন্ডের প্রিভিউ ক্লিপ টেস্ট করুন।`,
+      script: ffmpegAndSam2Script,
+    });
+  });
+
+  // Local OS Cache Android ZIP Packaging
+  app.post('/api/android/package', async (req, res) => {
+    const startTime = Date.now();
+    try {
+      ensureCacheDir();
+      const {
+        appName = 'BNX AI Studio',
+        packageId = 'com.bnx.aistudio',
+        versionName = '1.0.0',
+        versionCode = 1,
+        targetSdk = 35,
+        defaultThinkingLevel = 'HIGH',
+        templateStyle = 'compose',
+        embeddedHtml = '',
+        projectNotes = '',
+      } = req.body || {};
+
+      const safePkg = sanitizePackageId(String(packageId));
+      const cleanName = String(appName).trim() || 'BNX AI Studio';
+      const safeFileBase = cleanName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'BNX_App';
+      const buildId = `bnx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const buildDir = path.join(APK_CACHE_DIR, buildId);
+
+      const files = generateNativeAndroidProject({
+        appName: cleanName,
+        packageId: safePkg,
+        versionName: String(versionName || '1.0.0'),
+        versionCode: Number(versionCode) || 1,
+        targetSdk: Number(targetSdk) || 35,
+        defaultThinkingLevel,
+        templateStyle: templateStyle === 'webview' ? 'webview' : 'compose',
+        embeddedHtml: typeof embeddedHtml === 'string' && embeddedHtml.trim() ? embeddedHtml : undefined,
+        projectNotes: typeof projectNotes === 'string' ? projectNotes : undefined,
+      });
+
+      const zip = new JSZip();
+      for (const file of files) {
+        const target = path.join(buildDir, file.path);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, file.content, 'utf8');
+        zip.file(file.path, file.content);
+      }
+
+      zip.file('.github/workflows/bnx-apk-build.yml', generateGitHubApkWorkflow());
+
+      const appIconPath = path.resolve(process.cwd(), 'public/pwa-192x192.png');
+      if (fs.existsSync(appIconPath)) {
+        const iconBytes = fs.readFileSync(appIconPath);
+        const mipmapFolders = [
+          'app/src/main/res/mipmap-mdpi',
+          'app/src/main/res/mipmap-hdpi',
+          'app/src/main/res/mipmap-xhdpi',
+          'app/src/main/res/mipmap-xxhdpi',
+          'app/src/main/res/mipmap-xxxhdpi',
+        ];
+        for (const folder of mipmapFolders) {
+          fs.mkdirSync(path.join(buildDir, folder), { recursive: true });
+          fs.writeFileSync(path.join(buildDir, folder, 'ic_launcher.png'), iconBytes);
+          fs.writeFileSync(path.join(buildDir, folder, 'ic_launcher_round.png'), iconBytes);
+          zip.file(`${folder}/ic_launcher.png`, iconBytes);
+          zip.file(`${folder}/ic_launcher_round.png`, iconBytes);
+        }
+      }
+
+      const zipName = `${safeFileBase}_v${String(versionName || '1.0.0').replace(/[^a-zA-Z0-9._-]/g, '')}_android_studio.zip`;
+      const zipPath = path.join(APK_CACHE_DIR, `${buildId}.zip`);
+      const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+      fs.writeFileSync(zipPath, zipBuffer);
+
+      const meta = {
+        buildId,
+        appName: cleanName,
+        packageId: safePkg,
+        versionName: String(versionName || '1.0.0'),
+        targetSdk: Number(targetSdk) || 35,
+        zipName,
+        sizeBytes: zipBuffer.length,
+        createdAt: new Date().toISOString(),
+        cachePath: buildDir,
+      };
+      fs.writeFileSync(path.join(APK_CACHE_DIR, `${buildId}.meta.json`), JSON.stringify(meta, null, 2), 'utf8');
+
+      res.json({
+        ...meta,
+        filesCount: files.length + 1,
+        files: files.map((f) => ({ path: f.path, size: Buffer.byteLength(f.content, 'utf8') })),
+        tookMs: Date.now() - startTime,
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to package Android project in cache.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.get('/api/android/cache', (_req, res) => {
+    try {
+      ensureCacheDir();
+      const entries = fs.readdirSync(APK_CACHE_DIR);
+      const builds = entries
+        .filter((name) => name.endsWith('.meta.json'))
+        .map((name) => {
+          try {
+            return JSON.parse(fs.readFileSync(path.join(APK_CACHE_DIR, name), 'utf8'));
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean)
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+      res.json({ cacheDir: APK_CACHE_DIR, builds });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to read build cache.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.delete('/api/android/cache', (_req, res) => {
+    try {
+      if (fs.existsSync(APK_CACHE_DIR)) {
+        fs.rmSync(APK_CACHE_DIR, { recursive: true, force: true });
+      }
+      ensureCacheDir();
+      res.json({ cleared: true });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to clear cache.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.get('/api/android/download/:buildId', (req, res) => {
+    const buildId = String(req.params.buildId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!buildId) {
+      res.status(400).json({ error: 'Invalid build ID.' });
+      return;
+    }
+    const zipPath = path.join(APK_CACHE_DIR, `${buildId}.zip`);
+    const metaPath = path.join(APK_CACHE_DIR, `${buildId}.meta.json`);
+    if (!fs.existsSync(zipPath)) {
+      res.status(404).json({ error: 'Cached build package not found.' });
+      return;
+    }
+    let downloadName = `${buildId}.zip`;
+    if (fs.existsSync(metaPath)) {
+      try {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        if (meta.zipName) downloadName = meta.zipName;
+      } catch {
+        // use fallback filename
+      }
+    }
+    res.download(zipPath, downloadName);
+  });
+
+  app.get('/api/android/direct-download', async (req, res) => {
+    try {
+      ensureCacheDir();
+      const appName = String(req.query.appName || 'BNX AI Studio').trim() || 'BNX AI Studio';
+      const packageId = sanitizePackageId(String(req.query.packageId || 'com.bnx.aistudio'));
+      const versionName = String(req.query.versionName || '1.0.0');
+      const targetSdk = Number(req.query.targetSdk) || 35;
+      const safeFileBase = appName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'BNX_App';
+      const zipName = `${safeFileBase}_Android_Source.zip`;
+
+      const files = generateNativeAndroidProject({
+        appName,
+        packageId,
+        versionName,
+        versionCode: 1,
+        targetSdk,
+        defaultThinkingLevel: 'HIGH',
+      });
+
+      const zip = new JSZip();
+      for (const file of files) {
+        zip.file(file.path, file.content);
+      }
+      zip.file('.github/workflows/bnx-apk-build.yml', generateGitHubApkWorkflow());
+
+      const appIconPath = path.resolve(process.cwd(), 'public/pwa-192x192.png');
+      if (fs.existsSync(appIconPath)) {
+        const iconBytes = fs.readFileSync(appIconPath);
+        for (const folder of [
+          'app/src/main/res/mipmap-mdpi',
+          'app/src/main/res/mipmap-hdpi',
+          'app/src/main/res/mipmap-xhdpi',
+          'app/src/main/res/mipmap-xxhdpi',
+          'app/src/main/res/mipmap-xxxhdpi',
+        ]) {
+          zip.file(`${folder}/ic_launcher.png`, iconBytes);
+          zip.file(`${folder}/ic_launcher_round.png`, iconBytes);
+        }
+      }
+
+      const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+      const cachedPath = path.join(APK_CACHE_DIR, zipName);
+      fs.writeFileSync(cachedPath, zipBuffer);
+      res.download(cachedPath, zipName);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to prepare source download.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.get(['/api/android/download-apk', '/BNX_AI_STUDIO.apk'], (req, res) => {
+    const apkPath = path.resolve(process.cwd(), 'BNX_AI_STUDIO.apk');
+    if (!fs.existsSync(apkPath)) {
+      res.status(404).json({ error: 'Compiled APK not found in root folder.' });
+      return;
+    }
+    const rawName = String(req.query.appName || 'BNX_AI_STUDIO').trim() || 'BNX_AI_STUDIO';
+    const safeName = rawName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'BNX_AI_STUDIO';
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.download(apkPath, `${safeName}.apk`);
+  });
+
+  // Unknown API routes return clean JSON 404
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`BNX AI Studio server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();

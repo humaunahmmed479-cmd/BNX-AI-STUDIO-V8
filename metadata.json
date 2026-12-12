@@ -1,0 +1,6 @@
+{
+  "name": "BNX AI STUDIO",
+  "description": "High-thinking AI studio and native Android APK project architect with live preview, code extraction, and cache-based build packaging.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,151 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: "Outfit", "Plus Jakarta Sans", sans-serif;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+}
+
+@keyframes spinSlow {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes spinReverse {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+@keyframes pulseCore {
+  0%,
+  100% {
+    transform: scale(0.88);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+}
+
+@keyframes floatOrb {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes waveBar {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes shimmerSlide {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+.animate-spin-slow {
+  animation: spinSlow 2.6s linear infinite;
+}
+
+.animate-spin-fast {
+  animation: spinSlow 1.15s linear infinite;
+}
+
+.animate-spin-reverse {
+  animation: spinReverse 1.75s linear infinite;
+}
+
+.animate-pulse-core {
+  animation: pulseCore 1.5s ease-in-out infinite;
+}
+
+.animate-float-orb {
+  animation: floatOrb 2.8s ease-in-out infinite;
+}
+
+.animate-shimmer {
+  background-size: 200% 100%;
+  animation: shimmerSlide 4s linear infinite;
+}
+
+.animate-wave-1 {
+  animation: waveBar 1s ease-in-out infinite;
+}
+.animate-wave-2 {
+  animation: waveBar 1s ease-in-out 0.14s infinite;
+}
+.animate-wave-3 {
+  animation: waveBar 1s ease-in-out 0.28s infinite;
+}
+.animate-wave-4 {
+  animation: waveBar 1s ease-in-out 0.42s infinite;
+}
+.animate-wave-5 {
+  animation: waveBar 1s ease-in-out 0.56s infinite;
+}
+
+.bg-circuit-grid {
+  background-image:
+    linear-gradient(rgba(34, 211, 238, 0.055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 211, 238, 0.055) 1px, transparent 1px);
+  background-size: 38px 38px;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin-slow,
+  .animate-spin-fast,
+  .animate-spin-reverse,
+  .animate-pulse-core,
+  .animate-float-orb,
+  .animate-shimmer,
+  .animate-wave-1,
+  .animate-wave-2,
+  .animate-wave-3,
+  .animate-wave-4,
+  .animate-wave-5 {
+    animation: none !important;
+  }
+}
