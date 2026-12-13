@@ -21,6 +21,9 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface ProjectsViewProps {
+  isAdmin: boolean;
+  adminEmail?: string;
+  adminUid?: string;
   apkCfg: ApkConfig;
   githubRepo: string;
   projectNotes: string;
@@ -62,6 +65,9 @@ interface GithubArtifactItem {
 }
 
 export const ProjectsView: React.FC<ProjectsViewProps> = ({
+  isAdmin,
+  adminEmail,
+  adminUid,
   apkCfg,
   githubRepo,
   projectNotes,
@@ -87,9 +93,12 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [confirmClearProjects, setConfirmClearProjects] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // GitHub Actions APK Factory State
+  // GitHub Actions APK Factory State (Central Admin Repo)
   const [hasGithubToken, setHasGithubToken] = useState<boolean | null>(null);
+  const [githubReady, setGithubReady] = useState<boolean>(false);
+  const [centralRepo, setCentralRepo] = useState<string>('');
   const [suggestedRepo, setSuggestedRepo] = useState<string>('');
+  const [savingCentralRepo, setSavingCentralRepo] = useState(false);
   const [ghPushing, setGhPushing] = useState(false);
   const [ghRuns, setGhRuns] = useState<GithubRunItem[]>([]);
   const [ghLoadingRuns, setGhLoadingRuns] = useState(false);
@@ -132,10 +141,15 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       if (!res.ok) return;
       const data = await res.json();
       setHasGithubToken(Boolean(data.hasToken));
-      if (data.suggestedRepo) {
-        setSuggestedRepo(data.suggestedRepo);
-        if (!githubRepo.trim()) {
-          onChangeGithubRepo(data.suggestedRepo);
+      setGithubReady(Boolean(data.ready));
+      if (data.centralRepo) {
+        setCentralRepo(data.centralRepo);
+      }
+      const fallback = data.centralRepo || data.suggestedRepo || '';
+      if (fallback) {
+        setSuggestedRepo(fallback);
+        if (isAdmin && !githubRepo.trim()) {
+          onChangeGithubRepo(fallback);
         }
       }
     } catch {
@@ -148,13 +162,48 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     checkGithubStatus();
   }, []);
 
+  const handleSaveCentralRepo = async () => {
+    if (!isAdmin) return;
+    const targetRepo = githubRepo.trim();
+    if (!targetRepo) {
+      onToast('প্রথমে GitHub রিপোজিটরি লিখুন (যেমন: username/apk-factory)');
+      return;
+    }
+    setSavingCentralRepo(true);
+    try {
+      const res = await fetch('/api/admin/github-repo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          adminEmail,
+          adminUid,
+          repo: targetRepo,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setCentralRepo(data.centralRepo);
+      onChangeGithubRepo(data.centralRepo);
+      setGithubReady(Boolean(hasGithubToken && data.centralRepo));
+      onToast(`সেন্ট্রাল GitHub রিপো সেভ হয়েছে: ${data.centralRepo}`);
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'সেন্ট্রাল রিপো সেভ ব্যর্থ হয়েছে');
+    } finally {
+      setSavingCentralRepo(false);
+    }
+  };
+
   const fetchGithubRuns = async (repoOverride?: string) => {
-    const targetRepo = (repoOverride ?? githubRepo).trim();
-    if (!targetRepo) return;
+    const targetRepo = isAdmin ? (repoOverride ?? githubRepo).trim() : centralRepo;
     setGhLoadingRuns(true);
     setGhErrorMsg('');
     try {
-      const res = await fetch(`/api/github/runs?repo=${encodeURIComponent(targetRepo)}`);
+      const params = new URLSearchParams();
+      if (targetRepo) params.set('repo', targetRepo);
+      if (isAdmin && adminEmail) params.set('adminEmail', adminEmail);
+      if (isAdmin && adminUid) params.set('adminUid', adminUid);
+      const qs = params.toString() ? `?${params.toString()}` : '';
+      const res = await fetch(`/api/github/runs${qs}`);
       const data = await res.json();
       if (!res.ok) {
         setGhErrorMsg(data.error || `HTTP ${res.status}`);
@@ -163,7 +212,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       const list = Array.isArray(data.runs) ? (data.runs as GithubRunItem[]) : [];
       setGhRuns(list);
       if (list.length > 0 && !selectedRunId) {
-        inspectGithubRun(list[0].id, targetRepo);
+        inspectGithubRun(list[0].id, data.repo || targetRepo);
       }
     } catch (err: unknown) {
       setGhErrorMsg(err instanceof Error ? err.message : 'GitHub runs fetch failed.');
@@ -173,15 +222,16 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   };
 
   const inspectGithubRun = async (runId: number, repoOverride?: string) => {
-    const targetRepo = (repoOverride ?? githubRepo).trim();
-    if (!targetRepo) return;
+    const targetRepo = isAdmin ? (repoOverride ?? githubRepo).trim() : centralRepo;
     setSelectedRunId(runId);
     setRunArtifacts([]);
     setRunErrorLog('');
     try {
-      const res = await fetch(
-        `/api/github/run-details?repo=${encodeURIComponent(targetRepo)}&runId=${runId}`
-      );
+      const params = new URLSearchParams({ runId: String(runId) });
+      if (targetRepo) params.set('repo', targetRepo);
+      if (isAdmin && adminEmail) params.set('adminEmail', adminEmail);
+      if (isAdmin && adminUid) params.set('adminUid', adminUid);
+      const res = await fetch(`/api/github/run-details?${params.toString()}`);
       if (!res.ok) return;
       const data = await res.json();
       setRunArtifacts(Array.isArray(data.artifacts) ? data.artifacts : []);
@@ -192,8 +242,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   };
 
   const handleBuildOnGithubActions = async () => {
-    const targetRepo = githubRepo.trim();
-    if (!targetRepo) {
+    const targetRepo = isAdmin ? githubRepo.trim() : '';
+    if (isAdmin && !targetRepo && !centralRepo) {
       onToast('প্রথমে GitHub রিপোজিটরি লিখুন (যেমন: username/apk-factory)');
       return;
     }
@@ -204,7 +254,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          repo: targetRepo,
+          ...(isAdmin ? { repo: targetRepo, adminEmail, adminUid } : {}),
           appName: apkCfg.appName,
           packageId: apkCfg.pkg,
           versionName: apkCfg.ver,
@@ -220,10 +270,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       if (!res.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
+      if (data.repo) setCentralRepo(data.repo);
       setGhAppDir(data.appDir || '');
       onChangeApkCfg({ ...apkCfg, versionCode: data.versionCode || apkCfg.versionCode });
       onToast('GitHub Actions-এ প্রজেক্ট পুশ ও APK বিল্ড শুরু হয়েছে!');
-      window.setTimeout(() => fetchGithubRuns(targetRepo), 2200);
+      window.setTimeout(() => fetchGithubRuns(data.repo || targetRepo), 2200);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'GitHub Actions build trigger failed.';
       setGhErrorMsg(msg);
@@ -246,7 +297,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          repo: githubRepo.trim(),
+          ...(isAdmin ? { repo: githubRepo.trim(), adminEmail, adminUid } : {}),
           appDir: ghAppDir || `apps/${cleanName}`,
           errorLog: runErrorLog,
           attempt: nextAttempt,
@@ -375,7 +426,9 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
               </h2>
             </div>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              সার্ভারের <code className="font-mono">GITHUB_TOKEN_APK</code> সিক্রেট ব্যবহার করে আপনার <code className="font-mono">username/apk-factory</code> রিপোতে Gradle প্রজেক্ট পুশ ও রিয়েল APK বিল্ড করে।
+              {isAdmin
+                ? 'অ্যাডমিনের GITHUB_TOKEN_APK ব্যবহার করে সেন্ট্রাল apk-factory রিপোতে সব ইউজারের Gradle প্রজেক্ট পুশ ও রিয়েল APK বিল্ড করে।'
+                : 'অ্যাডমিনের সেন্ট্রাল GitHub Cloud সার্ভারের মাধ্যমে আপনার প্রজেক্টের রিয়েল Android APK তৈরি হয় (আপনার কোনো GitHub অ্যাকাউন্ট বা টোকেন লাগবে না)।'}
             </p>
           </div>
           <span
@@ -386,30 +439,53 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             }`}
           >
             {hasGithubToken === null
-              ? 'Checking Secrets…'
-              : hasGithubToken
-              ? 'GITHUB_TOKEN_APK Connected'
-              : 'GITHUB_TOKEN_APK Missing in Secrets'}
+              ? 'Checking Cloud…'
+              : isAdmin
+              ? hasGithubToken
+                ? 'GITHUB_TOKEN_APK Connected'
+                : 'GITHUB_TOKEN_APK Missing in Env'
+              : githubReady
+              ? 'Cloud APK Factory Ready'
+              : 'Admin Setup Pending'}
           </span>
         </div>
 
         <div className="mt-4 flex flex-wrap items-end gap-3">
-          <div className="min-w-[240px] flex-1">
-            <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
-              <GitBranch className="h-3.5 w-3.5 text-indigo-500" />
-              GitHub Repository (owner/repo)
-            </label>
-            <input
-              value={githubRepo}
-              onChange={(e) => onChangeGithubRepo(e.target.value)}
-              placeholder={suggestedRepo || 'username/apk-factory'}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 font-mono text-xs text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-            />
-          </div>
+          {isAdmin ? (
+            <div className="min-w-[240px] flex-1">
+              <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                <GitBranch className="h-3.5 w-3.5 text-indigo-500" />
+                Central GitHub Repository (owner/repo)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  value={githubRepo}
+                  onChange={(e) => onChangeGithubRepo(e.target.value)}
+                  placeholder={suggestedRepo || 'username/apk-factory'}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 font-mono text-xs text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+                <button
+                  type="button"
+                  disabled={savingCentralRepo}
+                  onClick={handleSaveCentralRepo}
+                  className="min-h-[40px] shrink-0 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 text-xs font-bold text-indigo-600 hover:bg-indigo-500/20 disabled:opacity-50 dark:text-indigo-300"
+                >
+                  {savingCentralRepo ? 'Saving…' : 'Save Repo'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="min-w-[240px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300">
+              <span className="font-semibold text-indigo-600 dark:text-indigo-400">Central Admin Cloud:</span>{' '}
+              {githubReady
+                ? 'অটো-কানেক্টেড — সরাসরি নিচের বাটনে চাপ দিয়ে APK বিল্ড ও ডাউনলোড করুন।'
+                : 'অ্যাডমিন সার্ভার কনফিগার করলেই ক্লাউড APK বিল্ড চালু হবে।'}
+            </div>
+          )}
 
           <button
             type="button"
-            disabled={ghPushing}
+            disabled={ghPushing || (!isAdmin && !githubReady)}
             onClick={handleBuildOnGithubActions}
             className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 px-4 text-xs font-bold text-white shadow-md transition hover:brightness-110 disabled:opacity-55"
           >
@@ -419,7 +495,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
 
           <button
             type="button"
-            disabled={ghLoadingRuns || !githubRepo.trim()}
+            disabled={ghLoadingRuns || (!isAdmin && !githubReady) || (isAdmin && !githubRepo.trim() && !centralRepo)}
             onClick={() => fetchGithubRuns()}
             className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-xs font-bold text-slate-700 hover:border-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
           >

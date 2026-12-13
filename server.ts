@@ -14,6 +14,10 @@ import {
 
 const PORT = Number(process.env.PORT) || 3000;
 const APK_CACHE_DIR = path.join(os.tmpdir(), 'bnx-apk-cache');
+const CENTRAL_GITHUB_CONFIG_PATH = path.join(APK_CACHE_DIR, 'central-github.json');
+const OWNER_EMAIL = 'humaunahmmed479@gmail.com';
+const ADMIN_UIDS = new Set(['93lr1QcLReRxc2FhFxj92NzgpA32', 'xwGzx5lGHuV1q2dzjstcdeap3U23']);
+let cachedGithubOwner: string | null = null;
 
 const ALLOWED_MODELS = new Set([
   'gemini-4-hydrogen',
@@ -168,6 +172,84 @@ function getGithubToken(): string {
   return (process.env.GITHUB_TOKEN_APK || '').trim();
 }
 
+function isAdminCaller(email?: unknown, uid?: unknown): boolean {
+  const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  const cleanUid = typeof uid === 'string' ? uid.trim() : '';
+  return cleanEmail === OWNER_EMAIL || (Boolean(cleanUid) && ADMIN_UIDS.has(cleanUid));
+}
+
+function readSavedCentralRepo(): { owner: string; repo: string; full: string } | null {
+  try {
+    if (!fs.existsSync(CENTRAL_GITHUB_CONFIG_PATH)) return null;
+    const raw = JSON.parse(fs.readFileSync(CENTRAL_GITHUB_CONFIG_PATH, 'utf8')) as {
+      repo?: string;
+    };
+    return parseRepoSlug(raw?.repo);
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedCentralRepo(fullRepo: string): void {
+  ensureCacheDir();
+  fs.writeFileSync(
+    CENTRAL_GITHUB_CONFIG_PATH,
+    JSON.stringify({ repo: fullRepo, updatedAt: new Date().toISOString() }, null, 2),
+    'utf8'
+  );
+}
+
+async function resolveCentralGithubRepo(
+  token: string,
+  requestedRepo?: unknown,
+  allowAdminOverride = false
+): Promise<{
+  parsed: { owner: string; repo: string; full: string } | null;
+  source: 'admin_override' | 'admin_saved' | 'env' | 'auto_owner' | 'none';
+  ownerLogin: string | null;
+}> {
+  if (allowAdminOverride) {
+    const requested = parseRepoSlug(requestedRepo);
+    if (requested) {
+      return { parsed: requested, source: 'admin_override', ownerLogin: cachedGithubOwner };
+    }
+  }
+
+  const saved = readSavedCentralRepo();
+  if (saved) {
+    return { parsed: saved, source: 'admin_saved', ownerLogin: cachedGithubOwner };
+  }
+
+  const fromEnv = parseRepoSlug(process.env.GITHUB_APK_REPO);
+  if (fromEnv) {
+    return { parsed: fromEnv, source: 'env', ownerLogin: cachedGithubOwner };
+  }
+
+  if (token) {
+    if (!cachedGithubOwner) {
+      try {
+        const userResp = await githubFetch('/user', token);
+        if (userResp.ok) {
+          const userJson = (await userResp.json()) as { login?: string };
+          if (userJson.login) {
+            cachedGithubOwner = userJson.login;
+          }
+        }
+      } catch {
+        // ignore lookup failures
+      }
+    }
+    if (cachedGithubOwner) {
+      const auto = parseRepoSlug(`${cachedGithubOwner}/apk-factory`);
+      if (auto) {
+        return { parsed: auto, source: 'auto_owner', ownerLogin: cachedGithubOwner };
+      }
+    }
+  }
+
+  return { parsed: null, source: 'none', ownerLogin: cachedGithubOwner };
+}
+
 async function githubFetch(
   apiPath: string,
   token: string,
@@ -305,10 +387,14 @@ async function startServer() {
   app.use(express.json({ limit: '6mb' }));
 
   app.get('/api/health', (_req, res) => {
+    const hasCentralRepo = Boolean(
+      readSavedCentralRepo() || parseRepoSlug(process.env.GITHUB_APK_REPO)
+    );
     res.json({
       ok: true,
       hasApiKey: Boolean((process.env.GEMINI_API_KEY || '').trim()),
       hasGithubToken: Boolean(getGithubToken()),
+      hasCentralGithubRepo: hasCentralRepo,
       hasReplicateToken: Boolean((process.env.REPLICATE_API_TOKEN || '').trim()),
       hasHfToken: Boolean((process.env.HF_TOKEN || '').trim()),
       cacheDir: APK_CACHE_DIR,
@@ -504,27 +590,53 @@ async function startServer() {
     }
   });
 
-  // GitHub Actions APK Factory endpoints
-  app.get('/api/github/config', async (_req, res) => {
-    const token = getGithubToken();
-    if (!token) {
-      res.json({ hasToken: false, username: null });
+  // Admin-only central GitHub repo setup (shared by all users)
+  app.post('/api/admin/github-repo', (req, res) => {
+    const { adminEmail, adminUid, repo } = req.body || {};
+    if (!isAdminCaller(adminEmail, adminUid)) {
+      res.status(403).json({ error: 'শুধুমাত্র অ্যাডমিন সেন্ট্রাল GitHub রিপোজিটরি পরিবর্তন করতে পারবেন।' });
+      return;
+    }
+    const parsed = parseRepoSlug(repo);
+    if (!parsed) {
+      res.status(400).json({ error: 'সঠিক GitHub রিপোজিটরি নাম দিন (যেমন: username/apk-factory)।' });
       return;
     }
     try {
-      const userResp = await githubFetch('/user', token);
-      if (!userResp.ok) {
-        res.json({ hasToken: true, username: null, tokenError: `HTTP ${userResp.status}` });
-        return;
-      }
-      const userJson = (await userResp.json()) as { login?: string };
+      writeSavedCentralRepo(parsed.full);
+      res.json({ ok: true, centralRepo: parsed.full });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed saving central GitHub repository.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // GitHub Actions APK Factory endpoints (central Admin repo + server token)
+  app.get('/api/github/config', async (_req, res) => {
+    const token = getGithubToken();
+    if (!token) {
+      const configured = readSavedCentralRepo() || parseRepoSlug(process.env.GITHUB_APK_REPO);
+      res.json({
+        hasToken: false,
+        ready: false,
+        centralRepo: configured?.full || '',
+        repoSource: configured ? 'configured' : 'none',
+        username: null,
+      });
+      return;
+    }
+    try {
+      const resolved = await resolveCentralGithubRepo(token);
       res.json({
         hasToken: true,
-        username: userJson.login || null,
-        suggestedRepo: userJson.login ? `${userJson.login}/apk-factory` : null,
+        ready: Boolean(resolved.parsed),
+        centralRepo: resolved.parsed?.full || '',
+        repoSource: resolved.source,
+        username: resolved.ownerLogin,
+        suggestedRepo: resolved.ownerLogin ? `${resolved.ownerLogin}/apk-factory` : resolved.parsed?.full || null,
       });
     } catch {
-      res.json({ hasToken: true, username: null });
+      res.json({ hasToken: true, ready: false, centralRepo: '', username: null });
     }
   });
 
@@ -533,13 +645,15 @@ async function startServer() {
     if (!token) {
       res.status(503).json({
         error:
-          'GITHUB_TOKEN_APK সার্ভার সিক্রেটে সেট করা নেই। Settings > Secrets-এ GITHUB_TOKEN_APK যোগ করে আবার চেষ্টা করুন।',
+          'অ্যাডমিনের GitHub টোকেন (GITHUB_TOKEN_APK) সার্ভারে এখনো সেট করা হয়নি। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।',
       });
       return;
     }
 
     const {
       repo,
+      adminEmail,
+      adminUid,
       appName = 'BNX AI Studio',
       packageId = 'com.bnx.aistudio',
       versionName = '1.0.0',
@@ -551,12 +665,24 @@ async function startServer() {
       projectNotes = '',
     } = req.body || {};
 
-    const parsedRepo = parseRepoSlug(repo);
+    const callerIsAdmin = isAdminCaller(adminEmail, adminUid);
+    const resolved = await resolveCentralGithubRepo(token, repo, callerIsAdmin);
+    const parsedRepo = resolved.parsed;
     if (!parsedRepo) {
       res.status(400).json({
-        error: 'সঠিক GitHub রিপোজিটরি নাম দিন (যেমন: username/apk-factory)।',
+        error: callerIsAdmin
+          ? 'সঠিক GitHub রিপোজিটরি নাম দিন (যেমন: username/apk-factory)।'
+          : 'অ্যাডমিনের সেন্ট্রাল GitHub রিপোজিটরি এখনো কনফিগার করা হয়নি।',
       });
       return;
+    }
+
+    if (callerIsAdmin && !readSavedCentralRepo() && parseRepoSlug(repo)) {
+      try {
+        writeSavedCentralRepo(parsedRepo.full);
+      } catch {
+        // non-fatal
+      }
     }
 
     const cleanName = String(appName).trim() || 'BNX AI Studio';
@@ -674,12 +800,14 @@ async function startServer() {
   app.get('/api/github/runs', async (req, res) => {
     const token = getGithubToken();
     if (!token) {
-      res.status(503).json({ error: 'GITHUB_TOKEN_APK সার্ভার সিক্রেটে সেট করা নেই।' });
+      res.status(503).json({ error: 'অ্যাডমিনের GITHUB_TOKEN_APK সার্ভারে সেট করা নেই।' });
       return;
     }
-    const parsedRepo = parseRepoSlug(req.query.repo);
+    const callerIsAdmin = isAdminCaller(req.query.adminEmail, req.query.adminUid);
+    const resolved = await resolveCentralGithubRepo(token, req.query.repo, callerIsAdmin);
+    const parsedRepo = resolved.parsed;
     if (!parsedRepo) {
-      res.status(400).json({ error: 'Invalid repository (expected username/apk-factory).' });
+      res.status(400).json({ error: 'অ্যাডমিনের সেন্ট্রাল GitHub রিপোজিটরি এখনো সেট করা নেই।' });
       return;
     }
 
@@ -728,7 +856,9 @@ async function startServer() {
       res.status(503).json({ error: 'GITHUB_TOKEN_APK not configured.' });
       return;
     }
-    const parsedRepo = parseRepoSlug(req.query.repo);
+    const callerIsAdmin = isAdminCaller(req.query.adminEmail, req.query.adminUid);
+    const resolved = await resolveCentralGithubRepo(token, req.query.repo, callerIsAdmin);
+    const parsedRepo = resolved.parsed;
     const runId = Number(req.query.runId);
     if (!parsedRepo || !Number.isFinite(runId)) {
       res.status(400).json({ error: 'Invalid repo or runId.' });
@@ -803,7 +933,8 @@ async function startServer() {
       res.status(503).json({ error: 'GITHUB_TOKEN_APK not configured.' });
       return;
     }
-    const parsedRepo = parseRepoSlug(req.query.repo);
+    const resolved = await resolveCentralGithubRepo(token, req.query.repo, false);
+    const parsedRepo = resolved.parsed;
     const artifactId = Number(req.query.artifactId);
     const rawName = String(req.query.name || 'bnx-apk-artifact').replace(/[^a-zA-Z0-9_-]/g, '_');
     if (!parsedRepo || !Number.isFinite(artifactId)) {
@@ -840,8 +971,9 @@ async function startServer() {
       return;
     }
 
-    const { repo, appDir, errorLog, attempt = 1 } = req.body || {};
-    const parsedRepo = parseRepoSlug(repo);
+    const { repo, adminEmail, adminUid, appDir, errorLog, attempt = 1 } = req.body || {};
+    const resolved = await resolveCentralGithubRepo(token, repo, isAdminCaller(adminEmail, adminUid));
+    const parsedRepo = resolved.parsed;
     if (!parsedRepo || !appDir || Number(attempt) > 5) {
       res.status(400).json({
         error: Number(attempt) > 5 ? 'সর্বোচ্চ ৫ বার অটো-ফিক্স চেষ্টা সম্পন্ন হয়েছে।' : 'Invalid repo/appDir.',
@@ -914,15 +1046,17 @@ Only fix files that actually have compile/gradle errors.`;
 
   app.post('/api/github/ffmpeg-workflow', async (req, res) => {
     const token = getGithubToken();
-    const parsedRepo = parseRepoSlug(req.body?.repo);
+    const callerIsAdmin = isAdminCaller(req.body?.adminEmail, req.body?.adminUid);
+    const resolved = await resolveCentralGithubRepo(token, req.body?.repo, callerIsAdmin);
+    const parsedRepo = resolved.parsed;
     const workflowYaml = generateGitHubFfmpegWorkflow();
 
     if (!token || !parsedRepo) {
       res.json({
         committed: false,
         reason: !token
-          ? 'GITHUB_TOKEN_APK সেট না থাকায় সরাসরি YAML টেমপ্লেট দেওয়া হলো।'
-          : 'সঠিক repo (username/apk-factory) দিলে সরাসরি GitHub Actions-এ পুশ হবে।',
+          ? 'সার্ভারে GITHUB_TOKEN_APK সেট না থাকায় সরাসরি YAML টেমপ্লেট দেওয়া হলো।'
+          : 'সেন্ট্রাল GitHub রিপোজিটরি কনফিগার করা না থাকায় সরাসরি YAML টেমপ্লেট দেওয়া হলো।',
         workflowYaml,
       });
       return;

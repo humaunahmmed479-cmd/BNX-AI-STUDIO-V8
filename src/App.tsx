@@ -1114,6 +1114,9 @@ export default function App() {
 
         {state.view === 'projects' && (
           <ProjectsView
+            isAdmin={isAdmin}
+            adminEmail={currentUserRecord.email}
+            adminUid={currentUserRecord.uid}
             apkCfg={state.apkCfg}
             githubRepo={state.githubRepo}
             projectNotes={state.projectNotes}
@@ -1142,6 +1145,9 @@ export default function App() {
 
         {state.view === 'media' && (
           <MediaStudioView
+            isAdmin={isAdmin}
+            adminEmail={currentUserRecord.email}
+            adminUid={currentUserRecord.uid}
             githubRepo={state.githubRepo}
             onToast={showToast}
           />

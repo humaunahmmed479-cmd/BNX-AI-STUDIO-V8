@@ -3,7 +3,7 @@ services:
     name: bnx-ai-studio
     runtime: node
     plan: free
-    buildCommand: npm install && npm run build
+    buildCommand: npm install --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
@@ -12,6 +12,8 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: GITHUB_TOKEN_APK
+        sync: false
+      - key: GITHUB_APK_REPO
         sync: false
       - key: REPLICATE_API_TOKEN
         sync: false

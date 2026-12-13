@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Plus, RotateCw, Shield, Trash2 } from 'lucide-react';
 import type {
   AdminTab,
@@ -37,6 +37,50 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
   const [nuRole, setNuRole] = useState<'USER' | 'PRO'>('USER');
   const [pcCode, setPcCode] = useState('');
   const [pcMax, setPcMax] = useState('25');
+  const [centralRepo, setCentralRepo] = useState(state.githubRepo || '');
+  const [serverHasGhToken, setServerHasGhToken] = useState<boolean | null>(null);
+  const [savingRepo, setSavingRepo] = useState(false);
+
+  useEffect(() => {
+    fetch('/api/github/config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data) return;
+        setServerHasGhToken(Boolean(data.hasToken));
+        if (data.centralRepo && !centralRepo) {
+          setCentralRepo(data.centralRepo);
+        } else if (data.suggestedRepo && !centralRepo) {
+          setCentralRepo(data.suggestedRepo);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleSaveCentralRepo = async () => {
+    const clean = centralRepo.trim();
+    if (!clean) return onToast('Enter GitHub repo (e.g. username/apk-factory)');
+    setSavingRepo(true);
+    try {
+      const res = await fetch('/api/admin/github-repo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          adminEmail: state.sessionUser?.email,
+          adminUid: state.sessionUser?.uid,
+          repo: clean,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setCentralRepo(data.centralRepo);
+      onUpdateState((prev) => ({ ...prev, githubRepo: data.centralRepo }));
+      onToast(`Central GitHub repo saved (${data.centralRepo})`);
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'Failed saving central repo');
+    } finally {
+      setSavingRepo(false);
+    }
+  };
 
   const proCount = state.users.filter((u) => u.role === 'PRO' || u.role === 'ADMIN').length;
   const bannedCount = state.users.filter((u) => u.banned).length;
@@ -286,6 +330,46 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                     className="min-h-[40px] rounded-xl bg-cyan-600 px-4 text-xs font-bold text-white"
                   >
                     Set
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-indigo-500/25 bg-indigo-500/5 p-3.5">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                    Central GitHub APK Repo (Shared for All Users)
+                  </label>
+                  <span
+                    className={`rounded-lg px-2 py-0.5 text-[10px] font-bold ${
+                      serverHasGhToken
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                    }`}
+                  >
+                    {serverHasGhToken === null
+                      ? 'Checking token…'
+                      : serverHasGhToken
+                      ? 'GITHUB_TOKEN_APK Connected'
+                      : 'Set GITHUB_TOKEN_APK in Render Env'}
+                  </span>
+                </div>
+                <p className="mb-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  সব ইউজারের APK বিল্ড এই সেন্ট্রাল GitHub রিপো ও অ্যাডমিনের সার্ভার টোকেন ব্যবহার করে হবে।
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    value={centralRepo}
+                    onChange={(e) => setCentralRepo(e.target.value)}
+                    placeholder="username/apk-factory"
+                    className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingRepo}
+                    onClick={handleSaveCentralRepo}
+                    className="min-h-[40px] rounded-xl bg-indigo-600 px-4 text-xs font-bold text-white disabled:opacity-55"
+                  >
+                    {savingRepo ? 'Saving…' : 'Save'}
                   </button>
                 </div>
               </div>

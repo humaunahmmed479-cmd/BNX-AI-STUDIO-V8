@@ -19,6 +19,9 @@ import {
 } from 'lucide-react';
 
 interface MediaStudioViewProps {
+  isAdmin?: boolean;
+  adminEmail?: string;
+  adminUid?: string;
   githubRepo: string;
   onToast: (msg: string) => void;
 }
@@ -67,7 +70,13 @@ function encodeWavFromAudioBuffer(buffer: AudioBuffer): Blob {
   return new Blob([arrayBuffer], { type: 'audio/wav' });
 }
 
-export const MediaStudioView: React.FC<MediaStudioViewProps> = ({ githubRepo, onToast }) => {
+export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
+  isAdmin = false,
+  adminEmail,
+  adminUid,
+  githubRepo,
+  onToast,
+}) => {
   const [tab, setTab] = useState<MediaTab>('photo');
 
   // Photo & Camera Studio
@@ -383,7 +392,9 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({ githubRepo, on
       const res = await fetch('/api/github/ffmpeg-workflow', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ repo: githubRepo }),
+        body: JSON.stringify(
+          isAdmin ? { repo: githubRepo, adminEmail, adminUid } : {}
+        ),
       });
       const data = await res.json();
       setFfmpegYaml(data.workflowYaml || '');
@@ -999,7 +1010,7 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({ githubRepo, on
               <div>
                 <h4 className="font-display text-sm font-bold">Heavy GitHub Actions FFmpeg Pipeline</h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  বড় ভিডিও কম্প্রেশন, MP4 ট্রিম বা অডিও আলাদা করতে আপনার <code className="font-mono">apk-factory</code> রিপোতে FFmpeg ওয়ার্কফ্লো যুক্ত করুন।
+                  বড় ভিডিও কম্প্রেশন, MP4 ট্রিম বা অডিও আলাদা করতে সেন্ট্রাল <code className="font-mono">apk-factory</code> GitHub Actions-এ FFmpeg ওয়ার্কফ্লো যুক্ত করুন।
                 </p>
               </div>
               <button
