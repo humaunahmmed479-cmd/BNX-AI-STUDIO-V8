@@ -18,9 +18,9 @@ export const SPEED_CONFIG: Record<
   SpeedMode,
   { label: string; thinkingLevel: 'MEDIUM' | 'HIGH' | 'XHIGH'; pro: boolean; desc: string }
 > = {
-  NORMAL: { label: 'Normal', thinkingLevel: 'MEDIUM', pro: false, desc: 'Balanced reasoning' },
-  SPEED: { label: 'Fast', thinkingLevel: 'HIGH', pro: false, desc: 'High thinking power' },
-  TURBO: { label: 'Turbo', thinkingLevel: 'XHIGH', pro: true, desc: 'Maximum deep reasoning' },
+  NORMAL: { label: 'Normal', thinkingLevel: 'HIGH', pro: false, desc: 'Fast & High Thinking' },
+  SPEED: { label: 'Fast', thinkingLevel: 'XHIGH', pro: false, desc: 'Next-Level Deep Thinking' },
+  TURBO: { label: 'Next Level', thinkingLevel: 'XHIGH', pro: false, desc: 'Maximum Next-Level Reasoning' },
 };
 
 export interface GeminiModelOption {
@@ -101,10 +101,10 @@ export const BUILTIN_PROFILES: StudioProfile[] = [
     id: 'auto',
     name: 'Auto Smart',
     modelId: 'gemini-4-hydrogen',
-    thinkingLevel: 'HIGH',
+    thinkingLevel: 'XHIGH',
     enabled: true,
     builtin: true,
-    desc: 'বাংলা-প্রথম স্মার্ট সহকারী: অ্যাপ, ওয়েব, গান, মিডিয়া ও কোড স্বয়ংক্রিয়ভাবে বোঝে',
+    desc: 'Next-Level বাংলা-প্রথম স্মার্ট সহকারী: অ্যাপ, ওয়েব, গান, মিডিয়া ও কোড স্বয়ংক্রিয়ভাবে বোঝে',
     sys: UNIFIED_STUDIO_SYSTEM_PROMPT,
   },
 ];
@@ -200,7 +200,7 @@ export function createDefaultState(): StudioState {
     bgPhotoData: '',
     bgOpacity: 0.45,
     selectedModel: 'gemini-4-hydrogen',
-    speed: 'SPEED',
+    speed: 'TURBO',
     think: 'orb',
     ambientColorShift: true,
     remember: true,
@@ -265,7 +265,7 @@ export function createDefaultState(): StudioState {
       ver: '1.0.0',
       versionCode: 1,
       targetSdk: '35',
-      thinkingPower: 'HIGH',
+      thinkingPower: 'XHIGH',
       templateStyle: 'compose',
     },
   };
@@ -299,16 +299,22 @@ export function loadStudioState(): StudioState {
     if (typeof merged.projectNotes !== 'string') merged.projectNotes = DEFAULT_PROJECT_NOTES;
     if (!merged.apkCfg.templateStyle) merged.apkCfg.templateStyle = 'compose';
 
-    merged.turns = merged.turns.map((t) =>
-      t.streaming
-        ? {
-            ...t,
-            streaming: false,
-            failed: !t.response,
-            response: t.response || 'উত্তরটি মাঝপথে থেমে গেছে। আবার চেষ্টা করুন।',
-          }
-        : t
-    );
+    merged.turns = merged.turns.map((t) => {
+      const cleanedApk =
+        t.apkBuild && (t.apkBuild.status === 'pushing' || t.apkBuild.status === 'building')
+          ? { ...t.apkBuild, status: 'idle' as const }
+          : t.apkBuild;
+      if (t.streaming) {
+        return {
+          ...t,
+          apkBuild: cleanedApk,
+          streaming: false,
+          failed: !t.response,
+          response: t.response || 'উত্তরটি মাঝপথে থেমে গেছে। আবার চেষ্টা করুন।',
+        };
+      }
+      return cleanedApk !== t.apkBuild ? { ...t, apkBuild: cleanedApk } : t;
+    });
     return merged;
   } catch {
     return def;

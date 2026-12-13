@@ -62,6 +62,7 @@ interface GithubArtifactItem {
   sizeBytes: number;
   expired: boolean;
   downloadUrl: string;
+  installApkUrl?: string;
 }
 
 export const ProjectsView: React.FC<ProjectsViewProps> = ({
@@ -561,14 +562,25 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             {runArtifacts.length > 0 && (
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 {runArtifacts.map((art) => (
-                  <a
-                    key={art.id}
-                    href={art.downloadUrl}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white hover:bg-emerald-500"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Download {art.name} ({Math.max(1, Math.round(art.sizeBytes / 1024))} KB)
-                  </a>
+                  <React.Fragment key={art.id}>
+                    {art.installApkUrl && (
+                      <a
+                        href={art.installApkUrl}
+                        download={cleanApkFileName}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-3.5 text-xs font-bold text-white hover:brightness-110"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Install APK ({cleanApkFileName})
+                      </a>
+                    )}
+                    <a
+                      href={art.downloadUrl}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 text-xs font-bold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {art.name}.zip ({Math.max(1, Math.round(art.sizeBytes / 1024))} KB)
+                    </a>
+                  </React.Fragment>
                 ))}
               </div>
             )}

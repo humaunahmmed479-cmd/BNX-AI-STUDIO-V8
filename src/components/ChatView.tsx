@@ -1,15 +1,20 @@
 import React from 'react';
 import {
   Bookmark,
+  CheckCircle2,
+  Cloud,
   Code2,
   Copy,
+  Download,
   ExternalLink,
   Eye,
   Globe,
+  Loader2,
   Music,
   Smartphone,
   Square,
   Volume2,
+  Wrench,
 } from 'lucide-react';
 import type { ChatTurn, ThinkAnimation } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -19,6 +24,7 @@ interface ChatViewProps {
   turns: ChatTurn[];
   thinkStyle: ThinkAnimation;
   speakingTurnId: string | null;
+  githubReady: boolean;
   onSpeakTurn: (turn: ChatTurn) => void;
   onStopSpeak: () => void;
   onCopy: (text: string) => void;
@@ -26,13 +32,22 @@ interface ChatViewProps {
   onSaveMusic: (turn: ChatTurn) => void;
   onPreviewHtml: (html: string) => void;
   onSendToApk: (turn: ChatTurn) => void;
+  onBuildTurnApk: (turn: ChatTurn) => void;
+  onRetryTurnAutoFix: (turn: ChatTurn) => void;
   scrollAnchorRef: React.RefObject<HTMLDivElement | null>;
+}
+
+function isApkRelatedTurn(turn: ChatTurn): boolean {
+  return /\b(apk|android|kotlin|jetpack\s*compose|webview)\b|এপিকে|অ্যান্ড্রয়েড|অ্যাপ\s*(তৈরি|বানা|বিল্ড)/i.test(
+    `${turn.prompt}\n${turn.response}`
+  );
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
   turns,
   thinkStyle,
   speakingTurnId,
+  githubReady,
   onSpeakTurn,
   onStopSpeak,
   onCopy,
@@ -40,6 +55,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSaveMusic,
   onPreviewHtml,
   onSendToApk,
+  onBuildTurnApk,
+  onRetryTurnAutoFix,
   scrollAnchorRef,
 }) => {
   if (!turns.length) {
@@ -128,6 +145,133 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </a>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {/* Inline GitHub Actions APK Build & Direct Install Card */}
+              {!turn.streaming && (turn.apkBuild || isApkRelatedTurn(turn)) && (
+                <div className="mt-3 rounded-2xl border border-indigo-500/35 bg-gradient-to-r from-indigo-500/10 via-purple-500/10 to-cyan-500/10 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
+                      <Cloud className="h-4 w-4 text-indigo-500" />
+                      <span>
+                        {turn.apkBuild?.appName
+                          ? `${turn.apkBuild.appName} — Cloud APK`
+                          : 'Cloud APK Builder (GitHub Actions)'}
+                      </span>
+                    </div>
+
+                    {turn.apkBuild?.status === 'success' && (
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                        <CheckCircle2 className="h-3 w-3" />
+                        Ready to Install
+                      </span>
+                    )}
+                    {(turn.apkBuild?.status === 'pushing' || turn.apkBuild?.status === 'building') && (
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-cyan-500/15 px-2 py-0.5 text-[10px] font-bold text-cyan-600 dark:text-cyan-300">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        {turn.apkBuild.status === 'pushing' ? 'Pushing…' : 'Building APK…'}
+                      </span>
+                    )}
+                  </div>
+
+                  {(!turn.apkBuild || turn.apkBuild.status === 'idle') && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      {githubReady ? (
+                        <button
+                          type="button"
+                          onClick={() => onBuildTurnApk(turn)}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 px-3.5 text-xs font-bold text-white shadow-sm transition hover:brightness-110"
+                        >
+                          <Cloud className="h-3.5 w-3.5" />
+                          Build &amp; Get Install Button
+                        </button>
+                      ) : (
+                        <>
+                          <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                            অ্যাডমিন GitHub টোকেন (GITHUB_TOKEN_APK) যুক্ত করলে এখানেই সরাসরি বিল্ড ও ইনস্টল বাটন আসবে।
+                          </span>
+                          <a
+                            href="/api/android/download-apk"
+                            download="BNX_AI_STUDIO.apk"
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-[11px] font-bold text-white"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            Install Base APK
+                          </a>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {(turn.apkBuild?.status === 'pushing' || turn.apkBuild?.status === 'building') && (
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                      <span>
+                        {turn.apkBuild.status === 'pushing'
+                          ? 'প্রজেক্ট সেন্ট্রাল GitHub Actions-এ পাঠানো হচ্ছে…'
+                          : 'GitHub Actions-এ APK কম্পাইল হচ্ছে — সম্পন্ন হলেই Install বাটন এখানে চলে আসবে।'}
+                      </span>
+                      {(turn.apkBuild.runHtmlUrl || turn.apkBuild.workflowUrl) && (
+                        <a
+                          href={turn.apkBuild.runHtmlUrl || turn.apkBuild.workflowUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-500 hover:underline"
+                        >
+                          Live Log <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    </div>
+                  )}
+
+                  {turn.apkBuild?.status === 'success' && turn.apkBuild.installUrl && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      <a
+                        href={turn.apkBuild.installUrl}
+                        download={`${(turn.apkBuild.appName || 'BNX_App').replace(/[^a-zA-Z0-9_-]/g, '_')}.apk`}
+                        className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-4 text-xs font-bold text-white shadow-md transition hover:brightness-110"
+                      >
+                        <Download className="h-4 w-4" />
+                        Install APK ({(turn.apkBuild.appName || 'BNX_App').replace(/[^a-zA-Z0-9_-]/g, '_')}.apk)
+                        {turn.apkBuild.artifactSizeKb ? ` · ${turn.apkBuild.artifactSizeKb} KB` : ''}
+                      </a>
+                      {turn.apkBuild.zipDownloadUrl && (
+                        <a
+                          href={turn.apkBuild.zipDownloadUrl}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white/80 px-3 text-[11px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                        >
+                          Artifact .zip
+                        </a>
+                      )}
+                    </div>
+                  )}
+
+                  {turn.apkBuild?.status === 'failed' && (
+                    <div className="mt-2 space-y-2">
+                      <div className="text-xs text-rose-600 dark:text-rose-300">
+                        {turn.apkBuild.error || 'APK বিল্ড ব্যর্থ হয়েছে।'}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {turn.apkBuild.errorLog && (turn.apkBuild.fixAttempt || 0) < 5 && (
+                          <button
+                            type="button"
+                            onClick={() => onRetryTurnAutoFix(turn)}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-rose-600 px-3 text-xs font-bold text-white"
+                          >
+                            <Wrench className="h-3.5 w-3.5" />
+                            AI Auto-Fix &amp; Rebuild
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onBuildTurnApk(turn)}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 text-xs font-bold text-indigo-600 dark:text-indigo-300"
+                        >
+                          Retry Build
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

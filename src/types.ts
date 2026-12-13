@@ -31,6 +31,23 @@ export interface StudioProfile {
   builtin?: boolean;
 }
 
+export interface TurnApkBuildState {
+  status: 'idle' | 'pushing' | 'building' | 'success' | 'failed';
+  appName: string;
+  packageId: string;
+  repo?: string;
+  appDir?: string;
+  runId?: number;
+  workflowUrl?: string;
+  runHtmlUrl?: string;
+  installUrl?: string;
+  zipDownloadUrl?: string;
+  artifactSizeKb?: number;
+  error?: string;
+  errorLog?: string;
+  fixAttempt?: number;
+}
+
 export interface ChatTurn {
   id: string;
   prompt: string;
@@ -42,6 +59,7 @@ export interface ChatTurn {
   ms: number;
   failed: boolean;
   sources?: GroundingSource[];
+  apkBuild?: TurnApkBuildState;
 }
 
 export interface SavedProject {

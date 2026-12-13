@@ -1,7 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bell,
-  FolderOpen,
   Globe,
   Mic,
   Music,
@@ -11,7 +9,6 @@ import {
   Shield,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
 import type {
   ChatTurn,
@@ -22,6 +19,7 @@ import type {
   SpeedMode,
   StudioProfile,
   StudioState,
+  TurnApkBuildState,
   UserRecord,
 } from './types';
 import {
@@ -98,17 +96,51 @@ const GEMINI_AURORA_PALETTES: GeminiAuroraPalette[] = [
   },
 ];
 
-interface DirectoryHandleLike {
-  name: string;
-  getFileHandle: (
-    name: string,
-    options?: { create?: boolean }
-  ) => Promise<{
-    createWritable: () => Promise<{
-      write: (data: string) => Promise<void>;
-      close: () => Promise<void>;
-    }>;
-  }>;
+function isApkBuildPrompt(text: string): boolean {
+  return /\b(apk|android\s*app)\b|এপিকে|অ্যান্ড্রয়েড\s*অ্যাপ|অ্যাপ\s*(তৈরি|বানা|বিল্ড)/i.test(
+    text
+  );
+}
+
+function inferTurnApkMeta(
+  turn: ChatTurn,
+  fallbackAppName: string
+): { appName: string; packageId: string } {
+  const headingMatch = /^#{1,3}\s+([A-Za-z0-9][A-Za-z0-9 _-]{1,36})/m.exec(turn.response || '');
+  const asciiPromptWords = (turn.prompt || '')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .match(/[A-Za-z][A-Za-z0-9]{1,18}/g);
+  const stop = new Set([
+    'make',
+    'create',
+    'build',
+    'android',
+    'apk',
+    'app',
+    'for',
+    'me',
+    'with',
+    'please',
+    'give',
+    'want',
+    'using',
+  ]);
+  const meaningfulWords = (asciiPromptWords || []).filter((w) => !stop.has(w.toLowerCase()));
+  const rawName =
+    (headingMatch?.[1] || meaningfulWords.slice(0, 3).join(' ') || fallbackAppName || 'BNX App')
+      .replace(/[^a-zA-Z0-9 _-]/g, ' ')
+      .trim()
+      .slice(0, 32) || 'BNX App';
+
+  const slug = rawName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '')
+    .slice(0, 20);
+  const safeSlug = slug && /^[a-z]/.test(slug) ? slug : `app${slug || 'bnx'}`;
+  return {
+    appName: rawName,
+    packageId: `com.bnx.${safeSlug}`,
+  };
 }
 
 function isMusicalText(text: string): boolean {
@@ -167,21 +199,19 @@ export default function App() {
   const [stagedHtml, setStagedHtml] = useState('');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [paletteIdx, setPaletteIdx] = useState(0);
-  const [permBannerDismissed, setPermBannerDismissed] = useState(false);
   const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null);
+  const [githubReady, setGithubReady] = useState(false);
 
   const [notifPerm, setNotifPerm] = useState<string>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   );
   const [micPerm, setMicPerm] = useState<string>('prompt');
-  const [folderHandle, setFolderHandle] = useState<DirectoryHandleLike | null>(null);
-  const [folderName, setFolderName] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const folderFallbackRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollAnchorRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const apkPollTimersRef = useRef<Record<string, number>>({});
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -268,6 +298,19 @@ export default function App() {
         })
         .catch(() => {});
     }
+  }, []);
+
+  useEffect(() => {
+    fetch('/api/github/config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) setGithubReady(Boolean(data.hasToken && data.ready));
+      })
+      .catch(() => {});
+    const timersMap = apkPollTimersRef.current;
+    return () => {
+      Object.values(timersMap).forEach((tid) => window.clearInterval(tid));
+    };
   }, []);
 
   useEffect(() => {
@@ -439,38 +482,6 @@ export default function App() {
       }
     } catch {
       showToast('নোটিফিকেশন পারমিশন দেওয়া যায়নি।');
-    }
-  };
-
-  const handleRequestFolderAccess = async () => {
-    const native = getBnxNative();
-    if (native?.openFolderPicker) {
-      native.openFolderPicker();
-      setFolderName('Phone Storage Folder');
-      return;
-    }
-    const win = window as unknown as {
-      showDirectoryPicker?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<DirectoryHandleLike>;
-    };
-    if (typeof win.showDirectoryPicker === 'function') {
-      try {
-        const handle = await win.showDirectoryPicker({ mode: 'readwrite' });
-        setFolderHandle(handle);
-        setFolderName(handle.name);
-        const fh = await handle.getFileHandle('BNX_AI_Studio_Workspace.txt', { create: true });
-        const writable = await fh.createWritable();
-        await writable.write(
-          `BNX AI STUDIO Workspace\nFolder: ${handle.name}\nInitialized: ${new Date().toISOString()}\n`
-        );
-        await writable.close();
-        showToast(`ফোল্ডার "${handle.name}" যুক্ত হয়েছে`);
-        sendSystemNotification('Folder Connected', `Workspace ready in "${handle.name}"`);
-      } catch (err: unknown) {
-        if (err instanceof Error && err.name === 'AbortError') return;
-        showToast('ফোল্ডার পারমিশন দেওয়া হয়নি।');
-      }
-    } else {
-      folderFallbackRef.current?.click();
     }
   };
 
@@ -670,6 +681,10 @@ export default function App() {
         'BNX AI Studio Ready',
         accumulated.replace(/[#`*]/g, '').trim()
       );
+
+      if (githubReady && isApkBuildPrompt(text)) {
+        void handleBuildTurnApk(completedTurn);
+      }
     } catch (err: unknown) {
       failed = true;
       const errMsg = err instanceof Error ? err.message : 'Request failed.';
@@ -695,6 +710,285 @@ export default function App() {
     }
   };
 
+  const updateTurnApkBuild = useCallback(
+    (turnId: string, updater: (prev?: TurnApkBuildState) => TurnApkBuildState) => {
+      setState((prev) => ({
+        ...prev,
+        turns: prev.turns.map((t) =>
+          t.id === turnId ? { ...t, apkBuild: updater(t.apkBuild) } : t
+        ),
+      }));
+    },
+    []
+  );
+
+  const stopTurnPolling = useCallback((turnId: string) => {
+    const existing = apkPollTimersRef.current[turnId];
+    if (existing) {
+      window.clearInterval(existing);
+      delete apkPollTimersRef.current[turnId];
+    }
+  }, []);
+
+  const pollTurnApkRun = useCallback(
+    (turnId: string, appName: string, triggeredAtIso: string, initialRepo?: string) => {
+      stopTurnPolling(turnId);
+      let lockedRunId: number | undefined;
+      let attempts = 0;
+      const triggeredAtMs = Date.parse(triggeredAtIso) || Date.now();
+      const adminParams =
+        isAdmin && currentUserRecord
+          ? `&adminEmail=${encodeURIComponent(currentUserRecord.email)}&adminUid=${encodeURIComponent(
+              currentUserRecord.uid
+            )}`
+          : '';
+      const repoParam = initialRepo ? `&repo=${encodeURIComponent(initialRepo)}` : '';
+
+      const tick = async () => {
+        attempts += 1;
+        if (attempts > 90) {
+          stopTurnPolling(turnId);
+          updateTurnApkBuild(turnId, (prev) => ({
+            ...(prev || { status: 'failed', appName, packageId: 'com.bnx.app' }),
+            status: 'failed',
+            error: 'বিল্ড সময়সীমা অতিক্রম করেছে — Live Log থেকে GitHub Actions স্ট্যাটাস দেখুন।',
+          }));
+          return;
+        }
+
+        try {
+          if (!lockedRunId) {
+            const runsRes = await fetch(`/api/github/runs?_=1${repoParam}${adminParams}`);
+            if (!runsRes.ok) return;
+            const runsData = (await runsRes.json()) as {
+              runs?: Array<{
+                id: number;
+                htmlUrl: string;
+                createdAt: string;
+                commitMessage: string;
+              }>;
+            };
+            const list = runsData.runs || [];
+            const matched =
+              list.find(
+                (r) =>
+                  r.commitMessage.toLowerCase().includes(appName.toLowerCase()) ||
+                  Date.parse(r.createdAt) >= triggeredAtMs - 30000
+              ) || list[0];
+            if (matched) {
+              lockedRunId = matched.id;
+              updateTurnApkBuild(turnId, (prev) => ({
+                ...(prev || { status: 'building', appName, packageId: 'com.bnx.app' }),
+                status: 'building',
+                runId: matched.id,
+                runHtmlUrl: matched.htmlUrl,
+              }));
+            } else {
+              return;
+            }
+          }
+
+          const detailsRes = await fetch(
+            `/api/github/run-details?runId=${lockedRunId}&appName=${encodeURIComponent(
+              appName
+            )}${repoParam}${adminParams}`
+          );
+          if (!detailsRes.ok) return;
+          const details = (await detailsRes.json()) as {
+            runStatus: string;
+            runConclusion: string | null;
+            runHtmlUrl?: string;
+            artifacts?: Array<{
+              id: number;
+              name: string;
+              sizeBytes: number;
+              expired: boolean;
+              downloadUrl: string;
+              installApkUrl?: string;
+            }>;
+            errorLogExcerpt?: string;
+          };
+
+          if (details.runStatus === 'completed') {
+            stopTurnPolling(turnId);
+            if (details.runConclusion === 'success' && details.artifacts && details.artifacts.length > 0) {
+              const art = details.artifacts.find((a) => !a.expired) || details.artifacts[0];
+              updateTurnApkBuild(turnId, (prev) => ({
+                ...(prev || { status: 'success', appName, packageId: 'com.bnx.app' }),
+                status: 'success',
+                runHtmlUrl: details.runHtmlUrl || prev?.runHtmlUrl,
+                installUrl: art.installApkUrl || art.downloadUrl,
+                zipDownloadUrl: art.downloadUrl,
+                artifactSizeKb: Math.max(1, Math.round((art.sizeBytes || 0) / 1024)),
+                error: undefined,
+              }));
+              showToast(`${appName}.apk এখন ইন্সটলের জন্য প্রস্তুত!`);
+              sendSystemNotification('APK Ready', `${appName}.apk সরাসরি চ্যাট থেকে ইন্সটল করুন।`);
+            } else {
+              updateTurnApkBuild(turnId, (prev) => ({
+                ...(prev || { status: 'failed', appName, packageId: 'com.bnx.app' }),
+                status: 'failed',
+                runHtmlUrl: details.runHtmlUrl || prev?.runHtmlUrl,
+                error:
+                  details.runConclusion === 'success'
+                    ? 'বিল্ড সম্পন্ন হয়েছে কিন্তু কোনো .apk ফাইল পাওয়া যায়নি।'
+                    : 'APK বিল্ড ব্যর্থ হয়েছে — নিচে AI Auto-Fix চাপুন।',
+                errorLog: details.errorLogExcerpt || '',
+              }));
+            }
+          }
+        } catch {
+          // transient network error; continue polling
+        }
+      };
+
+      void tick();
+      apkPollTimersRef.current[turnId] = window.setInterval(() => {
+        void tick();
+      }, 4500);
+    },
+    [currentUserRecord, isAdmin, sendSystemNotification, showToast, stopTurnPolling, updateTurnApkBuild]
+  );
+
+  const handleBuildTurnApk = useCallback(
+    async (turn: ChatTurn) => {
+      const meta = inferTurnApkMeta(turn, state.apkCfg.appName);
+      const htmlMatch = /```html\r?\n([\s\S]*?)```/i.exec(turn.response || '');
+      const existingFixAttempt = turn.apkBuild?.fixAttempt || 0;
+
+      updateTurnApkBuild(turn.id, () => ({
+        status: 'pushing',
+        appName: meta.appName,
+        packageId: meta.packageId,
+        fixAttempt: existingFixAttempt,
+      }));
+
+      try {
+        const res = await fetch('/api/github/apk-build', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...(isAdmin && currentUserRecord
+              ? {
+                  repo: state.githubRepo,
+                  adminEmail: currentUserRecord.email,
+                  adminUid: currentUserRecord.uid,
+                }
+              : {}),
+            appName: meta.appName,
+            packageId: meta.packageId,
+            versionName: state.apkCfg.ver,
+            versionCode: state.apkCfg.versionCode,
+            targetSdk: Number(state.apkCfg.targetSdk) || 35,
+            defaultThinkingLevel: 'XHIGH',
+            templateStyle: htmlMatch ? 'webview' : state.apkCfg.templateStyle,
+            embeddedHtml: htmlMatch ? htmlMatch[1] : '',
+            projectNotes: `${state.projectNotes}\n\n[User Request]: ${turn.prompt}`,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+
+        setGithubReady(true);
+        updateTurnApkBuild(turn.id, (prev) => ({
+          ...(prev || { appName: meta.appName, packageId: meta.packageId }),
+          status: 'building',
+          repo: data.repo,
+          appDir: data.appDir,
+          workflowUrl: data.workflowUrl,
+          error: undefined,
+        }));
+        showToast(`${meta.appName} GitHub Actions-এ বিল্ড শুরু হয়েছে…`);
+        pollTurnApkRun(
+          turn.id,
+          data.appName || meta.appName,
+          data.triggeredAt || new Date().toISOString(),
+          data.repo
+        );
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Cloud APK বিল্ড শুরু করা যায়নি।';
+        updateTurnApkBuild(turn.id, (prev) => ({
+          ...(prev || { appName: meta.appName, packageId: meta.packageId }),
+          status: 'failed',
+          error: msg,
+        }));
+        showToast(msg);
+      }
+    },
+    [
+      currentUserRecord,
+      isAdmin,
+      pollTurnApkRun,
+      showToast,
+      state.apkCfg,
+      state.githubRepo,
+      state.projectNotes,
+      updateTurnApkBuild,
+    ]
+  );
+
+  const handleRetryTurnAutoFix = useCallback(
+    async (turn: ChatTurn) => {
+      if (!turn.apkBuild?.appDir) {
+        void handleBuildTurnApk(turn);
+        return;
+      }
+      const nextAttempt = (turn.apkBuild.fixAttempt || 0) + 1;
+      const appName = turn.apkBuild.appName;
+      updateTurnApkBuild(turn.id, (prev) => ({
+        ...(prev || { appName, packageId: 'com.bnx.app' }),
+        status: 'pushing',
+        fixAttempt: nextAttempt,
+        error: undefined,
+      }));
+      try {
+        const res = await fetch('/api/github/auto-fix', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...(isAdmin && currentUserRecord
+              ? {
+                  repo: state.githubRepo,
+                  adminEmail: currentUserRecord.email,
+                  adminUid: currentUserRecord.uid,
+                }
+              : {}),
+            appDir: turn.apkBuild.appDir,
+            errorLog: turn.apkBuild.errorLog || '',
+            attempt: nextAttempt,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+
+        updateTurnApkBuild(turn.id, (prev) => ({
+          ...(prev || { appName, packageId: 'com.bnx.app' }),
+          status: 'building',
+          fixAttempt: nextAttempt,
+        }));
+        showToast(data.diagnosis || `Auto-Fix #${nextAttempt} পাঠানো হয়েছে…`);
+        pollTurnApkRun(turn.id, appName, new Date().toISOString(), turn.apkBuild.repo);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Auto-fix ব্যর্থ হয়েছে।';
+        updateTurnApkBuild(turn.id, (prev) => ({
+          ...(prev || { appName, packageId: 'com.bnx.app' }),
+          status: 'failed',
+          error: msg,
+        }));
+        showToast(msg);
+      }
+    },
+    [
+      currentUserRecord,
+      handleBuildTurnApk,
+      isAdmin,
+      pollTurnApkRun,
+      showToast,
+      state.githubRepo,
+      updateTurnApkBuild,
+    ]
+  );
+
   const handleSaveTurn = async (turn: ChatTurn) => {
     const entry: SavedProject = {
       id: `p_${Date.now()}`,
@@ -709,26 +1003,6 @@ export default function App() {
       ...prev,
       history: [entry, ...prev.history].slice(0, 50),
     }));
-
-    if (folderHandle) {
-      try {
-        const cleanSlug =
-          turn.prompt
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '_')
-            .replace(/^_+|_+$/g, '')
-            .slice(0, 32) || 'bnx_project';
-        const fileName = `${cleanSlug}.md`;
-        const fh = await folderHandle.getFileHandle(fileName, { create: true });
-        const writable = await fh.createWritable();
-        await writable.write(`# ${turn.prompt}\n\n${turn.response}`);
-        await writable.close();
-        showToast(`প্রজেক্ট ও "${folderHandle.name}/${fileName}"-এ সেভ হয়েছে`);
-        return;
-      } catch {
-        // fallback
-      }
-    }
     showToast('প্রজেক্টে সেভ হয়েছে');
   };
 
@@ -898,8 +1172,6 @@ export default function App() {
   const activeBgPreset = BG_THEMES.find((b) => b.id === state.bgTheme) || BG_THEMES[0];
   const customBgImage = state.bgPhotoData || state.bgUrl;
   const headerAccent = BAR_ACCENTS.find((b) => b.id === state.bar)?.hex || '#0F172A';
-  const showPermPromptBar =
-    !permBannerDismissed && (notifPerm === 'default' || !folderName);
 
   if (!splashDone) {
     return <SplashScreen onDone={() => setSplashDone(true)} />;
@@ -1049,47 +1321,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Post-Launch Real Permissions Strip */}
-      {showPermPromptBar && (
-        <div className="relative z-10 border-b border-slate-200/70 bg-white/75 px-4 py-2 backdrop-blur-md dark:border-slate-800/70 dark:bg-slate-900/75">
-          <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-slate-600 dark:text-slate-300">
-              প্রয়োজনে নোটিফিকেশন ও ডিভাইস ফোল্ডার অ্যাক্সেস চালু করুন:
-            </span>
-            <div className="flex items-center gap-2">
-              {notifPerm === 'default' && (
-                <button
-                  type="button"
-                  onClick={handleRequestNotifications}
-                  className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-cyan-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-cyan-500"
-                >
-                  <Bell className="h-3 w-3" />
-                  Notifications
-                </button>
-              )}
-              {!folderName && (
-                <button
-                  type="button"
-                  onClick={handleRequestFolderAccess}
-                  className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-indigo-500"
-                >
-                  <FolderOpen className="h-3 w-3" />
-                  Folder Access
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setPermBannerDismissed(true)}
-                aria-label="Dismiss permission bar"
-                className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Main Scrollable Viewport */}
       <main
         className={`relative z-10 flex-1 overflow-y-auto px-4 pt-4 ${
@@ -1101,6 +1332,7 @@ export default function App() {
             turns={state.turns}
             thinkStyle={state.think}
             speakingTurnId={speakingTurnId}
+            githubReady={githubReady}
             onSpeakTurn={(turn) => handleSpeakText(turn.id, turn.response)}
             onStopSpeak={handleStopSpeak}
             onCopy={handleCopy}
@@ -1108,6 +1340,8 @@ export default function App() {
             onSaveMusic={handleSaveMusic}
             onPreviewHtml={(html) => setPreviewHtml(html)}
             onSendToApk={handleSendToApk}
+            onBuildTurnApk={handleBuildTurnApk}
+            onRetryTurnAutoFix={handleRetryTurnAutoFix}
             scrollAnchorRef={scrollAnchorRef}
           />
         )}
@@ -1318,7 +1552,6 @@ export default function App() {
           notificationsEnabled={state.notificationsEnabled}
           enableWebSearch={state.enableWebSearch}
           notificationPermission={notifPerm}
-          folderName={folderName}
           micPermission={micPerm}
           onClose={() => setSettingsOpen(false)}
           onSetTheme={(theme) => setState((prev) => ({ ...prev, theme }))}
@@ -1351,7 +1584,6 @@ export default function App() {
             setState((prev) => ({ ...prev, overlayEnabled: !prev.overlayEnabled }));
           }}
           onRequestNotifications={handleRequestNotifications}
-          onRequestFolder={handleRequestFolderAccess}
           onRequestMic={handleRequestMicAccess}
           onClearAllMemory={handleClearAllMemory}
           onOpenPro={() => setVipModalPendingSpeed('TURBO')}
@@ -1406,25 +1638,6 @@ export default function App() {
         accept=".txt,.md,.html,.css,.js,.ts,.tsx,.kt,.java,.json,.xml,.csv,.py"
         className="hidden"
         onChange={handleAttachFile}
-      />
-
-      <input
-        ref={folderFallbackRef}
-        type="file"
-        className="hidden"
-        multiple
-        onChange={(e) => {
-          const files = e.target.files;
-          if (files && files.length > 0) {
-            const firstPath =
-              (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath ||
-              files[0].name;
-            const rootName = firstPath.split('/')[0] || 'Selected Folder';
-            setFolderName(rootName);
-            showToast(`ফোল্ডার যুক্ত: ${rootName}`);
-          }
-          e.target.value = '';
-        }}
       />
     </div>
   );

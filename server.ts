@@ -64,9 +64,9 @@ function mapThinkingLevel(levelRaw?: string, model?: string): ThinkingLevel | un
   if (!isGemini4 && !isGemini3Pro) {
     return undefined;
   }
-  const normalized = (levelRaw || 'HIGH').toUpperCase();
+  const normalized = (levelRaw || 'XHIGH').toUpperCase();
   if (normalized === 'XHIGH' || normalized === 'TURBO') {
-    if (model === 'gemini-4-hydrogen' || model === 'gemini-4-neon') {
+    if (isGemini4) {
       return ThinkingLevel.XHIGH;
     }
     return ThinkingLevel.HIGH;
@@ -441,13 +441,15 @@ async function startServer() {
     const startTime = Date.now();
     const contents = buildConversationContents(Array.isArray(history) ? history : [], prompt.trim());
 
-    const buildConfig = (useTools: boolean) => {
+    const buildConfig = (useTools: boolean, thinkingOverride?: ThinkingLevel | null) => {
       const cfg: Record<string, unknown> = {};
       if (systemInstruction && typeof systemInstruction === 'string') {
         cfg.systemInstruction = systemInstruction;
       }
-      if (resolvedThinking) {
-        cfg.thinkingConfig = { thinkingLevel: resolvedThinking };
+      const effectiveThinking =
+        thinkingOverride === null ? undefined : thinkingOverride || resolvedThinking;
+      if (effectiveThinking) {
+        cfg.thinkingConfig = { thinkingLevel: effectiveThinking };
       }
       if (useTools && enableWebSearch) {
         cfg.tools = [{ googleSearch: {} }, { urlContext: {} }];
@@ -464,14 +466,22 @@ async function startServer() {
           config: buildConfig(true),
         });
       } catch (firstErr) {
-        if (enableWebSearch) {
+        try {
           stream = await ai.models.generateContentStream({
             model: selectedModel,
             contents,
-            config: buildConfig(false),
+            config: buildConfig(false, resolvedThinking === ThinkingLevel.XHIGH ? ThinkingLevel.HIGH : resolvedThinking),
           });
-        } else {
-          throw firstErr;
+        } catch (secondErr) {
+          if (resolvedThinking) {
+            stream = await ai.models.generateContentStream({
+              model: selectedModel,
+              contents,
+              config: buildConfig(false, null),
+            });
+          } else {
+            throw secondErr || firstErr;
+          }
         }
       }
 
@@ -541,13 +551,15 @@ async function startServer() {
     const resolvedThinking = mapThinkingLevel(thinkingLevel, selectedModel);
     const contents = buildConversationContents(Array.isArray(history) ? history : [], prompt.trim());
 
-    const makeConfig = (useTools: boolean) => {
+    const makeConfig = (useTools: boolean, thinkingOverride?: ThinkingLevel | null) => {
       const cfg: Record<string, unknown> = {};
       if (systemInstruction && typeof systemInstruction === 'string') {
         cfg.systemInstruction = systemInstruction;
       }
-      if (resolvedThinking) {
-        cfg.thinkingConfig = { thinkingLevel: resolvedThinking };
+      const effectiveThinking =
+        thinkingOverride === null ? undefined : thinkingOverride || resolvedThinking;
+      if (effectiveThinking) {
+        cfg.thinkingConfig = { thinkingLevel: effectiveThinking };
       }
       if (useTools && enableWebSearch) {
         cfg.tools = [{ googleSearch: {} }, { urlContext: {} }];
@@ -565,14 +577,22 @@ async function startServer() {
           config: makeConfig(true),
         });
       } catch (firstErr) {
-        if (enableWebSearch) {
+        try {
           response = await ai.models.generateContent({
             model: selectedModel,
             contents,
-            config: makeConfig(false),
+            config: makeConfig(false, resolvedThinking === ThinkingLevel.XHIGH ? ThinkingLevel.HIGH : resolvedThinking),
           });
-        } else {
-          throw firstErr;
+        } catch (secondErr) {
+          if (resolvedThinking) {
+            response = await ai.models.generateContent({
+              model: selectedModel,
+              contents,
+              config: makeConfig(false, null),
+            });
+          } else {
+            throw secondErr || firstErr;
+          }
         }
       }
 
@@ -785,10 +805,13 @@ async function startServer() {
       res.json({
         ok: true,
         repo: parsedRepo.full,
+        appName: cleanName,
+        packageId: safePkg,
         branch: commitResult.branch,
         commitSha: commitResult.commitSha,
         appDir,
         versionCode: nextVersionCode,
+        triggeredAt: new Date().toISOString(),
         workflowUrl: `https://github.com/${parsedRepo.full}/actions/workflows/bnx-apk-build.yml`,
       });
     } catch (err: unknown) {
@@ -866,7 +889,11 @@ async function startServer() {
     }
 
     try {
-      const [jobsResp, artifactsResp] = await Promise.all([
+      const [runResp, jobsResp, artifactsResp] = await Promise.all([
+        githubFetch(
+          `/repos/${parsedRepo.owner}/${parsedRepo.repo}/actions/runs/${runId}`,
+          token
+        ),
         githubFetch(
           `/repos/${parsedRepo.owner}/${parsedRepo.repo}/actions/runs/${runId}/jobs`,
           token
@@ -876,6 +903,10 @@ async function startServer() {
           token
         ),
       ]);
+
+      const runJson = runResp.ok
+        ? ((await runResp.json()) as { status?: string; conclusion?: string | null; html_url?: string })
+        : {};
 
       const jobsJson = jobsResp.ok
         ? ((await jobsResp.json()) as {
@@ -908,7 +939,11 @@ async function startServer() {
         }
       }
 
+      const appLabel = String(req.query.appName || '').trim();
       res.json({
+        runStatus: runJson.status || 'unknown',
+        runConclusion: runJson.conclusion ?? null,
+        runHtmlUrl: runJson.html_url || '',
         jobs: jobsJson.jobs || [],
         artifacts: (artifactsJson.artifacts || []).map((a) => ({
           id: a.id,
@@ -918,6 +953,9 @@ async function startServer() {
           downloadUrl: `/api/github/artifact?repo=${encodeURIComponent(
             parsedRepo.full
           )}&artifactId=${a.id}&name=${encodeURIComponent(a.name)}`,
+          installApkUrl: `/api/github/artifact-apk?repo=${encodeURIComponent(
+            parsedRepo.full
+          )}&artifactId=${a.id}&appName=${encodeURIComponent(appLabel || a.name)}`,
         })),
         errorLogExcerpt,
       });
@@ -957,6 +995,50 @@ async function startServer() {
       res.send(Buffer.from(arrayBuf));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Artifact stream failed.';
+      res.status(500).json({ error: redactSecrets(msg) });
+    }
+  });
+
+  // Extract raw .apk from GitHub Actions artifact zip for 1-tap Android installation
+  app.get('/api/github/artifact-apk', async (req, res) => {
+    const token = getGithubToken();
+    if (!token) {
+      res.status(503).json({ error: 'GITHUB_TOKEN_APK not configured.' });
+      return;
+    }
+    const resolved = await resolveCentralGithubRepo(token, req.query.repo, false);
+    const parsedRepo = resolved.parsed;
+    const artifactId = Number(req.query.artifactId);
+    const rawAppName = String(req.query.appName || 'BNX_App').replace(/[^a-zA-Z0-9_-]/g, '_') || 'BNX_App';
+    if (!parsedRepo || !Number.isFinite(artifactId)) {
+      res.status(400).json({ error: 'Invalid repo or artifactId.' });
+      return;
+    }
+
+    try {
+      const zipResp = await githubFetch(
+        `/repos/${parsedRepo.owner}/${parsedRepo.repo}/actions/artifacts/${artifactId}/zip`,
+        token
+      );
+      if (!zipResp.ok) {
+        res.status(zipResp.status).json({ error: `Artifact download failed (${zipResp.status}).` });
+        return;
+      }
+      const arrayBuf = await zipResp.arrayBuffer();
+      const zip = await JSZip.loadAsync(Buffer.from(arrayBuf));
+      const apkEntry = Object.values(zip.files).find(
+        (entry) => !entry.dir && entry.name.toLowerCase().endsWith('.apk')
+      );
+      if (!apkEntry) {
+        res.status(404).json({ error: 'এই artifact-এর ভেতরে কোনো .apk ফাইল পাওয়া যায়নি।' });
+        return;
+      }
+      const apkBuffer = await apkEntry.async('nodebuffer');
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.setHeader('Content-Disposition', `attachment; filename="${rawAppName}.apk"`);
+      res.send(apkBuffer);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'APK extraction failed.';
       res.status(500).json({ error: redactSecrets(msg) });
     }
   });

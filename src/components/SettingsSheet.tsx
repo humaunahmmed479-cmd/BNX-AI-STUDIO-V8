@@ -5,9 +5,7 @@ import {
   Bell,
   Cpu,
   Crown,
-  FolderOpen,
   Globe,
-  HelpCircle,
   ImagePlus,
   Layers,
   Link2,
@@ -48,7 +46,6 @@ interface SettingsSheetProps {
   notificationsEnabled: boolean;
   enableWebSearch: boolean;
   notificationPermission: string;
-  folderName: string | null;
   micPermission: string;
   onClose: () => void;
   onSetTheme: (theme: ThemeMode) => void;
@@ -66,7 +63,6 @@ interface SettingsSheetProps {
   onToggleAmbientShift: () => void;
   onToggleOverlay: () => void;
   onRequestNotifications: () => void;
-  onRequestFolder: () => void;
   onRequestMic: () => void;
   onClearAllMemory: () => void;
   onOpenPro: () => void;
@@ -94,7 +90,6 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   notificationsEnabled,
   enableWebSearch,
   notificationPermission,
-  folderName,
   micPermission,
   onClose,
   onSetTheme,
@@ -112,7 +107,6 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   onToggleAmbientShift,
   onToggleOverlay,
   onRequestNotifications,
-  onRequestFolder,
   onRequestMic,
   onClearAllMemory,
   onOpenPro,
@@ -122,7 +116,6 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 }) => {
   const [urlInput, setUrlInput] = useState(bgUrl);
   const [customModelInput, setCustomModelInput] = useState(selectedModel);
-  const [showOverlayGuide, setShowOverlayGuide] = useState(false);
   const [confirmClearMemory, setConfirmClearMemory] = useState(false);
   const photoUploadRef = useRef<HTMLInputElement | null>(null);
 
@@ -550,12 +543,12 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             )}
           </div>
 
-          {/* Device Permissions & SYSTEM_ALERT_WINDOW Guide */}
+          {/* Website Browser Permissions & Quick Floating Orb */}
           <div className="space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/85">
             <div>
-              <h3 className="font-display text-sm font-bold">Real Device &amp; Browser Permissions</h3>
+              <h3 className="font-display text-sm font-bold">Website Permissions &amp; Controls</h3>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                ব্যবহারের ঠিক আগে কারণ জানিয়ে পারমিশন চাওয়া হয়—অস্বীকার করলেও টেক্সট টাইপ চালু থাকবে।
+                ওয়েবসাইটে ভয়েস ইনপুট ও ব্রাউজার নোটিফিকেশনের জন্য প্রয়োজনীয় ঐচ্ছিক অনুমতি (ফাইল ম্যানেজার পারমিশনের প্রয়োজন নেই)।
               </p>
             </div>
 
@@ -563,7 +556,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               <div className="flex items-center gap-3">
                 <Bell className="h-4 w-4 text-cyan-500" />
                 <div>
-                  <div className="text-xs font-bold">System Notifications</div>
+                  <div className="text-xs font-bold">Browser Notifications</div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
                     Status: <span className="font-semibold">{notificationPermission}</span>
                   </div>
@@ -584,32 +577,9 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
             <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
               <div className="flex items-center gap-3">
-                <FolderOpen className="h-4 w-4 text-violet-500" />
-                <div>
-                  <div className="text-xs font-bold">Device Folder Access</div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {folderName ? `Granted: ${folderName}` : 'ফাইল সেভ করার জন্য ফোল্ডার বাছাই করুন'}
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onRequestFolder}
-                className={`min-h-[34px] rounded-xl px-3 text-xs font-bold ${
-                  folderName
-                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                    : 'bg-indigo-600 text-white'
-                }`}
-              >
-                {folderName ? 'Change Folder' : 'Grant Folder'}
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
-              <div className="flex items-center gap-3">
                 <Mic className="h-4 w-4 text-pink-500" />
                 <div>
-                  <div className="text-xs font-bold">Microphone Access</div>
+                  <div className="text-xs font-bold">Microphone Access (Voice Input)</div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
                     Status: <span className="font-semibold">{micPermission}</span>
                   </div>
@@ -628,48 +598,27 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               </button>
             </div>
 
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <Layers className="h-4 w-4 text-amber-500" />
-                  <div>
-                    <div className="text-xs font-bold">Floating AI Bubble (Overlay)</div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      অন্য অ্যাপের উপরে ফ্লোটিং বাবল দেখাতে Android Overlay চালু করুন
-                    </div>
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+              <div className="flex items-center gap-3">
+                <Layers className="h-4 w-4 text-amber-500" />
+                <div>
+                  <div className="text-xs font-bold">Quick AI Floating Orb</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    অন্যান্য ট্যাব থেকে দ্রুত AI চ্যাটে ফিরতে ফ্লোটিং বাবল দেখান
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setShowOverlayGuide((v) => !v)}
-                    className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-300 text-slate-500 dark:border-slate-700"
-                    title="Overlay Guide"
-                  >
-                    <HelpCircle className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onToggleOverlay}
-                    className={`min-h-[34px] rounded-xl px-3 text-xs font-bold ${
-                      overlayEnabled
-                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                        : 'border border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    {overlayEnabled ? 'Active' : 'Off'}
-                  </button>
-                </div>
               </div>
-
-              {showOverlayGuide && (
-                <ol className="mt-3 list-decimal space-y-1 border-t border-slate-200 pt-2.5 pl-4 text-[11px] text-slate-600 dark:border-slate-800 dark:text-slate-300">
-                  <li>ফোনের <strong>Settings &gt; Apps &gt; Special app access</strong>-এ যান।</li>
-                  <li><strong>Display over other apps</strong> (SYSTEM_ALERT_WINDOW) সিলেক্ট করুন।</li>
-                  <li>তালিকা থেকে <strong>BNX AI STUDIO</strong> বেছে নিয়ে সুইচটি <strong>Allow</strong> করুন।</li>
-                  <li>ফিরে এসে উপরের Floating AI Bubble বাটনে ট্যাপ করুন।</li>
-                </ol>
-              )}
+              <button
+                type="button"
+                onClick={onToggleOverlay}
+                className={`min-h-[34px] rounded-xl px-3 text-xs font-bold ${
+                  overlayEnabled
+                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                    : 'border border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {overlayEnabled ? 'Active' : 'Off'}
+              </button>
             </div>
           </div>
 
