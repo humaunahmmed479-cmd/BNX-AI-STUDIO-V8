@@ -1140,7 +1140,11 @@ fun MainStudioScreen(
                                     val res = client.sendPrompt(
                                         prompt = q,
                                         model = activeModel,
-                                        thinkingLevel = if (speed == "TURBO") "XHIGH" else "HIGH"
+                                        thinkingLevel = when (speed) {
+                                            "TURBO" -> "XHIGH"
+                                            "NORMAL" -> "MEDIUM"
+                                            else -> "LOW"
+                                        }
                                     )
                                     val replyText = res.getOrElse { "Error: \${it.message}" }
                                     turns.add(ChatTurn(q, replyText, activeModel))

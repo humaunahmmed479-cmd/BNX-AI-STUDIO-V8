@@ -13,7 +13,10 @@ export type AdminTab = 'overview' | 'models' | 'users' | 'pro' | 'mail';
 export type UserRole = 'USER' | 'PRO' | 'ADMIN';
 export type UserFilter = 'ALL' | 'PRO' | 'FREE' | 'BANNED';
 export type VoiceLanguage = 'bn-BD' | 'en-US';
+export type VoiceGender = 'male' | 'female' | 'custom';
 export type AndroidTemplateStyle = 'compose' | 'webview';
+export type SavedProjectCategory = 'apps' | 'html' | 'photo';
+export type ProjectCategoryFilter = 'all' | SavedProjectCategory;
 
 export interface GroundingSource {
   title: string;
@@ -24,7 +27,7 @@ export interface StudioProfile {
   id: string;
   name: string;
   modelId: string;
-  thinkingLevel: 'MEDIUM' | 'HIGH' | 'XHIGH';
+  thinkingLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
   enabled: boolean;
   desc: string;
   sys: string;
@@ -43,10 +46,15 @@ export interface TurnApkBuildState {
   installUrl?: string;
   zipDownloadUrl?: string;
   artifactSizeKb?: number;
+  startedAtMs?: number;
+  elapsedSec?: number;
   error?: string;
   errorLog?: string;
   fixAttempt?: number;
+  autoFixHistory?: Array<{ attempt: number; diagnosis: string; at: string }>;
 }
+
+export type BuildStage = 'planning' | 'coding' | 'workflow' | 'compiling' | 'done';
 
 export interface ChatTurn {
   id: string;
@@ -59,17 +67,38 @@ export interface ChatTurn {
   ms: number;
   failed: boolean;
   sources?: GroundingSource[];
+  generatedImageUrl?: string;
   apkBuild?: TurnApkBuildState;
+  fallbackUsed?: boolean;
+  buildTrack?: 'fast' | 'deep';
+  activeStage?: BuildStage;
+  activeProjectId?: string;
 }
+
+export type ProjectBuildStatus = 'web_ready' | 'apk_built' | 'building' | 'draft';
 
 export interface SavedProject {
   id: string;
+  title?: string;
+  category?: SavedProjectCategory;
   prompt: string;
   res: string;
   model: string;
   profile: string;
   ms: number;
   at: string;
+  updatedAtStr?: string;
+  buildStatus?: ProjectBuildStatus;
+  files?: Record<string, string>;
+  chatContext?: Array<{ prompt: string; response: string }>;
+  appDir?: string;
+  githubRepo?: string;
+  apkCfg?: Partial<ApkConfig>;
+  embeddedHtml?: string;
+  imageUrl?: string;
+  projectNotes?: string;
+  lastInstallUrl?: string;
+  lastBuiltAt?: string;
 }
 
 export interface MusicHistoryItem {
@@ -83,6 +112,13 @@ export interface MusicHistoryItem {
   createdAt: string;
 }
 
+export interface UserFeatureAccess {
+  photo: boolean;
+  video: boolean;
+  coding: boolean;
+  apkBuild: boolean;
+}
+
 export interface UserRecord {
   uid: string;
   displayName: string;
@@ -92,6 +128,8 @@ export interface UserRecord {
   dailyLimit: number;
   dailyCount: number;
   lastDate: string;
+  balance?: number;
+  features?: UserFeatureAccess;
 }
 
 export interface LocalAccount {
@@ -116,6 +154,36 @@ export interface SecurityAlert {
   details: string;
   time: string;
   resolved: boolean;
+}
+
+export interface StudioMailItem {
+  id: string;
+  type: 'report' | 'broadcast' | 'direct';
+  authorUid: string;
+  authorEmail: string;
+  authorName: string;
+  recipientUid: string; // 'ALL', 'ADMIN', or target UID
+  recipientEmail: string;
+  subject: string;
+  body: string;
+  readByUids: string[];
+  resolved?: boolean;
+  createdAt: string;
+}
+
+export interface TaskModelMap {
+  coding: string;
+  apk: string;
+  image: string;
+  videoAudio: string;
+  chat: string;
+}
+
+export interface WatermarkSettings {
+  enabled: boolean;
+  text: string;
+  opacity: number;
+  lockTamper: boolean;
 }
 
 export interface ApkConfig {
@@ -157,6 +225,7 @@ export interface StudioState {
   bgPhotoData: string;
   bgOpacity: number;
   selectedModel: string;
+  taskModels: TaskModelMap;
   speed: SpeedMode;
   think: ThinkAnimation;
   ambientColorShift: boolean;
@@ -171,16 +240,22 @@ export interface StudioState {
   overlayEnabled: boolean;
   floatingBubbleOpen: boolean;
   voiceLanguage: VoiceLanguage;
+  voiceGender: VoiceGender;
+  customVoiceUrl: string;
+  voicePitch: number;
+  voiceRate: number;
   ttsEnabled: boolean;
   notificationsEnabled: boolean;
   enableWebSearch: boolean;
   githubRepo: string;
   projectNotes: string;
+  watermark: WatermarkSettings;
   customProfiles: StudioProfile[];
   disabledBuiltinIds: string[];
   turns: ChatTurn[];
   history: SavedProject[];
   musicHistory: MusicHistoryItem[];
+  mails: StudioMailItem[];
   localAccounts: Record<string, LocalAccount>;
   sessionUser: SessionUser | null;
   users: UserRecord[];

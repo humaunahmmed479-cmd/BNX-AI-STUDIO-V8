@@ -26,9 +26,13 @@ class GeminiStudioClient(private var backendBaseUrl: String) {
     suspend fun sendPrompt(
         prompt: String,
         model: String = "gemini-4-hydrogen",
-        thinkingLevel: String = "HIGH"
+        thinkingLevel: String = "XHIGH"
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            val base = backendBaseUrl.trimEnd('/')
+            if (base.isBlank()) {
+                error("Settings > BNX Studio Backend Endpoint-এ সার্ভার লিংক দিন।")
+            }
             val payload = JSONObject().apply {
                 put("prompt", prompt)
                 put("model", model)
@@ -36,7 +40,7 @@ class GeminiStudioClient(private var backendBaseUrl: String) {
                 put("history", JSONArray())
             }
             val request = Request.Builder()
-                .url("${backendBaseUrl.trimEnd('/')}/api/chat/generate")
+                .url("$base/api/chat/generate")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                 .build()
 

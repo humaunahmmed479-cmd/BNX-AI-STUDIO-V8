@@ -1,6 +1,7 @@
 package com.bnx.aistudio
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -243,8 +244,13 @@ fun MainStudioScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var backendUrl by remember { mutableStateOf("https://ais-dev-lnkzai73uidx5ysno3o7tb-763345106250.asia-northeast1.run.app") }
-    val client = remember { GeminiStudioClient("https://ais-dev-lnkzai73uidx5ysno3o7tb-763345106250.asia-northeast1.run.app") }
+    val prefs = remember { context.getSharedPreferences("bnx_studio_prefs", Context.MODE_PRIVATE) }
+    var backendUrl by remember {
+        mutableStateOf(
+            prefs.getString("backend_url", BuildConfig.BNX_BACKEND_URL) ?: BuildConfig.BNX_BACKEND_URL
+        )
+    }
+    val client = remember { GeminiStudioClient(backendUrl) }
     var prompt by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     val turns = remember { mutableStateListOf<ChatTurn>() }
@@ -407,7 +413,11 @@ fun MainStudioScreen(
                                     val res = client.sendPrompt(
                                         prompt = q,
                                         model = activeModel,
-                                        thinkingLevel = if (speed == "TURBO") "XHIGH" else "HIGH"
+                                        thinkingLevel = when (speed) {
+                                            "TURBO" -> "XHIGH"
+                                            "NORMAL" -> "MEDIUM"
+                                            else -> "LOW"
+                                        }
                                     )
                                     val replyText = res.getOrElse { "Error: ${it.message}" }
                                     turns.add(ChatTurn(q, replyText, activeModel))
@@ -458,15 +468,18 @@ fun MainStudioScreen(
                 MainTab.SETTINGS -> {
                     val modelList = listOf(
                         "gemini-4-hydrogen",
-                        "gemini-3.5-flash-lite",
                         "gemini-4-neon",
                         "gemini-4-carbon",
+                        "gemini-3.5-flash-lite",
+                        "gemini-3.1-pro-preview",
+                        "gemini-3-flash-preview",
+                        "gemini-2.5-pro",
                         "gemini-2.5-flash",
-                        "gemini-2.5-pro"
+                        "gemini-2.5-flash-lite"
                     )
                     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         item {
-                            Text("Model Selector", color = Color(0xFF67E8F9), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text("API Model", color = Color(0xFF67E8F9), fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         }
                         items(modelList) { modelId ->
                             FilledTonalButton(
@@ -494,9 +507,11 @@ fun MainStudioScreen(
                                 value = backendUrl,
                                 onValueChange = {
                                     backendUrl = it
-                                    client.updateBackendUrl(it)
+                                    prefs.edit().putString("backend_url", it.trim()).apply()
+                                    client.updateBackendUrl(it.trim())
                                 },
-                                label = { Text("Studio Server URL") },
+                                label = { Text("BNX Studio Backend Endpoint") },
+                                placeholder = { Text("https://your-bnx-backend.example") },
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
                             )

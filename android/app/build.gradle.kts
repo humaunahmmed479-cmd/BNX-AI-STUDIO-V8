@@ -14,6 +14,8 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
+        val configuredUrl = ((project.findProperty("bnxBackendUrl") as String?) ?: System.getenv("BNX_BACKEND_URL") ?: "").replace("\"", "")
+        buildConfigField("String", "BNX_BACKEND_URL", "\"$configuredUrl\"")
         vectorDrawables { useSupportLibrary = true }
     }
 

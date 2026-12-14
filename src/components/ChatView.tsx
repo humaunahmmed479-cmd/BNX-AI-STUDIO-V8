@@ -1,14 +1,19 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bookmark,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   Cloud,
   Code2,
   Copy,
   Download,
   ExternalLink,
   Eye,
+  FolderDown,
   Globe,
+  Layers,
   Loader2,
   Music,
   Smartphone,
@@ -16,7 +21,9 @@ import {
   Volume2,
   Wrench,
 } from 'lucide-react';
-import type { ChatTurn, ThinkAnimation } from '../types';
+import type { ChatTurn, ThinkAnimation, WatermarkSettings } from '../types';
+import { bundleHtmlArtifacts, extractArtifactsFromMarkdown } from '../lib/artifacts';
+import { bakeWatermarkOnCanvas } from '../lib/watermark';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ProcessingCoreOrb } from './ProcessingCoreOrb';
 
@@ -25,6 +32,8 @@ interface ChatViewProps {
   thinkStyle: ThinkAnimation;
   speakingTurnId: string | null;
   githubReady: boolean;
+  userUid?: string;
+  watermark?: WatermarkSettings;
   onSpeakTurn: (turn: ChatTurn) => void;
   onStopSpeak: () => void;
   onCopy: (text: string) => void;
@@ -34,6 +43,7 @@ interface ChatViewProps {
   onSendToApk: (turn: ChatTurn) => void;
   onBuildTurnApk: (turn: ChatTurn) => void;
   onRetryTurnAutoFix: (turn: ChatTurn) => void;
+  onToast: (msg: string) => void;
   scrollAnchorRef: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -43,11 +53,183 @@ function isApkRelatedTurn(turn: ChatTurn): boolean {
   );
 }
 
+function formatDurationMmSs(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+async function saveBlobToDevice(blob: Blob, suggestedName: string, onToast: (m: string) => void) {
+  try {
+    const pickerWin = window as unknown as {
+      showSaveFilePicker?: (opts: {
+        suggestedName: string;
+        types?: Array<{ description: string; accept: Record<string, string[]> }>;
+      }) => Promise<{
+        createWritable: () => Promise<{ write: (b: Blob) => Promise<void>; close: () => Promise<void> }>;
+      }>;
+    };
+    if (pickerWin.showSaveFilePicker) {
+      const handle = await pickerWin.showSaveFilePicker({ suggestedName });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      onToast(`ডিভাইসে সেভ হয়েছে: ${suggestedName}`);
+      return;
+    }
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') return;
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = suggestedName;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  onToast(`ডাউনলোড শুরু হয়েছে: ${suggestedName}`);
+}
+
+const BuildPipelineTracker: React.FC<{
+  turn: ChatTurn;
+  liveElapsedSec: number;
+  hasArtifacts: boolean;
+}> = ({ turn, liveElapsedSec, hasArtifacts }) => {
+  const isApkFlow = Boolean(turn.apkBuild) || isApkRelatedTurn(turn);
+  const isActive =
+    turn.streaming ||
+    turn.apkBuild?.status === 'pushing' ||
+    turn.apkBuild?.status === 'building';
+
+  const [open, setOpen] = useState(isActive);
+
+  useEffect(() => {
+    if (isActive) setOpen(true);
+  }, [isActive]);
+
+  if (!isActive && !isApkFlow && !hasArtifacts && turn.buildTrack !== 'deep') {
+    return null;
+  }
+
+  const apkStatus = turn.apkBuild?.status;
+  const stageSteps = [
+    {
+      id: 'planning',
+      label: '1. Planning structure',
+      status: turn.streaming && !turn.response ? 'active' : 'done',
+    },
+    {
+      id: 'coding',
+      label: '2. Writing code & artifacts',
+      status: turn.streaming
+        ? turn.response
+          ? 'active'
+          : 'wait'
+        : 'done',
+    },
+    ...(isApkFlow
+      ? [
+          {
+            id: 'workflow',
+            label: '3. Configuring GitHub workflow',
+            status:
+              apkStatus === 'pushing'
+                ? 'active'
+                : apkStatus === 'building' || apkStatus === 'success' || apkStatus === 'failed'
+                ? 'done'
+                : 'wait',
+          },
+          {
+            id: 'compiling',
+            label:
+              turn.apkBuild?.fixAttempt && turn.apkBuild.fixAttempt > 0
+                ? `4. Compiling APK (Auto-Heal #${turn.apkBuild.fixAttempt}/3)`
+                : '4. Compiling APK',
+            status:
+              apkStatus === 'building'
+                ? 'active'
+                : apkStatus === 'success'
+                ? 'done'
+                : apkStatus === 'failed'
+                ? 'failed'
+                : 'wait',
+          },
+        ]
+      : []),
+  ] as Array<{ id: string; label: string; status: 'done' | 'active' | 'wait' | 'failed' }>;
+
+  const activeLabel =
+    stageSteps.find((s) => s.status === 'active')?.label ||
+    (apkStatus === 'success'
+      ? 'APK Build Complete'
+      : apkStatus === 'failed'
+      ? 'Build Needs Attention'
+      : 'All Steps Complete');
+
+  return (
+    <div className="mb-3 overflow-hidden rounded-2xl border border-slate-200 bg-slate-50/90 dark:border-slate-800 dark:bg-slate-950/65">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition hover:bg-slate-100/70 dark:hover:bg-slate-900/70"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          {isActive ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-cyan-500" />
+          ) : (
+            <Layers className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+          )}
+          <span className="truncate font-semibold text-slate-800 dark:text-slate-100">
+            {activeLabel}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+          {liveElapsedSec > 0 && <span>{formatDurationMmSs(liveElapsedSec)}</span>}
+          {open ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+        </div>
+      </button>
+      {open && (
+        <div className="grid grid-cols-1 gap-1.5 border-t border-slate-200/80 px-3 py-2.5 sm:grid-cols-2 dark:border-slate-800/80">
+          {stageSteps.map((step) => (
+            <div
+              key={step.id}
+              className="flex items-center gap-2 text-[11px] font-medium text-slate-700 dark:text-slate-300"
+            >
+              {step.status === 'done' ? (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+              ) : step.status === 'active' ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-cyan-500" />
+              ) : step.status === 'failed' ? (
+                <Wrench className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+              ) : (
+                <Clock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              )}
+              <span
+                className={
+                  step.status === 'active'
+                    ? 'font-bold text-cyan-600 dark:text-cyan-300'
+                    : step.status === 'failed'
+                    ? 'font-bold text-rose-500'
+                    : ''
+                }
+              >
+                {step.label}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const ChatView: React.FC<ChatViewProps> = ({
   turns,
   thinkStyle,
   speakingTurnId,
   githubReady,
+  userUid,
+  watermark,
   onSpeakTurn,
   onStopSpeak,
   onCopy,
@@ -57,61 +239,135 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSendToApk,
   onBuildTurnApk,
   onRetryTurnAutoFix,
+  onToast,
   scrollAnchorRef,
 }) => {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [savingApkTurnId, setSavingApkTurnId] = useState<string | null>(null);
+
+  const hasActiveApkBuild = turns.some(
+    (t) => t.apkBuild?.status === 'pushing' || t.apkBuild?.status === 'building'
+  );
+
+  useEffect(() => {
+    if (!hasActiveApkBuild) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasActiveApkBuild]);
+
+  const handleSaveApkToDevice = async (turn: ChatTurn) => {
+    if (!turn.apkBuild?.installUrl || savingApkTurnId) return;
+    setSavingApkTurnId(turn.id);
+    try {
+      const res = await fetch(turn.apkBuild.installUrl);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const fileName = `${(turn.apkBuild.appName || 'BNX_App').replace(/[^a-zA-Z0-9_-]/g, '_')}.apk`;
+      await saveBlobToDevice(blob, fileName, onToast);
+    } catch {
+      onToast('সরাসরি APK ডাউনলোড বাটন থেকে সেভ করুন।');
+    } finally {
+      setSavingApkTurnId(null);
+    }
+  };
+
+  const handleSaveGeneratedImage = async (turn: ChatTurn) => {
+    if (!turn.generatedImageUrl) return;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width || 1024;
+      canvas.height = img.height || 1024;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      if (watermark) {
+        bakeWatermarkOnCanvas(ctx, canvas.width, canvas.height, watermark, userUid);
+      }
+      canvas.toBlob(async (blob) => {
+        if (!blob) return;
+        await saveBlobToDevice(blob, `bnx_ai_photo_${turn.id}.png`, onToast);
+      }, 'image/png');
+    };
+    img.src = turn.generatedImageUrl;
+  };
+
   if (!turns.length) {
     return (
-      <div className="mx-auto flex min-h-[54vh] w-full max-w-3xl flex-col items-center justify-center px-4 py-8 text-center">
-        <div className="mb-5">
-          <ProcessingCoreOrb size={92} variant="orb" />
+      <div className="mx-auto flex min-h-[52vh] w-full max-w-3xl flex-col items-center justify-center px-4 py-6 text-center">
+        <div className="mb-4">
+          <ProcessingCoreOrb size={84} variant="orb" />
         </div>
         <h2 className="font-display text-2xl font-black tracking-wide bg-gradient-to-r from-cyan-400 via-indigo-400 to-pink-400 bg-clip-text text-transparent sm:text-3xl">
           BNX AI STUDIO
         </h2>
-        <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
-          আপনি কী বানাতে চান লিখুন — অ্যাপ, ওয়েবসাইট, গান, ফটো/ভিডিও বা প্রশ্ন।
+        <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-500 dark:text-slate-400 sm:text-sm">
+          অ্যান্ড্রয়েড অ্যাপ, কোড, ফটো, গান বা প্রশ্ন লিখুন — তৈরি হলেই সরাসরি APK বিল্ড, লাইভ প্রিভিউ ও সেভ করুন।
         </p>
       </div>
     );
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-3.5">
       {turns.map((turn) => {
-        const htmlMatch = /```html\r?\n([\s\S]*?)```/i.exec(turn.response || '');
+        const artifacts = extractArtifactsFromMarkdown(turn.response || '');
+        const bundledHtml = bundleHtmlArtifacts(artifacts);
         const looksMusical =
           /\b(music|song|lyrics|beat|bpm|chord|melody|chorus|verse|rap|synth)\b|গান|মিউজিক|সুর|লিরিক্স/i.test(
             `${turn.prompt}\n${turn.response}`
           );
         const isSpeaking = speakingTurnId === turn.id;
+        const buildStarted = turn.apkBuild?.startedAtMs;
+        const liveElapsedSec =
+          turn.apkBuild?.status === 'pushing' || turn.apkBuild?.status === 'building'
+            ? buildStarted
+              ? Math.max(0, Math.floor((nowMs - buildStarted) / 1000))
+              : turn.apkBuild.elapsedSec || 0
+            : turn.apkBuild?.elapsedSec || 0;
+
         return (
-          <div key={turn.id} className="flex flex-col gap-3">
+          <div key={turn.id} className="flex flex-col gap-2.5">
             {/* User Bubble */}
-            <div className="self-end max-w-[88%] sm:max-w-[78%] rounded-[22px] rounded-br-md border border-cyan-400/35 bg-gradient-to-br from-sky-500/15 via-indigo-500/15 to-fuchsia-500/15 px-4 py-3 text-sm leading-relaxed text-slate-900 dark:text-slate-100">
+            <div className="self-end max-w-[88%] sm:max-w-[78%] rounded-[20px] rounded-br-md border border-cyan-400/35 bg-gradient-to-br from-sky-500/15 via-indigo-500/15 to-fuchsia-500/15 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 dark:text-slate-100">
               <div className="whitespace-pre-wrap break-words">{turn.prompt}</div>
             </div>
 
             {/* AI Response Card */}
-            <div className="rounded-[22px] rounded-bl-md border border-slate-200 bg-white/90 p-4 shadow-sm backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/85">
-              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2 text-xs text-slate-500 dark:border-slate-800/80 dark:text-slate-400">
-                <div className="flex items-center gap-2">
+            <div className="rounded-[20px] rounded-bl-md border border-slate-200 bg-white/92 p-3.5 shadow-sm backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/88 sm:p-4">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2 text-[11px] text-slate-500 dark:border-slate-800/80 dark:text-slate-400">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-semibold text-slate-800 dark:text-slate-200">
                     {turn.profileName}
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span className="font-mono text-[11px]">{turn.model}</span>
+                  <span className="font-mono">{turn.model}</span>
                   <span aria-hidden="true">·</span>
-                  <span>Thinking {turn.thinkingLevel}</span>
+                  <span>{turn.thinkingLevel}</span>
+                  {turn.fallbackUsed && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-amber-600 dark:text-amber-400">Auto-Switched</span>
+                    </>
+                  )}
                 </div>
-                <div className="font-mono tabular-nums text-[11px]">
+                <div className="font-mono tabular-nums">
                   {turn.streaming ? 'Streaming…' : `${turn.ms} ms`}
                 </div>
               </div>
 
+              <BuildPipelineTracker
+                turn={turn}
+                liveElapsedSec={liveElapsedSec}
+                hasArtifacts={artifacts.length > 0}
+              />
+
               {turn.streaming && !turn.response ? (
-                <div className="py-3">
+                <div className="py-2">
                   <ProcessingCoreOrb
-                    size={54}
+                    size={48}
                     variant={thinkStyle}
                     label="Processing Core Active…"
                   />
@@ -119,9 +375,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
               ) : (
                 <MarkdownRenderer
                   content={turn.response}
+                  isStreaming={turn.streaming}
                   onPreviewHtml={onPreviewHtml}
                   onCopy={onCopy}
+                  onSaveProject={() => onSaveTurn(turn)}
                 />
+              )}
+
+              {/* Generated Image Output */}
+              {!turn.streaming && turn.generatedImageUrl && (
+                <div className="mt-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                  <img
+                    src={turn.generatedImageUrl}
+                    alt={turn.prompt}
+                    className="max-h-[380px] w-full rounded-xl object-contain bg-slate-950"
+                  />
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveGeneratedImage(turn)}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-cyan-600 px-3 text-xs font-bold text-white"
+                    >
+                      <FolderDown className="h-3.5 w-3.5" />
+                      Save Photo (Watermarked)
+                    </button>
+                  </div>
+                </div>
               )}
 
               {/* Grounding / Search Source Citations */}
@@ -141,7 +420,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-cyan-500/30 bg-white/80 px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:border-cyan-500 dark:bg-slate-900/80 dark:text-slate-200"
                       >
                         <ExternalLink className="h-3 w-3 shrink-0 text-cyan-500" />
-                        <span className="truncate max-w-[220px]">{src.title || src.uri}</span>
+                        <span className="max-w-[220px] truncate">{src.title || src.uri}</span>
                       </a>
                     ))}
                   </div>
@@ -150,27 +429,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
               {/* Inline GitHub Actions APK Build & Direct Install Card */}
               {!turn.streaming && (turn.apkBuild || isApkRelatedTurn(turn)) && (
-                <div className="mt-3 rounded-2xl border border-indigo-500/35 bg-gradient-to-r from-indigo-500/10 via-purple-500/10 to-cyan-500/10 p-3.5">
+                <div className="mt-3 rounded-2xl border border-indigo-500/35 bg-gradient-to-r from-indigo-500/10 via-purple-500/10 to-cyan-500/10 p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
                       <Cloud className="h-4 w-4 text-indigo-500" />
                       <span>
                         {turn.apkBuild?.appName
                           ? `${turn.apkBuild.appName} — Cloud APK`
-                          : 'Cloud APK Builder (GitHub Actions)'}
+                          : 'Cloud APK Builder'}
                       </span>
                     </div>
 
                     {turn.apkBuild?.status === 'success' && (
-                      <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                        <CheckCircle2 className="h-3 w-3" />
-                        Ready to Install
+                      <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-emerald-600 tabular-nums dark:text-emerald-400">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Ready{liveElapsedSec > 0 ? ` · ${formatDurationMmSs(liveElapsedSec)}` : ''}
                       </span>
                     )}
                     {(turn.apkBuild?.status === 'pushing' || turn.apkBuild?.status === 'building') && (
-                      <span className="inline-flex items-center gap-1 rounded-lg bg-cyan-500/15 px-2 py-0.5 text-[10px] font-bold text-cyan-600 dark:text-cyan-300">
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                        {turn.apkBuild.status === 'pushing' ? 'Pushing…' : 'Building APK…'}
+                      <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-cyan-600 tabular-nums dark:text-cyan-300">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <Clock className="h-3 w-3" />
+                        <span>{formatDurationMmSs(liveElapsedSec)}</span>
+                        <span>· {turn.apkBuild.status === 'pushing' ? 'Pushing' : 'Building'}</span>
                       </span>
                     )}
                   </div>
@@ -184,21 +465,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 px-3.5 text-xs font-bold text-white shadow-sm transition hover:brightness-110"
                         >
                           <Cloud className="h-3.5 w-3.5" />
-                          Build &amp; Get Install Button
+                          Build &amp; Get APK
                         </button>
                       ) : (
                         <>
                           <span className="text-[11px] text-slate-600 dark:text-slate-300">
-                            অ্যাডমিন GitHub টোকেন (GITHUB_TOKEN_APK) যুক্ত করলে এখানেই সরাসরি বিল্ড ও ইনস্টল বাটন আসবে।
+                            অ্যাডমিন GitHub রিপো ও GITHUB_TOKEN_APK যুক্ত করলে এখানেই সরাসরি APK বিল্ড হবে।
                           </span>
-                          <a
-                            href="/api/android/download-apk"
-                            download="BNX_AI_STUDIO.apk"
-                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-[11px] font-bold text-white"
+                          <button
+                            type="button"
+                            onClick={() => onSendToApk(turn)}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 text-[11px] font-bold text-indigo-600 dark:text-indigo-300"
                           >
-                            <Download className="h-3.5 w-3.5" />
-                            Install Base APK
-                          </a>
+                            <Smartphone className="h-3.5 w-3.5" />
+                            Android Studio Source
+                          </button>
                         </>
                       )}
                     </div>
@@ -208,8 +489,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
                       <span>
                         {turn.apkBuild.status === 'pushing'
-                          ? 'প্রজেক্ট সেন্ট্রাল GitHub Actions-এ পাঠানো হচ্ছে…'
-                          : 'GitHub Actions-এ APK কম্পাইল হচ্ছে — সম্পন্ন হলেই Install বাটন এখানে চলে আসবে।'}
+                          ? turn.apkBuild.fixAttempt && turn.apkBuild.fixAttempt > 0
+                            ? `Auto-Heal #${turn.apkBuild.fixAttempt}/3: AI ফিক্স কমিন্ট করা হচ্ছে…`
+                            : 'সেন্ট্রাল GitHub Actions-এ পাঠানো হচ্ছে…'
+                          : 'APK কম্পাইল হচ্ছে — সম্পন্ন হলেই ডাউনলোড ও সেভ বাটন আসবে।'}
                       </span>
                       {(turn.apkBuild.runHtmlUrl || turn.apkBuild.workflowUrl) && (
                         <a
@@ -226,15 +509,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                   {turn.apkBuild?.status === 'success' && turn.apkBuild.installUrl && (
                     <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      {bundledHtml && (
+                        <button
+                          type="button"
+                          onClick={() => onPreviewHtml(bundledHtml)}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3 text-xs font-bold text-cyan-700 dark:text-cyan-300"
+                        >
+                          <Eye className="h-4 w-4" />
+                          Live Preview
+                        </button>
+                      )}
                       <a
                         href={turn.apkBuild.installUrl}
                         download={`${(turn.apkBuild.appName || 'BNX_App').replace(/[^a-zA-Z0-9_-]/g, '_')}.apk`}
-                        className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-4 text-xs font-bold text-white shadow-md transition hover:brightness-110"
+                        className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-3.5 text-xs font-bold text-white shadow-sm transition hover:brightness-110"
                       >
                         <Download className="h-4 w-4" />
-                        Install APK ({(turn.apkBuild.appName || 'BNX_App').replace(/[^a-zA-Z0-9_-]/g, '_')}.apk)
-                        {turn.apkBuild.artifactSizeKb ? ` · ${turn.apkBuild.artifactSizeKb} KB` : ''}
+                        Download APK
+                        {turn.apkBuild.artifactSizeKb ? ` (${turn.apkBuild.artifactSizeKb} KB)` : ''}
                       </a>
+                      <button
+                        type="button"
+                        disabled={savingApkTurnId === turn.id}
+                        onClick={() => void handleSaveApkToDevice(turn)}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 text-xs font-bold text-emerald-700 dark:text-emerald-300"
+                      >
+                        <FolderDown className="h-3.5 w-3.5" />
+                        {savingApkTurnId === turn.id ? 'Saving…' : 'Save to Device'}
+                      </button>
                       {turn.apkBuild.zipDownloadUrl && (
                         <a
                           href={turn.apkBuild.zipDownloadUrl}
@@ -276,11 +578,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
               )}
 
               {!turn.streaming && (
-                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 dark:border-slate-800/80">
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2.5 dark:border-slate-800/80">
                   <button
                     type="button"
                     onClick={() => (isSpeaking ? onStopSpeak() : onSpeakTurn(turn))}
-                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold transition ${
                       isSpeaking
                         ? 'border-amber-500/50 bg-amber-500/15 text-amber-600 dark:text-amber-300'
                         : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
@@ -301,7 +603,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onCopy(turn.response)}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                   >
                     <Copy className="h-3.5 w-3.5" />
                     Copy
@@ -309,42 +611,42 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onSaveTurn(turn)}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                   >
                     <Bookmark className="h-3.5 w-3.5" />
-                    Save Project
+                    Save
                   </button>
                   {looksMusical && (
                     <button
                       type="button"
                       onClick={() => onSaveMusic(turn)}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-pink-500/35 bg-pink-500/10 px-3 py-1.5 text-xs font-semibold text-pink-600 transition hover:bg-pink-500/20 dark:text-pink-300"
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-pink-500/35 bg-pink-500/10 px-2.5 py-1 text-xs font-semibold text-pink-600 transition hover:bg-pink-500/20 dark:text-pink-300"
                     >
                       <Music className="h-3.5 w-3.5" />
-                      Save to Music
+                      Music
                     </button>
                   )}
-                  {htmlMatch && (
+                  {bundledHtml && (
                     <button
                       type="button"
-                      onClick={() => onPreviewHtml(htmlMatch[1])}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-700 transition hover:bg-cyan-500/20 dark:text-cyan-300"
+                      onClick={() => onPreviewHtml(bundledHtml)}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-xs font-semibold text-cyan-700 transition hover:bg-cyan-500/20 dark:text-cyan-300"
                     >
                       <Eye className="h-3.5 w-3.5" />
-                      Live Preview
+                      Preview
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={() => onSendToApk(turn)}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-violet-500/35 bg-violet-500/10 px-3 py-1.5 text-xs font-semibold text-violet-700 transition hover:bg-violet-500/20 dark:text-violet-300"
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-violet-500/35 bg-violet-500/10 px-2.5 py-1 text-xs font-semibold text-violet-700 transition hover:bg-violet-500/20 dark:text-violet-300"
                   >
                     <Smartphone className="h-3.5 w-3.5" />
-                    Package App
+                    APK Studio
                   </button>
                   <span className="ml-auto hidden items-center gap-1 text-[11px] text-slate-400 sm:inline-flex">
                     <Code2 className="h-3.5 w-3.5" />
-                    Auto-indexed
+                    {artifacts.length > 0 ? `${artifacts.length} files` : 'Indexed'}
                   </span>
                 </div>
               )}

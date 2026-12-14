@@ -1,38 +1,60 @@
 import React from 'react';
-import { Check, Copy, Download, Eye } from 'lucide-react';
+import {
+  Bookmark,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Code2,
+  Copy,
+  Download,
+  Eye,
+  FileCode2,
+} from 'lucide-react';
+import { bundleHtmlArtifacts, extractArtifactsFromMarkdown, type ExtractedArtifact } from '../lib/artifacts';
 
 interface MarkdownRendererProps {
   content: string;
+  isStreaming?: boolean;
   onPreviewHtml?: (html: string) => void;
   onCopy?: (text: string) => void;
+  onSaveProject?: () => void;
 }
 
 type Segment =
   | { type: 'text'; value: string }
-  | { type: 'code'; lang: string; value: string };
+  | { type: 'code'; artifact: ExtractedArtifact };
 
-function parseSegments(raw: string): Segment[] {
+function parseSegments(raw: string): { segments: Segment[]; artifacts: ExtractedArtifact[] } {
   const segments: Segment[] = [];
+  const artifacts = extractArtifactsFromMarkdown(raw);
   const regex = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
+  let artIdx = 0;
 
   while ((match = regex.exec(raw)) !== null) {
     if (match.index > lastIndex) {
       segments.push({ type: 'text', value: raw.slice(lastIndex, match.index) });
     }
+    const matchedArt = artifacts[artIdx] || {
+      id: `art_fallback_${artIdx}`,
+      filename: `snippet.${(match[1] || 'txt').toLowerCase()}`,
+      lang: (match[1] || 'text').toLowerCase(),
+      code: match[2].replace(/\s+$/, ''),
+      lineCount: match[2].split(/\r?\n/).length,
+    };
     segments.push({
       type: 'code',
-      lang: (match[1] || 'text').toLowerCase(),
-      value: match[2].replace(/\s+$/, ''),
+      artifact: matchedArt,
     });
+    artIdx += 1;
     lastIndex = regex.lastIndex;
   }
 
   if (lastIndex < raw.length) {
     segments.push({ type: 'text', value: raw.slice(lastIndex) });
   }
-  return segments;
+  return { segments, artifacts };
 }
 
 function isSafeHref(url: string): boolean {
@@ -160,10 +182,38 @@ export const CodeBlockCard: React.FC<{
   lang: string;
   code: string;
   label?: string;
+  filename?: string;
+  lineCount?: number;
+  bundledHtml?: string | null;
+  defaultCollapsed?: boolean;
   onPreviewHtml?: (html: string) => void;
   onCopy?: (text: string) => void;
-}> = ({ lang, code, label, onPreviewHtml, onCopy }) => {
+  onSaveProject?: () => void;
+}> = ({
+  lang,
+  code,
+  label,
+  filename,
+  lineCount,
+  bundledHtml,
+  defaultCollapsed,
+  onPreviewHtml,
+  onCopy,
+  onSaveProject,
+}) => {
+  const totalLines = lineCount ?? (code ? code.split(/\r?\n/).length : 0);
+  const shouldStartCollapsed =
+    typeof defaultCollapsed === 'boolean' ? defaultCollapsed : totalLines > 16;
+
+  const [collapsed, setCollapsed] = React.useState(shouldStartCollapsed);
   const [copied, setCopied] = React.useState(false);
+
+  const displayFilename = filename || label || lang || 'code';
+  const canPreview =
+    Boolean(onPreviewHtml) &&
+    (lang.toLowerCase() === 'html' ||
+      lang.toLowerCase() === 'htm' ||
+      Boolean(bundledHtml));
 
   const handleCopy = () => {
     if (onCopy) {
@@ -199,28 +249,67 @@ export const CodeBlockCard: React.FC<{
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `bnx_export.${ext}`;
+    a.download = filename && filename.includes('.') ? filename.split('/').pop()! : `bnx_export.${ext}`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1200);
   };
 
   return (
-    <div className="my-3 overflow-hidden rounded-2xl border border-slate-200 bg-[#080C17] text-slate-100 dark:border-slate-800">
-      <div className="flex items-center justify-between gap-2 border-b border-slate-800 bg-[#111829] px-3.5 py-2 text-xs text-slate-400">
-        <span className="font-mono font-semibold uppercase tracking-wide text-cyan-300">
-          {label || lang || 'code'}
-        </span>
-        <div className="flex items-center gap-1.5">
-          {lang.toLowerCase() === 'html' && onPreviewHtml && (
+    <div className="my-2.5 overflow-hidden rounded-2xl border border-slate-200 bg-[#080C17] text-slate-100 dark:border-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#111829] px-3.5 py-2 text-xs text-slate-400">
+        <div className="flex min-w-0 items-center gap-2">
+          <FileCode2 className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+          <span className="truncate font-mono font-semibold text-cyan-300">
+            {displayFilename}
+          </span>
+          <span className="shrink-0 font-mono text-[10px] uppercase text-slate-400 tabular-nums">
+            {lang || 'code'} · {totalLines}L
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {canPreview && onPreviewHtml && (
             <button
               type="button"
-              onClick={() => onPreviewHtml(code)}
-              className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/30 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-300 transition hover:bg-cyan-500/25"
+              onClick={() =>
+                onPreviewHtml(
+                  bundledHtml ||
+                    (lang.toLowerCase() === 'html' || lang.toLowerCase() === 'htm'
+                      ? code
+                      : code)
+                )
+              }
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-cyan-500/35 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-300 transition hover:bg-cyan-500/25"
             >
               <Eye className="h-3 w-3" />
-              Preview
+              Preview / Run
             </button>
           )}
+          {onSaveProject && (
+            <button
+              type="button"
+              onClick={onSaveProject}
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
+            >
+              <Bookmark className="h-3 w-3" />
+              Save
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setCollapsed((c) => !c)}
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-semibold text-slate-200 transition hover:border-cyan-400"
+          >
+            {collapsed ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
+            {collapsed ? 'Show Code' : 'Hide Code'}
+          </button>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800/80 px-2 py-1 text-[11px] font-semibold text-slate-200 transition hover:border-cyan-400"
+          >
+            {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+            {copied ? 'Copied' : 'Copy'}
+          </button>
           <button
             type="button"
             onClick={handleDownload}
@@ -229,40 +318,102 @@ export const CodeBlockCard: React.FC<{
           >
             <Download className="h-3 w-3" />
           </button>
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-semibold text-slate-200 transition hover:border-cyan-400"
-          >
-            {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-            {copied ? 'Copied' : 'Copy'}
-          </button>
         </div>
       </div>
-      <pre className="overflow-x-auto p-3.5 font-mono text-xs leading-relaxed text-slate-200">
-        <code>{code}</code>
-      </pre>
+
+      {collapsed ? (
+        <div
+          onClick={() => setCollapsed(false)}
+          className="flex cursor-pointer items-center justify-between px-3.5 py-2 text-[11px] text-slate-400 transition hover:bg-slate-900/70"
+        >
+          <span className="truncate font-mono text-slate-400">
+            {code.split(/\r?\n/).slice(0, 2).join(' ').slice(0, 96) || 'Collapsed artifact'}
+          </span>
+          <span className="ml-2 shrink-0 text-cyan-400">Expand ({totalLines} lines)</span>
+        </div>
+      ) : (
+        <pre className="max-h-[420px] overflow-auto p-3.5 font-mono text-xs leading-relaxed text-slate-200">
+          <code>{code}</code>
+        </pre>
+      )}
     </div>
   );
 };
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   content,
+  isStreaming = false,
   onPreviewHtml,
   onCopy,
+  onSaveProject,
 }) => {
-  const segments = React.useMemo(() => parseSegments(content || ''), [content]);
+  const { segments, artifacts } = React.useMemo(
+    () => parseSegments(content || ''),
+    [content]
+  );
+
+  const bundledHtml = React.useMemo(
+    () => bundleHtmlArtifacts(artifacts),
+    [artifacts]
+  );
 
   return (
     <div className="break-words text-slate-800 dark:text-slate-100">
+      {artifacts.length > 1 && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-cyan-500/30 bg-cyan-500/8 px-3.5 py-2 text-xs">
+          <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100">
+            <Code2 className="h-4 w-4 text-cyan-500" />
+            <span>
+              Artifacts Bundle · {artifacts.length} files (
+              {artifacts.map((a) => a.filename.split('/').pop()).slice(0, 3).join(', ')}
+              {artifacts.length > 3 ? ` +${artifacts.length - 3}` : ''})
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {bundledHtml && onPreviewHtml && (
+              <button
+                type="button"
+                onClick={() => onPreviewHtml(bundledHtml)}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-cyan-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-cyan-500"
+              >
+                <Eye className="h-3 w-3" />
+                Run Bundle
+              </button>
+            )}
+            {onSaveProject && (
+              <button
+                type="button"
+                onClick={onSaveProject}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300"
+              >
+                <Bookmark className="h-3 w-3" />
+                Save Project
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {segments.map((seg, i) =>
         seg.type === 'code' ? (
           <CodeBlockCard
-            key={i}
-            lang={seg.lang}
-            code={seg.value}
+            key={seg.artifact.id || i}
+            lang={seg.artifact.lang}
+            code={seg.artifact.code}
+            filename={seg.artifact.filename}
+            lineCount={seg.artifact.lineCount}
+            bundledHtml={
+              seg.artifact.lang === 'html' ||
+              seg.artifact.lang === 'css' ||
+              seg.artifact.lang === 'js' ||
+              seg.artifact.lang === 'javascript'
+                ? bundledHtml
+                : null
+            }
+            defaultCollapsed={isStreaming ? true : seg.artifact.lineCount > 14}
             onPreviewHtml={onPreviewHtml}
             onCopy={onCopy}
+            onSaveProject={onSaveProject}
           />
         ) : (
           <React.Fragment key={i}>{renderTextBlock(seg.value, `txt-${i}`)}</React.Fragment>

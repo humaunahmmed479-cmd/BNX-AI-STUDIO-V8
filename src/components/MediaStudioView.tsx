@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Bookmark,
   Camera,
   CheckCircle2,
+  Copy,
   Download,
   Eraser,
   Film,
   Image as ImageIcon,
+  Loader2,
   Monitor,
   Music2,
   Play,
@@ -15,14 +18,26 @@ import {
   Sparkles,
   Square,
   Upload,
+  UserCheck,
+  Volume2,
   Wand2,
 } from 'lucide-react';
+import type { SavedProject, VoiceGender, WatermarkSettings } from '../types';
+import { bakeWatermarkOnCanvas } from '../lib/watermark';
 
 interface MediaStudioViewProps {
   isAdmin?: boolean;
   adminEmail?: string;
   adminUid?: string;
+  userUid?: string;
   githubRepo: string;
+  watermark: WatermarkSettings;
+  canPhoto?: boolean;
+  canVideo?: boolean;
+  voiceGender?: VoiceGender;
+  imageModel?: string;
+  ttsModel?: string;
+  onSaveMediaProject?: (proj: SavedProject) => void;
   onToast: (msg: string) => void;
 }
 
@@ -74,12 +89,24 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
   isAdmin = false,
   adminEmail,
   adminUid,
+  userUid,
   githubRepo,
+  watermark,
+  canPhoto = true,
+  canVideo = true,
+  voiceGender = 'female',
+  imageModel = 'gemini-3.1-flash-lite-image',
+  ttsModel = 'gemini-3.8-flash-lite-tts',
+  onSaveMediaProject,
   onToast,
 }) => {
   const [tab, setTab] = useState<MediaTab>('photo');
 
-  // Photo & Camera Studio
+  // Photo & AI Image Generator
+  const [aiImagePrompt, setAiImagePrompt] = useState('');
+  const [aiAspectRatio, setAiAspectRatio] = useState<'1:1' | '16:9' | '9:16'>('1:1');
+  const [generatingImg, setGeneratingImg] = useState(false);
+
   const [photoSrc, setPhotoSrc] = useState<string>('');
   const [cameraActive, setCameraActive] = useState(false);
   const [brightness, setBrightness] = useState(100);
@@ -118,16 +145,28 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
   const screenRecorderRef = useRef<MediaRecorder | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
 
-  // Character Replace
+  // Character Replace (Video + Reference Character Photo + Composite WebM)
   const [charVideoUrl, setCharVideoUrl] = useState('');
+  const [charRefPhotoUrl, setCharRefPhotoUrl] = useState('');
+  const [charRefScale, setCharRefScale] = useState(0.28);
   const [targetPoint, setTargetPoint] = useState<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
-  const [charPrompt, setCharPrompt] = useState('Replace marked gameplay character with a futuristic cyber samurai in bright neon armor');
+  const [charPrompt, setCharPrompt] = useState(
+    'Replace marked gameplay character with the uploaded reference character, preserving lighting and action pose'
+  );
   const [charConsent, setCharConsent] = useState(false);
+  const [charMotionMode, setCharMotionMode] = useState<'viggle_pose' | 'sam2_overlay'>('viggle_pose');
   const [charLoading, setCharLoading] = useState(false);
-  const [charResult, setCharResult] = useState<{ message: string; script: string } | null>(null);
+  const [charCompositeUrl, setCharCompositeUrl] = useState('');
+  const [charRenderingClip, setCharRenderingClip] = useState(false);
+  const [charResult, setCharResult] = useState<{
+    message: string;
+    script: string;
+    apiPayloadConfig?: Record<string, unknown>;
+  } | null>(null);
   const charCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const charRefImageObj = useRef<HTMLImageElement | null>(null);
 
-  // Audio Studio
+  // Audio Studio + Gemini TTS
   const [audioFileName, setAudioFileName] = useState('');
   const [audioDuration, setAudioDuration] = useState(0);
   const [audioStart, setAudioStart] = useState(0);
@@ -137,6 +176,9 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
   const [mixGain, setMixGain] = useState(0.5);
   const [processedAudioUrl, setProcessedAudioUrl] = useState('');
   const [audioBusy, setAudioBusy] = useState(false);
+  const [ttsPrompt, setTtsPrompt] = useState('');
+  const [ttsBusy, setTtsBusy] = useState(false);
+  const [ttsAudioUrl, setTtsAudioUrl] = useState('');
 
   const primaryAudioBufferRef = useRef<AudioBuffer | null>(null);
   const mixAudioBufferRef = useRef<AudioBuffer | null>(null);
@@ -156,7 +198,6 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
     };
   }, []);
 
-  // Re-render photo canvas whenever photo or controls change
   useEffect(() => {
     if (!photoSrc) return;
     const img = new Image();
@@ -166,7 +207,7 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
       renderPhotoCanvas(img);
     };
     img.src = photoSrc;
-  }, [photoSrc, brightness, contrast, saturation, grayscale, cropPreset, resizeMaxWidth, removeBgTolerance, posterTitle]);
+  }, [photoSrc, brightness, contrast, saturation, grayscale, cropPreset, resizeMaxWidth, removeBgTolerance, posterTitle, watermark]);
 
   const renderPhotoCanvas = (img: HTMLImageElement) => {
     const canvas = photoCanvasRef.current;
@@ -203,16 +244,13 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
     if (removeBgTolerance > 0) {
       const frame = ctx.getImageData(0, 0, canvas.width, canvas.height);
       const data = frame.data;
-      // Sample top-left pixel as backdrop key
       const bgR = data[0];
       const bgG = data[1];
       const bgB = data[2];
       const thresh = removeBgTolerance * 2.4;
       for (let i = 0; i < data.length; i += 4) {
         const dist = Math.hypot(data[i] - bgR, data[i + 1] - bgG, data[i + 2] - bgB);
-        if (dist < thresh) {
-          data[i + 3] = 0;
-        }
+        if (dist < thresh) data[i + 3] = 0;
       }
       ctx.putImageData(frame, 0, 0);
     }
@@ -227,6 +265,56 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
       ctx.textBaseline = 'middle';
       ctx.fillText(posterTitle.trim(), canvas.width / 2, canvas.height - pad * 1.3, canvas.width - 32);
     }
+
+    bakeWatermarkOnCanvas(ctx, canvas.width, canvas.height, watermark, userUid);
+  };
+
+  const handleGenerateAiPhoto = async () => {
+    if (!canPhoto && !isAdmin) {
+      onToast('অ্যাডমিন আপনার অ্যাকাউন্টের ফটো জেনারেশন বন্ধ রেখেছেন।');
+      return;
+    }
+    const clean = aiImagePrompt.trim();
+    if (!clean || generatingImg) return;
+    setGeneratingImg(true);
+    try {
+      const res = await fetch('/api/ai/generate-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: clean,
+          aspectRatio: aiAspectRatio,
+          model: imageModel,
+          referenceImageBase64: photoSrc.startsWith('data:image/') ? photoSrc : undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setPhotoSrc(data.imageUrl);
+      onToast(`ইমেজ তৈরি হয়েছে (${data.model})`);
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'ইমেজ জেনারেশন ব্যর্থ হয়েছে');
+    } finally {
+      setGeneratingImg(false);
+    }
+  };
+
+  const handleSavePhotoToProjects = () => {
+    const canvas = photoCanvasRef.current;
+    if (!canvas || !onSaveMediaProject) return;
+    const dataUrl = canvas.toDataURL('image/webp', 0.86);
+    onSaveMediaProject({
+      id: `photo_${Date.now()}`,
+      title: posterTitle.trim() || aiImagePrompt.trim().slice(0, 48) || 'BNX Studio Photo',
+      category: 'photo',
+      prompt: aiImagePrompt.trim() || 'Edited Studio Photo',
+      res: `Watermarked photo (${canvas.width}x${canvas.height})`,
+      model: imageModel,
+      profile: 'Photo Studio',
+      ms: 0,
+      at: new Date().toLocaleString(),
+      imageUrl: dataUrl,
+    });
   };
 
   const handleStartCamera = async () => {
@@ -264,19 +352,23 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
     }
   };
 
-  const handleExportPhoto = (format: 'image/png' | 'image/jpeg') => {
+  const handleExportPhoto = (format: 'image/png' | 'image/jpeg' | 'image/webp') => {
     const canvas = photoCanvasRef.current;
     if (!canvas) return;
-    const ext = format === 'image/png' ? 'png' : 'jpg';
+    const ext = format === 'image/png' ? 'png' : format === 'image/webp' ? 'webp' : 'jpg';
     const url = canvas.toDataURL(format, 0.92);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `bnx_edited_photo.${ext}`;
+    a.download = `bnx_studio_photo.${ext}`;
     a.click();
     onToast(`ফটো এক্সপোর্ট সম্পন্ন (${ext.toUpperCase()})`);
   };
 
   const handleStartScreenRecording = async () => {
+    if (!canVideo && !isAdmin) {
+      onToast('অ্যাডমিন আপনার অ্যাকাউন্টের ভিডিও সুবিধা বন্ধ রেখেছেন।');
+      return;
+    }
     if (!navigator.mediaDevices?.getDisplayMedia) {
       onToast('এই ব্রাউজারে স্ক্রিন রেকর্ড সাপোর্ট নেই।');
       return;
@@ -309,6 +401,10 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
   };
 
   const handleExportTrimmedVideo = async () => {
+    if (!canVideo && !isAdmin) {
+      onToast('অ্যাডমিন আপনার অ্যাকাউন্টের ভিডিও সুবিধা বন্ধ রেখেছেন।');
+      return;
+    }
     const vid = videoPlayerRef.current;
     if (!vid || !videoUrl || exportingVideo) return;
     setExportingVideo(true);
@@ -360,6 +456,8 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
         const tick = () => {
           ctx.filter = filterCss;
           ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+          ctx.filter = 'none';
+          bakeWatermarkOnCanvas(ctx, canvas.width, canvas.height, watermark, userUid);
           if (vid.currentTime >= endSec || vid.ended || vid.paused) {
             vid.pause();
             resolve();
@@ -379,7 +477,7 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
         rec.stop();
       });
 
-      onToast('ভিডিও ট্রিম/রেন্ডার সম্পন্ন হয়েছে');
+      onToast('ওয়াটারমার্কসহ ভিডিও রেন্ডার সম্পন্ন হয়েছে');
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : 'ভিডিও এক্সপোর্ট ব্যর্থ হয়েছে');
     } finally {
@@ -392,9 +490,7 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
       const res = await fetch('/api/github/ffmpeg-workflow', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          isAdmin ? { repo: githubRepo, adminEmail, adminUid } : {}
-        ),
+        body: JSON.stringify(isAdmin ? { repo: githubRepo, adminEmail, adminUid } : {}),
       });
       const data = await res.json();
       setFfmpegYaml(data.workflowYaml || '');
@@ -409,38 +505,76 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
     }
   };
 
-  const handleLoadCharacterVideo = (file: File) => {
-    const url = URL.createObjectURL(file);
-    setCharVideoUrl(url);
+  const drawCharPreviewFrame = (
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    nx: number,
+    ny: number
+  ) => {
+    const cx = nx * w;
+    const cy = ny * h;
+    if (charRefImageObj.current) {
+      const charImg = charRefImageObj.current;
+      const drawH = Math.max(48, Math.round(h * charRefScale));
+      const drawW = Math.round(drawH * (charImg.width / Math.max(1, charImg.height)));
+      ctx.save();
+      ctx.shadowColor = 'rgba(34,211,238,0.65)';
+      ctx.shadowBlur = 12;
+      ctx.drawImage(charImg, cx - drawW / 2, cy - drawH / 2, drawW, drawH);
+      ctx.restore();
+    } else {
+      ctx.strokeStyle = '#22D3EE';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 18, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#EC4899';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+
+  const refreshCharCanvas = (nx = targetPoint.x, ny = targetPoint.y) => {
+    const canvas = charCanvasRef.current;
+    if (!canvas || !charVideoUrl) return;
     const v = document.createElement('video');
-    v.src = url;
+    v.src = charVideoUrl;
     v.muted = true;
     v.onloadeddata = () => {
       v.currentTime = 0.1;
     };
     v.onseeked = () => {
-      const canvas = charCanvasRef.current;
-      if (!canvas) return;
       canvas.width = Math.min(720, v.videoWidth || 640);
-      canvas.height = Math.round(canvas.width * ((v.videoHeight || 360) / Math.max(1, v.videoWidth || 640)));
+      canvas.height = Math.round(
+        canvas.width * ((v.videoHeight || 360) / Math.max(1, v.videoWidth || 640))
+      );
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-        drawTargetMarker(ctx, canvas.width * targetPoint.x, canvas.height * targetPoint.y);
+        drawCharPreviewFrame(ctx, canvas.width, canvas.height, nx, ny);
       }
     };
   };
 
-  const drawTargetMarker = (ctx: CanvasRenderingContext2D, x: number, y: number) => {
-    ctx.strokeStyle = '#22D3EE';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(x, y, 16, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = '#EC4899';
-    ctx.beginPath();
-    ctx.arc(x, y, 5, 0, Math.PI * 2);
-    ctx.fill();
+  const handleLoadCharacterVideo = (file: File) => {
+    const url = URL.createObjectURL(file);
+    setCharVideoUrl(url);
+    setCharCompositeUrl('');
+    window.setTimeout(() => refreshCharCanvas(targetPoint.x, targetPoint.y), 80);
+  };
+
+  const handleLoadCharRefPhoto = (file: File) => {
+    const url = URL.createObjectURL(file);
+    setCharRefPhotoUrl(url);
+    const img = new Image();
+    img.onload = () => {
+      charRefImageObj.current = img;
+      refreshCharCanvas(targetPoint.x, targetPoint.y);
+      onToast('রেফারেন্স ক্যারেক্টার ফটো যুক্ত হয়েছে');
+    };
+    img.src = url;
   };
 
   const handleCharacterCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -450,25 +584,75 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
     setTargetPoint({ x: nx, y: ny });
+    refreshCharCanvas(nx, ny);
+  };
 
-    if (charVideoUrl) {
-      const v = document.createElement('video');
-      v.src = charVideoUrl;
-      v.muted = true;
-      v.onloadeddata = () => {
-        v.currentTime = 0.1;
+  const handleRenderCharCompositeClip = async () => {
+    if (!charVideoUrl || !charRefImageObj.current || charRenderingClip) return;
+    setCharRenderingClip(true);
+    setCharCompositeUrl('');
+    try {
+      const vid = document.createElement('video');
+      vid.src = charVideoUrl;
+      vid.muted = true;
+      await new Promise<void>((resolve) => {
+        vid.onloadedmetadata = () => resolve();
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.min(720, vid.videoWidth || 640);
+      canvas.height = Math.round(
+        canvas.width * ((vid.videoHeight || 360) / Math.max(1, vid.videoWidth || 640))
+      );
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas unavailable');
+
+      const stream = canvas.captureStream(25);
+      const rec = new MediaRecorder(stream, { mimeType: 'video/webm' });
+      const chunks: BlobPart[] = [];
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunks.push(ev.data);
       };
-      v.onseeked = () => {
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-          drawTargetMarker(ctx, nx * canvas.width, ny * canvas.height);
-        }
-      };
+
+      const endSec = Math.min(5, vid.duration || 5);
+      vid.currentTime = 0;
+      rec.start();
+      await vid.play();
+
+      await new Promise<void>((resolve) => {
+        const tick = () => {
+          ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+          drawCharPreviewFrame(ctx, canvas.width, canvas.height, targetPoint.x, targetPoint.y);
+          bakeWatermarkOnCanvas(ctx, canvas.width, canvas.height, watermark, userUid);
+          if (vid.currentTime >= endSec || vid.ended || vid.paused) {
+            vid.pause();
+            resolve();
+            return;
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+
+      await new Promise<void>((resolve) => {
+        rec.onstop = () => {
+          setCharCompositeUrl(URL.createObjectURL(new Blob(chunks, { type: 'video/webm' })));
+          resolve();
+        };
+        rec.stop();
+      });
+      onToast('৫ সেকেন্ডের ক্যারেক্টার প্রিভিউ ক্লিপ তৈরি হয়েছে');
+    } catch {
+      onToast('কম্পোজিট প্রিভিউ তৈরি ব্যর্থ হয়েছে');
+    } finally {
+      setCharRenderingClip(false);
     }
   };
 
   const handleRunCharacterReplace = async () => {
+    if (!canVideo && !isAdmin) {
+      onToast('অ্যাডমিন আপনার অ্যাকাউন্টের ভিডিও সুবিধা বন্ধ রেখেছেন।');
+      return;
+    }
     setCharLoading(true);
     try {
       const res = await fetch('/api/ai/character-replace', {
@@ -477,18 +661,56 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
         body: JSON.stringify({
           sourceType: 'gameplay',
           prompt: charPrompt,
+          characterDescription: charPrompt,
+          hasCharacterPhoto: Boolean(charRefPhotoUrl),
+          aspectRatio: aiAspectRatio,
+          resolution: '720p',
           targetPoint,
           durationSec: 5,
+          motionMode: charMotionMode,
           consentConfirmed: charConsent,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Request failed');
-      setCharResult({ message: data.message, script: data.script });
+      setCharResult({
+        message: data.message,
+        script: data.script,
+        apiPayloadConfig: data.apiPayloadConfig,
+      });
+      if (charVideoUrl && charRefImageObj.current) {
+        void handleRenderCharCompositeClip();
+      }
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : 'Character replace ব্যর্থ হয়েছে');
     } finally {
       setCharLoading(false);
+    }
+  };
+
+  const handleGenerateGeminiTts = async () => {
+    const clean = ttsPrompt.trim();
+    if (!clean || ttsBusy) return;
+    setTtsBusy(true);
+    setTtsAudioUrl('');
+    try {
+      const res = await fetch('/api/ai/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: clean,
+          voiceGender: voiceGender === 'male' ? 'male' : 'female',
+          model: ttsModel,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setTtsAudioUrl(data.audioDataUrl);
+      onToast(`Gemini TTS ভয়েস প্রস্তুত (${data.voiceName})`);
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'TTS ভয়েস তৈরি ব্যর্থ হয়েছে');
+    } finally {
+      setTtsBusy(false);
     }
   };
 
@@ -497,7 +719,9 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
     setProcessedAudioUrl('');
     try {
       const buf = await file.arrayBuffer();
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx();
       const decoded = await ctx.decodeAudioData(buf);
       primaryAudioBufferRef.current = decoded;
@@ -517,7 +741,9 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
   const handleLoadMixTrack = async (file: File) => {
     try {
       const buf = await file.arrayBuffer();
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx();
       mixAudioBufferRef.current = await ctx.decodeAudioData(buf);
       await ctx.close();
@@ -604,24 +830,24 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-4">
       {/* Studio Header & Mode Tabs */}
-      <div className="rounded-3xl border border-slate-200 bg-white/90 p-4 shadow-sm backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/85">
+      <div className="rounded-2xl border border-slate-200 bg-white/90 p-4 shadow-sm backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/85">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-              BNX Media &amp; Camera Studio
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              BNX Media, Photo &amp; Character Studio
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              ফটো এডিটর, ক্যামেরা ক্যাপচার, ভিডিও ট্রিম ও স্ক্রিন রেকর্ড, অডিও স্টুডিও এবং গেমপ্লে ক্যারেক্টার রিপ্লেস।
+              AI ফটো জেনারেশন ও এডিটর, ক্যামেরা, ভিডিও ট্রিম, ক্যারেক্টার রিপ্লেস এবং AI TTS ভয়েস স্টুডিও।
             </p>
           </div>
           <div className="grid grid-cols-2 gap-1.5 sm:flex">
             {[
-              { id: 'photo' as const, label: 'Photo & Cam', icon: <ImageIcon className="h-3.5 w-3.5" /> },
+              { id: 'photo' as const, label: 'Photo & AI', icon: <ImageIcon className="h-3.5 w-3.5" /> },
               { id: 'video' as const, label: 'Video & Screen', icon: <Film className="h-3.5 w-3.5" /> },
               { id: 'character' as const, label: 'Char Replace', icon: <Wand2 className="h-3.5 w-3.5" /> },
-              { id: 'audio' as const, label: 'Audio Studio', icon: <Music2 className="h-3.5 w-3.5" /> },
+              { id: 'audio' as const, label: 'Audio & TTS', icon: <Music2 className="h-3.5 w-3.5" /> },
             ].map((item) => (
               <button
                 key={item.id}
@@ -641,181 +867,244 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
         </div>
       </div>
 
-      {/* PHOTO & CAMERA STUDIO */}
+      {/* PHOTO, AI GENERATOR & CAMERA STUDIO */}
       {tab === 'photo' && (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          <div className="rounded-3xl border border-slate-200 bg-white/90 p-5 dark:border-slate-800 dark:bg-slate-900/85 lg:col-span-7">
-            <div className="mb-3 flex flex-wrap items-center gap-2">
-              <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 text-xs font-bold text-white hover:bg-cyan-500">
-                <Upload className="h-3.5 w-3.5" />
-                Pick Photo
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) setPhotoSrc(URL.createObjectURL(f));
-                    e.target.value = '';
-                  }}
-                />
-              </label>
-              {!cameraActive ? (
-                <button
-                  type="button"
-                  onClick={handleStartCamera}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-xs font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                >
-                  <Camera className="h-3.5 w-3.5" />
-                  Open Camera
-                </button>
-              ) : (
-                <>
+        <div className="space-y-4">
+          {/* AI Photo Generation Bar */}
+          <div className="rounded-2xl border border-cyan-500/30 bg-white/90 p-4 dark:bg-slate-900/85">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
+                <Sparkles className="h-4 w-4 text-cyan-500" />
+                AI Image Generator &amp; Identity Editor ({imageModel})
+              </div>
+              <div className="flex gap-1">
+                {(['1:1', '16:9', '9:16'] as const).map((ar) => (
                   <button
+                    key={ar}
                     type="button"
-                    onClick={handleCapturePhoto}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white"
+                    onClick={() => setAiAspectRatio(ar)}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                      aiAspectRatio === ar
+                        ? 'bg-cyan-600 text-white'
+                        : 'border border-slate-200 dark:border-slate-700'
+                    }`}
                   >
-                    <Camera className="h-3.5 w-3.5" />
-                    Capture
+                    {ar}
                   </button>
-                  <button
-                    type="button"
-                    onClick={stopCamera}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-rose-500/40 px-3 text-xs font-bold text-rose-500"
-                  >
-                    Close Camera
-                  </button>
-                </>
-              )}
+                ))}
+              </div>
             </div>
-
-            {cameraActive && (
-              <video
-                ref={cameraVideoRef}
-                autoPlay
-                playsInline
-                muted
-                className="mb-3 w-full rounded-2xl border border-cyan-500/40 bg-black"
+            <div className="flex flex-wrap gap-2">
+              <input
+                value={aiImagePrompt}
+                onChange={(e) => setAiImagePrompt(e.target.value)}
+                placeholder="যেকোনো ফটো বা পোস্টার বর্ণনা লিখুন (অথবা নিচে ফটো আপলোড করে এডিট প্রম্পট দিন)…"
+                className="min-w-[220px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
-            )}
-
-            <div className="flex min-h-[280px] items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-slate-100/80 p-2 dark:border-slate-800 dark:bg-slate-950/70">
-              {photoSrc ? (
-                <canvas ref={photoCanvasRef} className="max-h-[420px] max-w-full rounded-xl" />
-              ) : (
-                <div className="text-center text-xs text-slate-500 dark:text-slate-400">
-                  এডিট, ক্রপ, ব্যাকগ্রাউন্ড রিমুভ বা পোস্টার বানাতে একটি ফটো বেছে নিন বা ক্যামেরা দিয়ে ছবি তুলুন।
-                </div>
-              )}
+              <button
+                type="button"
+                disabled={generatingImg || !aiImagePrompt.trim() || (!canPhoto && !isAdmin)}
+                onClick={handleGenerateAiPhoto}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-4 text-xs font-bold text-white disabled:opacity-50"
+              >
+                {generatingImg ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                {generatingImg ? 'Generating…' : 'Generate Photo'}
+              </button>
             </div>
           </div>
 
-          <div className="space-y-3 rounded-3xl border border-slate-200 bg-white/90 p-5 dark:border-slate-800 dark:bg-slate-900/85 lg:col-span-5">
-            <div className="flex items-center gap-2 text-sm font-bold">
-              <Sliders className="h-4 w-4 text-cyan-500" />
-              Adjustments, Crop &amp; Export
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <div className="rounded-2xl border border-slate-200 bg-white/90 p-4 dark:border-slate-800 dark:bg-slate-900/85 lg:col-span-7">
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <label className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-cyan-600 px-3 text-xs font-bold text-white hover:bg-cyan-500">
+                  <Upload className="h-3.5 w-3.5" />
+                  Pick Photo
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) setPhotoSrc(URL.createObjectURL(f));
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                {!cameraActive ? (
+                  <button
+                    type="button"
+                    onClick={handleStartCamera}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    Camera
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleCapturePhoto}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white"
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                      Capture
+                    </button>
+                    <button
+                      type="button"
+                      onClick={stopCamera}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-500/40 px-3 text-xs font-bold text-rose-500"
+                    >
+                      Close
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {cameraActive && (
+                <video
+                  ref={cameraVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="mb-3 w-full rounded-2xl border border-cyan-500/40 bg-black"
+                />
+              )}
+
+              <div className="flex min-h-[260px] items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-slate-100/80 p-2 dark:border-slate-800 dark:bg-slate-950/70">
+                {photoSrc ? (
+                  <canvas ref={photoCanvasRef} className="max-h-[400px] max-w-full rounded-xl" />
+                ) : (
+                  <div className="text-center text-xs text-slate-500 dark:text-slate-400">
+                    উপর থেকে AI দিয়ে ছবি তৈরি করুন অথবা ফাইল/ক্যামেরা থেকে ফটো বাছাই করুন।
+                  </div>
+                )}
+              </div>
             </div>
 
-            <div className="grid grid-cols-4 gap-1.5">
-              {(['original', '1:1', '16:9', '9:16'] as CropPreset[]).map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => setCropPreset(p)}
-                  className={`min-h-[34px] rounded-xl text-xs font-bold ${
-                    cropPreset === p
-                      ? 'bg-cyan-600 text-white'
-                      : 'border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800'
-                  }`}
-                >
-                  {p === 'original' ? 'Full' : p}
-                </button>
+            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white/90 p-4 dark:border-slate-800 dark:bg-slate-900/85 lg:col-span-5">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <Sliders className="h-4 w-4 text-cyan-500" />
+                Adjustments, Watermark &amp; Export
+              </div>
+
+              <div className="grid grid-cols-4 gap-1.5">
+                {(['original', '1:1', '16:9', '9:16'] as CropPreset[]).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setCropPreset(p)}
+                    className={`min-h-[32px] rounded-xl text-xs font-bold ${
+                      cropPreset === p
+                        ? 'bg-cyan-600 text-white'
+                        : 'border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800'
+                    }`}
+                  >
+                    {p === 'original' ? 'Full' : p}
+                  </button>
+                ))}
+              </div>
+
+              {[
+                { label: 'Brightness', val: brightness, min: 40, max: 180, set: setBrightness },
+                { label: 'Contrast', val: contrast, min: 40, max: 180, set: setContrast },
+                { label: 'Saturation', val: saturation, min: 0, max: 200, set: setSaturation },
+                { label: 'B&W Grayscale', val: grayscale, min: 0, max: 100, set: setGrayscale },
+              ].map((s) => (
+                <div key={s.label}>
+                  <div className="flex justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    <span>{s.label}</span>
+                    <span className="font-mono tabular-nums">{s.val}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={s.min}
+                    max={s.max}
+                    value={s.val}
+                    onChange={(e) => s.set(Number(e.target.value))}
+                    className="w-full accent-cyan-500"
+                  />
+                </div>
               ))}
-            </div>
 
-            {[
-              { label: 'Brightness', val: brightness, min: 40, max: 180, set: setBrightness },
-              { label: 'Contrast', val: contrast, min: 40, max: 180, set: setContrast },
-              { label: 'Saturation', val: saturation, min: 0, max: 200, set: setSaturation },
-              { label: 'B&W Grayscale', val: grayscale, min: 0, max: 100, set: setGrayscale },
-            ].map((s) => (
-              <div key={s.label}>
+              <div>
                 <div className="flex justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  <span>{s.label}</span>
-                  <span className="font-mono">{s.val}%</span>
+                  <span className="flex items-center gap-1">
+                    <Eraser className="h-3 w-3 text-pink-500" />
+                    Background Matte Removal
+                  </span>
+                  <span className="font-mono tabular-nums">{removeBgTolerance}</span>
                 </div>
                 <input
                   type="range"
-                  min={s.min}
-                  max={s.max}
-                  value={s.val}
-                  onChange={(e) => s.set(Number(e.target.value))}
-                  className="w-full accent-cyan-500"
+                  min={0}
+                  max={60}
+                  value={removeBgTolerance}
+                  onChange={(e) => setRemoveBgTolerance(Number(e.target.value))}
+                  className="w-full accent-pink-500"
                 />
               </div>
-            ))}
 
-            <div>
-              <div className="flex justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                <span className="flex items-center gap-1">
-                  <Eraser className="h-3 w-3 text-pink-500" />
-                  Background Matte Removal
-                </span>
-                <span className="font-mono">{removeBgTolerance}</span>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-500">Max Width</label>
+                  <input
+                    type="number"
+                    min={200}
+                    max={2400}
+                    value={resizeMaxWidth}
+                    onChange={(e) => setResizeMaxWidth(Number(e.target.value) || 1080)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-500">Poster Headline</label>
+                  <input
+                    value={posterTitle}
+                    onChange={(e) => setPosterTitle(e.target.value)}
+                    placeholder="Optional text overlay"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
               </div>
-              <input
-                type="range"
-                min={0}
-                max={60}
-                value={removeBgTolerance}
-                onChange={(e) => setRemoveBgTolerance(Number(e.target.value))}
-                className="w-full accent-pink-500"
-              />
-            </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-500">Max Width (px)</label>
-                <input
-                  type="number"
-                  min={200}
-                  max={2400}
-                  value={resizeMaxWidth}
-                  onChange={(e) => setResizeMaxWidth(Number(e.target.value) || 1080)}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-                />
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                <button
+                  type="button"
+                  disabled={!photoSrc}
+                  onClick={() => handleExportPhoto('image/png')}
+                  className="flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-2.5 text-xs font-bold text-white disabled:opacity-45"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  PNG
+                </button>
+                <button
+                  type="button"
+                  disabled={!photoSrc}
+                  onClick={() => handleExportPhoto('image/jpeg')}
+                  className="flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl border border-slate-300 px-2.5 text-xs font-bold disabled:opacity-45 dark:border-slate-700"
+                >
+                  JPG
+                </button>
+                <button
+                  type="button"
+                  disabled={!photoSrc}
+                  onClick={() => handleExportPhoto('image/webp')}
+                  className="flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl border border-slate-300 px-2.5 text-xs font-bold disabled:opacity-45 dark:border-slate-700"
+                >
+                  WebP
+                </button>
+                {onSaveMediaProject && (
+                  <button
+                    type="button"
+                    disabled={!photoSrc}
+                    onClick={handleSavePhotoToProjects}
+                    className="flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 text-xs font-bold text-emerald-700 disabled:opacity-45 dark:text-emerald-300"
+                  >
+                    <Bookmark className="h-3.5 w-3.5" />
+                    Save
+                  </button>
+                )}
               </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-500">Poster Headline</label>
-                <input
-                  value={posterTitle}
-                  onChange={(e) => setPosterTitle(e.target.value)}
-                  placeholder="Optional text overlay"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-            </div>
-
-            <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                disabled={!photoSrc}
-                onClick={() => handleExportPhoto('image/png')}
-                className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 text-xs font-bold text-white disabled:opacity-45"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Save PNG
-              </button>
-              <button
-                type="button"
-                disabled={!photoSrc}
-                onClick={() => handleExportPhoto('image/jpeg')}
-                className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-300 text-xs font-bold disabled:opacity-45 dark:border-slate-700"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Save JPG
-              </button>
             </div>
           </div>
         </div>
@@ -823,17 +1112,17 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
 
       {/* VIDEO & SCREEN CAPTURE STUDIO */}
       {tab === 'video' && (
-        <div className="space-y-5">
-          <div className="rounded-3xl border border-slate-200 bg-white/90 p-5 dark:border-slate-800 dark:bg-slate-900/85">
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-slate-200 bg-white/90 p-4 dark:border-slate-800 dark:bg-slate-900/85">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="font-display text-base font-bold">ভিডিও ট্রিম, ফিল্টার, কম্প্রেস ও স্ক্রিন রেকর্ডার</h3>
+                <h3 className="font-display text-base font-bold">ভিডিও ট্রিম, ফিল্টার ও স্ক্রিন রেকর্ডার</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  প্রসেস শুরু করার আগে ফাইলের সাইজ ও আনুমানিক সময় এখানে দেখানো হবে। বড় MP4 কাজের জন্য GitHub Actions FFmpeg ব্যবহার করুন।
+                  ওয়াটারমার্ক সুরক্ষাসহ ব্রাউজারে দ্রুত ট্রিম ও রেন্ডার করুন অথবা GitHub Actions FFmpeg চালান।
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
-                <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 text-xs font-bold text-white">
+                <label className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 text-xs font-bold text-white">
                   <Upload className="h-3.5 w-3.5" />
                   Select Video
                   <input
@@ -859,7 +1148,7 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
                   <button
                     type="button"
                     onClick={handleStartScreenRecording}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3.5 text-xs font-bold text-indigo-600 dark:text-indigo-300"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3.5 text-xs font-bold text-indigo-600 dark:text-indigo-300"
                   >
                     <Monitor className="h-3.5 w-3.5" />
                     Record Screen
@@ -868,10 +1157,10 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
                   <button
                     type="button"
                     onClick={() => screenRecorderRef.current?.stop()}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 text-xs font-bold text-white"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 text-xs font-bold text-white"
                   >
                     <Square className="h-3.5 w-3.5" />
-                    Stop Screen Rec
+                    Stop Rec
                   </button>
                 )}
               </div>
@@ -908,8 +1197,7 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
                   {videoFileInfo && (
                     <div className="mt-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
                       ফাইল: <strong>{videoFileInfo.name}</strong> · সাইজ: <strong>{videoFileInfo.sizeMb} MB</strong> · দৈর্ঘ্য:{' '}
-                      <strong>{videoFileInfo.durationSec}s</strong> · আনুমানিক প্রসেসিং সময়:{' '}
-                      <strong>~{Math.max(2, Math.round((trimEnd - trimStart) / videoSpeed))}s</strong>
+                      <strong>{videoFileInfo.durationSec}s</strong>
                     </div>
                   )}
                 </div>
@@ -984,7 +1272,7 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
                     type="button"
                     disabled={exportingVideo}
                     onClick={handleExportTrimmedVideo}
-                    className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 via-indigo-500 to-pink-500 text-xs font-bold text-white disabled:opacity-50"
+                    className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 via-indigo-500 to-pink-500 text-xs font-bold text-white disabled:opacity-50"
                   >
                     <Scissors className="h-4 w-4" />
                     {exportingVideo ? 'রেন্ডার হচ্ছে…' : 'Render Trimmed Clip (.webm)'}
@@ -994,7 +1282,7 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
                     <a
                       href={exportedVideoUrl}
                       download="bnx_trimmed_video.webm"
-                      className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-xs font-bold text-emerald-700 dark:text-emerald-300"
+                      className="flex min-h-[38px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-xs font-bold text-emerald-700 dark:text-emerald-300"
                     >
                       <Download className="h-4 w-4" />
                       Download Rendered Video
@@ -1005,18 +1293,18 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
             )}
           </div>
 
-          <div className="rounded-3xl border border-slate-200 bg-white/90 p-5 dark:border-slate-800 dark:bg-slate-900/85">
+          <div className="rounded-2xl border border-slate-200 bg-white/90 p-4 dark:border-slate-800 dark:bg-slate-900/85">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h4 className="font-display text-sm font-bold">Heavy GitHub Actions FFmpeg Pipeline</h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  বড় ভিডিও কম্প্রেশন, MP4 ট্রিম বা অডিও আলাদা করতে সেন্ট্রাল <code className="font-mono">apk-factory</code> GitHub Actions-এ FFmpeg ওয়ার্কফ্লো যুক্ত করুন।
+                  বড় MP4 ভিডিও প্রসেসিংয়ের জন্য সেন্ট্রাল GitHub Actions-এ FFmpeg ওয়ার্কফ্লো যুক্ত করুন।
                 </p>
               </div>
               <button
                 type="button"
                 onClick={handleGenerateFfmpegWorkflow}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-4 text-xs font-bold text-cyan-700 dark:text-cyan-300"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-4 text-xs font-bold text-cyan-700 dark:text-cyan-300"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 Setup FFmpeg Workflow
@@ -1034,32 +1322,80 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
         </div>
       )}
 
-      {/* CHARACTER REPLACE STUDIO (GAMEPLAY / PERMITTED CONTENT) */}
+      {/* CHARACTER REPLACE STUDIO (VIDEO + CHARACTER PHOTO + LIVE PREVIEW) */}
       {tab === 'character' && (
-        <div className="rounded-3xl border border-slate-200 bg-white/90 p-5 dark:border-slate-800 dark:bg-slate-900/85">
-          <div className="flex items-start gap-3 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs text-amber-800 dark:text-amber-200">
+        <div className="rounded-2xl border border-slate-200 bg-white/90 p-4 dark:border-slate-800 dark:bg-slate-900/85">
+          <div className="flex items-start gap-3 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
             <div>
-              <strong>সতর্কতা ও নীতিমালা:</strong> এই ফিচার শুধুমাত্র গেমপ্লে (যেমন Free Fire/অনুমোদিত স্ক্রিন রেকর্ড) বা নিজের ভিডিওর ক্যারেক্টার পরিবর্তনের জন্য। বাস্তব ব্যক্তির অনুমতিহীন ডিপফেক বা প্রতারণামূলক ভিডিও তৈরি অনুমোদিত নয়। প্রথমবার ৫ সেকেন্ডের শর্ট প্রিভিউ ক্লিপে টেস্ট করুন।
+              <strong>সতর্কতা ও নীতিমালা:</strong> এই ফিচার শুধুমাত্র গেমপ্লে বা নিজের অনুমোদিত ভিডিওতে ক্যারেক্টার পরিবর্তনের জন্য। মূল ভিডিওর সাথে রেফারেন্স ক্যারেক্টার ফটো যুক্ত করে লাইভ প্রিভিউ ও SAM-2 + FFmpeg পাইপলাইন নিন।
             </div>
           </div>
 
           <div className="mt-4 grid grid-cols-1 gap-5 lg:grid-cols-12">
             <div className="lg:col-span-6">
-              <label className="mb-3 inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 text-xs font-bold text-white">
-                <Upload className="h-3.5 w-3.5" />
-                Load Gameplay Clip
-                <input
-                  type="file"
-                  accept="video/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleLoadCharacterVideo(f);
-                    e.target.value = '';
-                  }}
-                />
-              </label>
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <label className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-indigo-600 px-3 text-xs font-bold text-white">
+                  <Upload className="h-3.5 w-3.5" />
+                  1. Upload Video
+                  <input
+                    type="file"
+                    accept="video/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleLoadCharacterVideo(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+
+                <label className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-cyan-600 px-3 text-xs font-bold text-white">
+                  <UserCheck className="h-3.5 w-3.5" />
+                  2. Character Photo
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleLoadCharRefPhoto(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+
+              {charRefPhotoUrl && (
+                <div className="mb-3 flex items-center gap-3 rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-2">
+                  <img
+                    src={charRefPhotoUrl}
+                    alt="Reference Character"
+                    className="h-12 w-12 rounded-lg object-cover"
+                  />
+                  <div className="flex-1 text-xs">
+                    <div className="font-bold text-slate-800 dark:text-slate-100">
+                      Reference Character Attached
+                    </div>
+                    <div className="mt-1 flex items-center gap-2">
+                      <span className="text-[11px] text-slate-500">Scale:</span>
+                      <input
+                        type="range"
+                        min={0.12}
+                        max={0.65}
+                        step={0.02}
+                        value={charRefScale}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setCharRefScale(v);
+                          refreshCharCanvas(targetPoint.x, targetPoint.y);
+                        }}
+                        className="w-32 accent-cyan-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="flex min-h-[220px] items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-slate-950/90 p-2 dark:border-slate-800">
                 {charVideoUrl ? (
@@ -1070,18 +1406,46 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
                   />
                 ) : (
                   <p className="px-4 text-center text-xs text-slate-400">
-                    প্রথম ফ্রেমে লক্ষ্য ক্যারেক্টার ক্লিক করে চিহ্নিত করতে গেমপ্লে ভিডিও আপলোড করুন।
+                    ১. গেমপ্লে ভিডিও এবং ২. নতুন ক্যারেক্টারের ফটো আপলোড করে ফ্রেমে লক্ষ্য স্থানে ক্লিক করুন।
                   </p>
                 )}
               </div>
-              <p className="mt-1.5 font-mono text-[11px] text-slate-500">
-                Marked point: x={targetPoint.x.toFixed(2)}, y={targetPoint.y.toFixed(2)} (ছবিতে ক্লিক করে পরিবর্তন করুন)
+              <p className="mt-1.5 font-mono text-[11px] text-slate-500 tabular-nums">
+                Target point: x={targetPoint.x.toFixed(2)}, y={targetPoint.y.toFixed(2)}
               </p>
             </div>
 
             <div className="space-y-3 lg:col-span-6">
               <div>
-                <label className="mb-1 block text-xs font-semibold">নতুন ক্যারেক্টার বর্ণনা</label>
+                <label className="mb-1 block text-xs font-semibold">Motion Extraction Pipeline</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setCharMotionMode('viggle_pose')}
+                    className={`min-h-[34px] rounded-xl px-2.5 text-xs font-bold transition ${
+                      charMotionMode === 'viggle_pose'
+                        ? 'bg-cyan-600 text-white'
+                        : 'border border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    Viggle Pose &amp; Skeleton
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCharMotionMode('sam2_overlay')}
+                    className={`min-h-[34px] rounded-xl px-2.5 text-xs font-bold transition ${
+                      charMotionMode === 'sam2_overlay'
+                        ? 'bg-indigo-600 text-white'
+                        : 'border border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    SAM-2 Mask &amp; Inpaint
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold">নতুন ক্যারেক্টার নির্দেশনা ও মোশন</label>
                 <textarea
                   rows={3}
                   value={charPrompt}
@@ -1104,21 +1468,62 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
 
               <button
                 type="button"
-                disabled={charLoading}
+                disabled={charLoading || charRenderingClip}
                 onClick={handleRunCharacterReplace}
                 className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 via-purple-500 to-pink-500 text-xs font-bold text-white disabled:opacity-50"
               >
                 <Wand2 className="h-4 w-4" />
-                {charLoading ? 'পাইপলাইন প্রস্তুত হচ্ছে…' : 'Prepare 5s Character Replace Pipeline'}
+                {charLoading || charRenderingClip
+                  ? 'রেন্ডার ও পাইপলাইন তৈরি হচ্ছে…'
+                  : 'Render Composite Preview & Pipeline'}
               </button>
 
+              {charCompositeUrl && (
+                <div className="space-y-2 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-3">
+                  <div className="flex items-center justify-between text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                    <span>Composite Video Ready (Watermarked)</span>
+                    <a
+                      href={charCompositeUrl}
+                      download="bnx_character_replace_preview.webm"
+                      className="underline"
+                    >
+                      Download .webm
+                    </a>
+                  </div>
+                  <video src={charCompositeUrl} controls className="max-h-[200px] w-full rounded-xl bg-black" />
+                </div>
+              )}
+
               {charResult && (
-                <div className="space-y-2 rounded-2xl border border-cyan-500/30 bg-cyan-500/5 p-3">
+                <div className="space-y-2.5 rounded-2xl border border-cyan-500/30 bg-cyan-500/5 p-3">
                   <div className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-200">
                     <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-cyan-500" />
                     <span>{charResult.message}</span>
                   </div>
-                  <pre className="max-h-48 overflow-auto rounded-xl bg-slate-950 p-3 font-mono text-[11px] text-slate-200">
+                  {charResult.apiPayloadConfig && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                        <span>Motion-Sync API Payload JSON</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const txt = JSON.stringify(charResult.apiPayloadConfig, null, 2);
+                            navigator.clipboard?.writeText(txt).then(() => {
+                              onToast('Motion-Sync JSON Payload কপি হয়েছে');
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2 py-0.5 text-[10px] hover:border-cyan-500 dark:border-slate-700"
+                        >
+                          <Copy className="h-3 w-3" />
+                          Copy JSON
+                        </button>
+                      </div>
+                      <pre className="max-h-40 overflow-auto rounded-xl bg-slate-950 p-3 font-mono text-[11px] text-cyan-200">
+                        {JSON.stringify(charResult.apiPayloadConfig, null, 2)}
+                      </pre>
+                    </div>
+                  )}
+                  <pre className="max-h-44 overflow-auto rounded-xl bg-slate-950 p-3 font-mono text-[11px] text-slate-200">
                     {charResult.script}
                   </pre>
                 </div>
@@ -1128,132 +1533,178 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
         </div>
       )}
 
-      {/* SOUND / AUDIO STUDIO */}
+      {/* SOUND, GEMINI TTS & AUDIO STUDIO */}
       {tab === 'audio' && (
-        <div className="rounded-3xl border border-slate-200 bg-white/90 p-5 dark:border-slate-800 dark:bg-slate-900/85">
-          <h3 className="font-display text-base font-bold">অডিও স্টুডিও (Trim, Noise Filter, Normalize, Mix &amp; Extract)</h3>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            অডিও ফাইল বা সরাসরি ভিডিও ফাইল আপলোড করে অডিও আলাদা করুন, নয়েজ ফিল্টার ও ভলিউম নর্মালাইজ করে WAV ডাউনলোড করুন।
-          </p>
-
-          <div className="mt-4 flex flex-wrap gap-2">
-            <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-pink-600 px-3.5 text-xs font-bold text-white">
-              <Upload className="h-3.5 w-3.5" />
-              Load Audio or Video
+        <div className="space-y-4">
+          {/* Gemini AI Voice Synthesizer */}
+          <div className="rounded-2xl border border-violet-500/30 bg-white/90 p-4 dark:bg-slate-900/85">
+            <div className="mb-2 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <Volume2 className="h-4 w-4 text-violet-500" />
+                Gemini AI Voice Generator ({voiceGender === 'male' ? 'Male · Charon' : 'Female · Kore'})
+              </div>
+              <span className="font-mono text-[11px] text-slate-500">{ttsModel}</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
               <input
-                type="file"
-                accept="audio/*,video/*"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) handleLoadPrimaryAudio(f);
-                  e.target.value = '';
-                }}
+                value={ttsPrompt}
+                onChange={(e) => setTtsPrompt(e.target.value)}
+                placeholder="বাংলা বা English টেক্সট লিখুন — সাথে সাথে অডিও ভয়েস তৈরি হবে…"
+                className="min-w-[220px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
               />
-            </label>
-            <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-xs font-bold dark:border-slate-700 dark:bg-slate-800">
-              <Music2 className="h-3.5 w-3.5" />
-              Optional Mix Track
-              <input
-                type="file"
-                accept="audio/*"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) handleLoadMixTrack(f);
-                  e.target.value = '';
-                }}
-              />
-            </label>
-          </div>
-
-          {audioFileName && (
-            <div className="mt-4 space-y-3 rounded-2xl border border-slate-200 bg-slate-50/80 p-4 dark:border-slate-800 dark:bg-slate-950/60">
-              <div className="text-xs font-semibold">
-                Loaded: <span className="text-pink-500">{audioFileName}</span> ({audioDuration}s)
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">Start (sec)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={0.5}
-                    value={audioStart}
-                    onChange={(e) => setAudioStart(Number(e.target.value) || 0)}
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">End (sec)</label>
-                  <input
-                    type="number"
-                    min={0.5}
-                    step={0.5}
-                    value={audioEnd}
-                    onChange={(e) => setAudioEnd(Number(e.target.value) || 10)}
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">Mix Volume ({Math.round(mixGain * 100)}%)</label>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={mixGain}
-                    onChange={(e) => setMixGain(Number(e.target.value))}
-                    className="w-full accent-pink-500"
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-4 text-xs">
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={noiseFilter}
-                    onChange={(e) => setNoiseFilter(e.target.checked)}
-                  />
-                  Background Noise Filter (Bandpass)
-                </label>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={normalizeAudio}
-                    onChange={(e) => setNormalizeAudio(e.target.checked)}
-                  />
-                  Normalize Volume
-                </label>
-              </div>
-
               <button
                 type="button"
-                disabled={audioBusy}
-                onClick={handleRenderAudioWav}
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 px-4 text-xs font-bold text-white"
+                disabled={ttsBusy || !ttsPrompt.trim()}
+                onClick={handleGenerateGeminiTts}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-violet-600 px-4 text-xs font-bold text-white disabled:opacity-50"
               >
-                <Play className="h-3.5 w-3.5" />
-                {audioBusy ? 'প্রসেস হচ্ছে…' : 'Process & Export WAV'}
+                {ttsBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                {ttsBusy ? 'Synthesizing…' : 'Generate Voice'}
               </button>
-
-              {processedAudioUrl && (
-                <div className="space-y-2 pt-2">
-                  <audio src={processedAudioUrl} controls className="w-full" />
-                  <a
-                    href={processedAudioUrl}
-                    download="bnx_studio_audio.wav"
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 text-xs font-bold text-emerald-700 dark:text-emerald-300"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Download .WAV
-                  </a>
-                </div>
-              )}
             </div>
-          )}
+            {ttsAudioUrl && (
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <audio src={ttsAudioUrl} controls className="flex-1" />
+                <a
+                  href={ttsAudioUrl}
+                  download={`bnx_tts_${voiceGender}.wav`}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 text-xs font-bold text-emerald-700 dark:text-emerald-300"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Save Voice
+                </a>
+              </div>
+            )}
+          </div>
+
+          {/* Local Audio Mixer & Extractor */}
+          <div className="rounded-2xl border border-slate-200 bg-white/90 p-4 dark:border-slate-800 dark:bg-slate-900/85">
+            <h3 className="font-display text-base font-bold">অডিও মিক্সার, ট্রিম ও নয়েজ ফিল্টার</h3>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              অডিও বা ভিডিও ফাইল থেকে অডিও আলাদা করে নর্মালাইজ ও মিক্স করে WAV ডাউনলোড করুন।
+            </p>
+
+            <div className="mt-3 flex flex-wrap gap-2">
+              <label className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-pink-600 px-3.5 text-xs font-bold text-white">
+                <Upload className="h-3.5 w-3.5" />
+                Load Audio / Video
+                <input
+                  type="file"
+                  accept="audio/*,video/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleLoadPrimaryAudio(f);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              <label className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-xs font-bold dark:border-slate-700 dark:bg-slate-800">
+                <Music2 className="h-3.5 w-3.5" />
+                Optional Mix Track
+                <input
+                  type="file"
+                  accept="audio/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleLoadMixTrack(f);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </div>
+
+            {audioFileName && (
+              <div className="mt-4 space-y-3 rounded-2xl border border-slate-200 bg-slate-50/80 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="text-xs font-semibold">
+                  Loaded: <span className="text-pink-500">{audioFileName}</span> ({audioDuration}s)
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">Start (sec)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      value={audioStart}
+                      onChange={(e) => setAudioStart(Number(e.target.value) || 0)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">End (sec)</label>
+                    <input
+                      type="number"
+                      min={0.5}
+                      step={0.5}
+                      value={audioEnd}
+                      onChange={(e) => setAudioEnd(Number(e.target.value) || 10)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">
+                      Mix Volume ({Math.round(mixGain * 100)}%)
+                    </label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={mixGain}
+                      onChange={(e) => setMixGain(Number(e.target.value))}
+                      className="w-full accent-pink-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-4 text-xs">
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={noiseFilter}
+                      onChange={(e) => setNoiseFilter(e.target.checked)}
+                    />
+                    Background Noise Filter
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={normalizeAudio}
+                      onChange={(e) => setNormalizeAudio(e.target.checked)}
+                    />
+                    Normalize Volume
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={audioBusy}
+                  onClick={handleRenderAudioWav}
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 px-4 text-xs font-bold text-white"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  {audioBusy ? 'প্রসেস হচ্ছে…' : 'Process & Export WAV'}
+                </button>
+
+                {processedAudioUrl && (
+                  <div className="space-y-2 pt-2">
+                    <audio src={processedAudioUrl} controls className="w-full" />
+                    <a
+                      href={processedAudioUrl}
+                      download="bnx_studio_audio.wav"
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 text-xs font-bold text-emerald-700 dark:text-emerald-300"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download .WAV
+                    </a>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

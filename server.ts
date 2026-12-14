@@ -21,12 +21,16 @@ let cachedGithubOwner: string | null = null;
 
 const ALLOWED_MODELS = new Set([
   'gemini-4-hydrogen',
-  'gemini-3.5-flash-lite',
   'gemini-4-neon',
   'gemini-4-carbon',
-  'gemini-2.5-flash',
-  'gemini-2.5-pro',
+  'gemini-3.5-flash-lite',
   'gemini-3.1-pro-preview',
+  'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite-image',
+  'gemini-3.8-flash-lite-tts',
+  'gemini-2.5-pro',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
 ]);
 
 function ensureCacheDir(): void {
@@ -50,31 +54,184 @@ function createAiClient() {
   });
 }
 
+function createTtsClient() {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function autoCorrectModelServer(requestedModel?: string): {
+  model: string;
+  corrected: boolean;
+  reason?: string;
+} {
+  const clean = typeof requestedModel === 'string' ? requestedModel.trim().toLowerCase().replace(/\s+/g, '-') : '';
+  if (!clean) return { model: 'gemini-4-hydrogen', corrected: false };
+  if (ALLOWED_MODELS.has(clean)) return { model: clean, corrected: false };
+  if (/^(gemini-2\.5|gemini-3|gemini-4)/.test(clean)) return { model: clean, corrected: false };
+  if (/gemini-1\.[05]|gemini-pro|gemini-ultra/.test(clean)) {
+    const fixed = clean.includes('flash') ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+    return { model: fixed, corrected: true, reason: `Legacy model auto-upgraded to ${fixed}` };
+  }
+  if (/gemini-2\.0/.test(clean)) {
+    const fixed = clean.includes('lite') ? 'gemini-2.5-flash-lite' : 'gemini-2.5-flash';
+    return { model: fixed, corrected: true, reason: `Auto-corrected to ${fixed}` };
+  }
+  if (/image|imagen|photo|banana/.test(clean)) {
+    return { model: 'gemini-3.1-flash-lite-image', corrected: true, reason: 'Mapped to gemini-3.1-flash-lite-image' };
+  }
+  if (/tts|voice|speech/.test(clean)) {
+    return { model: 'gemini-3.8-flash-lite-tts', corrected: true, reason: 'Mapped to gemini-3.8-flash-lite-tts' };
+  }
+  return {
+    model: 'gemini-4-hydrogen',
+    corrected: true,
+    reason: `Unrecognized model "${requestedModel}" auto-corrected to gemini-4-hydrogen`,
+  };
+}
+
 function resolveModel(requestedModel?: string): string {
-  const clean = typeof requestedModel === 'string' ? requestedModel.trim() : '';
-  if (ALLOWED_MODELS.has(clean)) return clean;
-  if (clean && /^(gemini-2\.5|gemini-3|gemini-4)/.test(clean)) return clean;
-  return 'gemini-4-hydrogen';
+  return autoCorrectModelServer(requestedModel).model;
+}
+
+function getTextFallbackChain(primaryModel: string, isCasual: boolean): string[] {
+  const ordered = isCasual
+    ? [
+        primaryModel,
+        'gemini-3.5-flash-lite',
+        'gemini-2.5-flash-lite',
+        'gemini-2.5-flash',
+        'gemini-3-flash-preview',
+        'gemini-4-hydrogen',
+      ]
+    : [
+        primaryModel,
+        'gemini-4-neon',
+        'gemini-4-hydrogen',
+        'gemini-3.1-pro-preview',
+        'gemini-3.5-flash-lite',
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
+      ];
+  return Array.from(new Set(ordered.filter(Boolean)));
+}
+
+function isRetryableModelError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  return /(429|503|500|502|504|404|resource_exhausted|quota|rate.?limit|overloaded|unavailable|not.?found|deadline|fetch failed|econnreset)/i.test(
+    raw
+  );
+}
+
+function getFriendlyAiErrorMessage(err: unknown): string {
+  const raw = redactSecrets(err instanceof Error ? err.message : String(err || ''));
+  if (/(api_key|api key|permission_denied|401|403|invalid.*key)/i.test(raw)) {
+    return 'Gemini API কী-তে সমস্যা রয়েছে — Settings > Secrets থেকে GEMINI_API_KEY যাচাই করুন।';
+  }
+  if (/(429|resource_exhausted|quota|rate.?limit)/i.test(raw)) {
+    return 'এই মুহূর্তে AI মডেলগুলোর অনুরোধের চাপ বেশি (সাময়িক কোটা সীমা) — স্বয়ংক্রিয় ব্যাকআপ চেষ্টা করা হয়েছে, অনুগ্রহ করে কয়েক সেকেন্ড পর আবার পাঠান।';
+  }
+  if (/(503|overloaded|unavailable|502|504|deadline)/i.test(raw)) {
+    return 'AI সার্ভার সাময়িকভাবে ব্যস্ত রয়েছে — অনুগ্রহ করে একটু পর আবার চেষ্টা করুন।';
+  }
+  if (/(safety|blocked|prohibited)/i.test(raw)) {
+    return 'নিরাপত্তা নীতির কারণে এই অনুরোধটি সম্পন্ন করা সম্ভব হয়নি। অনুগ্রহ করে প্রম্পটটি পরিবর্তন করে দিন।';
+  }
+  return 'অনুরোধটি প্রসেস করতে সাময়িক সমস্যা হয়েছে — অনুগ্রহ করে আবার চেষ্টা করুন।';
+}
+
+function isUsablePublicOrigin(raw: string): boolean {
+  if (!/^https?:\/\/[^/\s]+/i.test(raw)) return false;
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes('localhost') ||
+    lower.includes('127.0.0.1') ||
+    lower.includes('ais-pre-') ||
+    lower.includes('ais-dev-')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function resolveRequestBackendUrl(req: express.Request, explicitUrl?: unknown): string {
+  const candidate = typeof explicitUrl === 'string' ? explicitUrl.trim().replace(/\/+$/, '') : '';
+  if (isUsablePublicOrigin(candidate)) return candidate;
+
+  const renderUrl = (process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+  if (isUsablePublicOrigin(renderUrl)) return renderUrl;
+
+  const host = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+  const proto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+  if (host) {
+    const reqOrigin = `${proto}://${host}`.replace(/\/+$/, '');
+    if (isUsablePublicOrigin(reqOrigin)) return reqOrigin;
+  }
+
+  const envAppUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (isUsablePublicOrigin(envAppUrl)) return envAppUrl;
+  return '';
 }
 
 function mapThinkingLevel(levelRaw?: string, model?: string): ThinkingLevel | undefined {
   if (!model) return undefined;
   const isGemini4 = model.startsWith('gemini-4-');
+  const isGemini4Full = model === 'gemini-4-hydrogen' || model === 'gemini-4-neon';
+  const isGemini3Flash = model.startsWith('gemini-3.5-flash') || model.startsWith('gemini-3-flash');
   const isGemini3Pro = model.startsWith('gemini-3.1-pro');
-  if (!isGemini4 && !isGemini3Pro) {
+  if (!isGemini4 && !isGemini3Pro && !isGemini3Flash) {
     return undefined;
   }
-  const normalized = (levelRaw || 'XHIGH').toUpperCase();
-  if (normalized === 'XHIGH' || normalized === 'TURBO') {
-    if (isGemini4) {
-      return ThinkingLevel.XHIGH;
-    }
-    return ThinkingLevel.HIGH;
+
+  const normalized = (levelRaw || 'LOW').toUpperCase();
+  if (normalized === 'MINIMAL') {
+    return isGemini3Flash ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
   }
-  if (normalized === 'LOW') return ThinkingLevel.LOW;
-  if (normalized === 'MEDIUM' || normalized === 'NORMAL') return ThinkingLevel.MEDIUM;
+  if (normalized === 'LOW' || normalized === 'SPEED' || normalized === 'FAST') {
+    return isGemini3Flash && normalized === 'FAST' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+  }
+  if (normalized === 'MEDIUM' || normalized === 'NORMAL') {
+    return ThinkingLevel.MEDIUM;
+  }
+  if (normalized === 'XHIGH' || normalized === 'TURBO') {
+    return isGemini4Full ? ThinkingLevel.XHIGH : ThinkingLevel.HIGH;
+  }
   return ThinkingLevel.HIGH;
 }
+
+function isCasualShortPrompt(prompt: string): boolean {
+  const trimmed = prompt.trim();
+  if (!trimmed || trimmed.length > 64) return false;
+  if (/https?:\/\/|www\./i.test(trimmed)) return false;
+  if (
+    /(code|html|css|js|ts|tsx|apk|android|kotlin|java|react|python|error|fix|bug|build|script|app|website|file|music|song|lyrics|search|latest|news|today|weather|price|explain|compare|write|create|generate|কোড|অ্যাপ|এপিকে|ওয়েব|ওয়েব|বান|লিখ|তৈরি|গান|মিউজিক|সার্চ|খবর|আজকের|দাম|আবহাওয়া|ঠিক\s*কর|সমস্যা|প্রজেক্ট|ব্যাখ্যা|বিশ্লেষণ)/i.test(
+      trimmed
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function needsWebGrounding(prompt: string): boolean {
+  if (/https?:\/\/|www\./i.test(prompt)) return true;
+  return /\b(search|google|latest|news|today|current|weather|price|stock|score|match|release|version|link|url|website|update|2025|2026|2027)\b|সার্চ|খবর|আজকের|বর্তমান|দাম|আবহাওয়া|আপডেট|লিংক|ওয়েবসাইট|ওয়েবসাইট|কোথায়|কে\s*জিতেছে/i.test(
+    prompt
+  );
+}
+
+const FAST_CHAT_SYSTEM_PROMPT =
+  'তুমি BNX AI STUDIO-র সুপারফাস্ট সহকারী। ব্যবহারকারীর ভাষায় (বাংলা বা English) সংক্ষিপ্ত, স্বাভাবিক ও সরাসরি উত্তর দাও।';
 
 function isUnsafePrompt(prompt: string): string | null {
   const lower = prompt.toLowerCase();
@@ -274,6 +431,55 @@ function redactSecrets(text: string): string {
     .replace(/AIza[0-9A-Za-z\-_]{20,}/g, '[REDACTED_KEY]');
 }
 
+async function ensureGithubRepoExists(params: {
+  owner: string;
+  repo: string;
+  token: string;
+}): Promise<void> {
+  const { owner, repo, token } = params;
+  const checkResp = await githubFetch(`/repos/${owner}/${repo}`, token);
+  if (checkResp.ok) return;
+
+  if (checkResp.status !== 404) {
+    const errText = await checkResp.text();
+    throw new Error(`GitHub repo access failed (${checkResp.status}): ${redactSecrets(errText)}`);
+  }
+
+  // Auto-create repository on the token owner's GitHub account if missing
+  let tokenOwner = cachedGithubOwner;
+  if (!tokenOwner) {
+    const userResp = await githubFetch('/user', token);
+    if (userResp.ok) {
+      const userJson = (await userResp.json()) as { login?: string };
+      tokenOwner = userJson.login || null;
+      cachedGithubOwner = tokenOwner;
+    }
+  }
+
+  if (!tokenOwner || tokenOwner.toLowerCase() !== owner.toLowerCase()) {
+    throw new Error(
+      `GitHub repository "${owner}/${repo}" পাওয়া যায়নি। অনুগ্রহ করে রিপোজিটরিটি তৈরি করুন অথবা Admin থেকে সঠিক owner/repo সেভ করুন।`
+    );
+  }
+
+  const createResp = await githubFetch('/user/repos', token, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: repo,
+      private: false,
+      auto_init: true,
+      description: 'BNX AI Studio Autonomous Cloud APK Factory',
+    }),
+  });
+  if (!createResp.ok && createResp.status !== 422) {
+    const errText = await createResp.text();
+    throw new Error(`Auto-creating repo "${owner}/${repo}" failed: ${redactSecrets(errText)}`);
+  }
+  // Brief wait for initial main branch creation on GitHub
+  await new Promise((r) => setTimeout(r, 1400));
+}
+
 async function commitFilesToGithub(params: {
   owner: string;
   repo: string;
@@ -282,6 +488,7 @@ async function commitFilesToGithub(params: {
   files: Array<{ path: string; content: string | Buffer }>;
 }) {
   const { owner, repo, token, message, files } = params;
+  await ensureGithubRepoExists({ owner, repo, token });
   const repoResp = await githubFetch(`/repos/${owner}/${repo}`, token);
   if (!repoResp.ok) {
     const errText = await repoResp.text();
@@ -424,65 +631,114 @@ async function startServer() {
       return;
     }
 
-    const safetyError = isUnsafePrompt(prompt);
+    const trimmedPrompt = prompt.trim();
+    const safetyError = isUnsafePrompt(trimmedPrompt);
     if (safetyError) {
       res.status(400).json({ error: safetyError });
       return;
     }
 
-    const selectedModel = resolveModel(model);
-    const resolvedThinking = mapThinkingLevel(thinkingLevel, selectedModel);
+    const requestedModel = resolveModel(model);
+    const casualFast = isCasualShortPrompt(trimmedPrompt);
+    const effectiveModel =
+      casualFast && requestedModel === 'gemini-4-hydrogen'
+        ? 'gemini-3.5-flash-lite'
+        : requestedModel;
+
+    const resolvedThinking = casualFast
+      ? mapThinkingLevel(
+          effectiveModel.startsWith('gemini-3.5-flash') || effectiveModel.startsWith('gemini-3-flash')
+            ? 'MINIMAL'
+            : 'LOW',
+          effectiveModel
+        )
+      : mapThinkingLevel(thinkingLevel, effectiveModel);
+
+    const shouldUseTools = Boolean(enableWebSearch) && !casualFast && needsWebGrounding(trimmedPrompt);
+    const effectiveSystemInstruction = casualFast
+      ? FAST_CHAT_SYSTEM_PROMPT
+      : typeof systemInstruction === 'string' && systemInstruction.trim()
+      ? systemInstruction
+      : undefined;
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
+    res.write(`data: ${JSON.stringify({ started: true, model: effectiveModel })}\n\n`);
 
     const startTime = Date.now();
-    const contents = buildConversationContents(Array.isArray(history) ? history : [], prompt.trim());
+    const historySlice = Array.isArray(history)
+      ? casualFast
+        ? history.slice(-3)
+        : history
+      : [];
+    const contents = buildConversationContents(historySlice, trimmedPrompt);
 
     const buildConfig = (useTools: boolean, thinkingOverride?: ThinkingLevel | null) => {
       const cfg: Record<string, unknown> = {};
-      if (systemInstruction && typeof systemInstruction === 'string') {
-        cfg.systemInstruction = systemInstruction;
+      if (effectiveSystemInstruction) {
+        cfg.systemInstruction = effectiveSystemInstruction;
       }
       const effectiveThinking =
         thinkingOverride === null ? undefined : thinkingOverride || resolvedThinking;
       if (effectiveThinking) {
         cfg.thinkingConfig = { thinkingLevel: effectiveThinking };
       }
-      if (useTools && enableWebSearch) {
+      if (useTools && shouldUseTools) {
         cfg.tools = [{ googleSearch: {} }, { urlContext: {} }];
       }
       return cfg;
     };
 
     try {
-      let stream;
-      try {
-        stream = await ai.models.generateContentStream({
-          model: selectedModel,
-          contents,
-          config: buildConfig(true),
-        });
-      } catch (firstErr) {
+      const chain = getTextFallbackChain(effectiveModel, casualFast);
+      let stream: AsyncIterable<{ text?: string; candidates?: unknown[] }> | null = null;
+      let activeModel = effectiveModel;
+      let lastErr: unknown = null;
+
+      for (let i = 0; i < chain.length; i++) {
+        const candidateModel = chain[i];
+        const isFirst = i === 0;
+        const candidateThinking = isFirst
+          ? resolvedThinking
+          : mapThinkingLevel(casualFast ? 'MINIMAL' : 'LOW', candidateModel);
+
         try {
-          stream = await ai.models.generateContentStream({
-            model: selectedModel,
+          stream = (await ai.models.generateContentStream({
+            model: candidateModel,
             contents,
-            config: buildConfig(false, resolvedThinking === ThinkingLevel.XHIGH ? ThinkingLevel.HIGH : resolvedThinking),
-          });
-        } catch (secondErr) {
-          if (resolvedThinking) {
-            stream = await ai.models.generateContentStream({
-              model: selectedModel,
-              contents,
-              config: buildConfig(false, null),
-            });
-          } else {
-            throw secondErr || firstErr;
+            config: buildConfig(isFirst && shouldUseTools, candidateThinking || null),
+          })) as AsyncIterable<{ text?: string; candidates?: unknown[] }>;
+          activeModel = candidateModel;
+          break;
+        } catch (attemptErr) {
+          lastErr = attemptErr;
+          if (isFirst && shouldUseTools) {
+            try {
+              stream = (await ai.models.generateContentStream({
+                model: candidateModel,
+                contents,
+                config: buildConfig(
+                  false,
+                  resolvedThinking === ThinkingLevel.XHIGH ? ThinkingLevel.HIGH : resolvedThinking
+                ),
+              })) as AsyncIterable<{ text?: string; candidates?: unknown[] }>;
+              activeModel = candidateModel;
+              break;
+            } catch (retryNoToolsErr) {
+              lastErr = retryNoToolsErr;
+            }
+          }
+          if (!isRetryableModelError(lastErr) && i >= 1) {
+            break;
           }
         }
+      }
+
+      if (!stream) {
+        throw lastErr || new Error('All fallback models failed.');
       }
 
       let collectedSources: GroundingSourceItem[] = [];
@@ -506,14 +762,14 @@ async function startServer() {
         `data: ${JSON.stringify({
           done: true,
           ms: Date.now() - startTime,
-          model: selectedModel,
+          model: activeModel,
+          fallbackUsed: activeModel !== effectiveModel,
           sources: collectedSources,
         })}\n\n`
       );
       res.end();
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to generate AI response.';
-      res.write(`data: ${JSON.stringify({ error: message })}\n\n`);
+      res.write(`data: ${JSON.stringify({ error: getFriendlyAiErrorMessage(err) })}\n\n`);
       res.end();
     }
   });
@@ -522,7 +778,7 @@ async function startServer() {
     const ai = createAiClient();
     if (!ai) {
       res.status(503).json({
-        error: 'Gemini API key is not configured in Settings > Secrets (GEMINI_API_KEY).',
+        error: 'Gemini API key is configured in Settings > Secrets (GEMINI_API_KEY).',
       });
       return;
     }
@@ -541,27 +797,54 @@ async function startServer() {
       return;
     }
 
-    const safetyError = isUnsafePrompt(prompt);
+    const trimmedPrompt = prompt.trim();
+    const safetyError = isUnsafePrompt(trimmedPrompt);
     if (safetyError) {
       res.status(400).json({ error: safetyError });
       return;
     }
 
-    const selectedModel = resolveModel(model);
-    const resolvedThinking = mapThinkingLevel(thinkingLevel, selectedModel);
-    const contents = buildConversationContents(Array.isArray(history) ? history : [], prompt.trim());
+    const requestedModel = resolveModel(model);
+    const casualFast = isCasualShortPrompt(trimmedPrompt);
+    const effectiveModel =
+      casualFast && requestedModel === 'gemini-4-hydrogen'
+        ? 'gemini-3.5-flash-lite'
+        : requestedModel;
+
+    const resolvedThinking = casualFast
+      ? mapThinkingLevel(
+          effectiveModel.startsWith('gemini-3.5-flash') || effectiveModel.startsWith('gemini-3-flash')
+            ? 'MINIMAL'
+            : 'LOW',
+          effectiveModel
+        )
+      : mapThinkingLevel(thinkingLevel, effectiveModel);
+
+    const shouldUseTools = Boolean(enableWebSearch) && !casualFast && needsWebGrounding(trimmedPrompt);
+    const effectiveSystemInstruction = casualFast
+      ? FAST_CHAT_SYSTEM_PROMPT
+      : typeof systemInstruction === 'string' && systemInstruction.trim()
+      ? systemInstruction
+      : undefined;
+
+    const historySlice = Array.isArray(history)
+      ? casualFast
+        ? history.slice(-3)
+        : history
+      : [];
+    const contents = buildConversationContents(historySlice, trimmedPrompt);
 
     const makeConfig = (useTools: boolean, thinkingOverride?: ThinkingLevel | null) => {
       const cfg: Record<string, unknown> = {};
-      if (systemInstruction && typeof systemInstruction === 'string') {
-        cfg.systemInstruction = systemInstruction;
+      if (effectiveSystemInstruction) {
+        cfg.systemInstruction = effectiveSystemInstruction;
       }
       const effectiveThinking =
         thinkingOverride === null ? undefined : thinkingOverride || resolvedThinking;
       if (effectiveThinking) {
         cfg.thinkingConfig = { thinkingLevel: effectiveThinking };
       }
-      if (useTools && enableWebSearch) {
+      if (useTools && shouldUseTools) {
         cfg.tools = [{ googleSearch: {} }, { urlContext: {} }];
       }
       return cfg;
@@ -569,44 +852,65 @@ async function startServer() {
 
     try {
       const startTime = Date.now();
-      let response;
-      try {
-        response = await ai.models.generateContent({
-          model: selectedModel,
-          contents,
-          config: makeConfig(true),
-        });
-      } catch (firstErr) {
+      const chain = getTextFallbackChain(effectiveModel, casualFast);
+      let response: { text?: string; candidates?: unknown[] } | null = null;
+      let activeModel = effectiveModel;
+      let lastErr: unknown = null;
+
+      for (let i = 0; i < chain.length; i++) {
+        const candidateModel = chain[i];
+        const isFirst = i === 0;
+        const candidateThinking = isFirst
+          ? resolvedThinking
+          : mapThinkingLevel(casualFast ? 'MINIMAL' : 'LOW', candidateModel);
+
         try {
-          response = await ai.models.generateContent({
-            model: selectedModel,
+          response = (await ai.models.generateContent({
+            model: candidateModel,
             contents,
-            config: makeConfig(false, resolvedThinking === ThinkingLevel.XHIGH ? ThinkingLevel.HIGH : resolvedThinking),
-          });
-        } catch (secondErr) {
-          if (resolvedThinking) {
-            response = await ai.models.generateContent({
-              model: selectedModel,
-              contents,
-              config: makeConfig(false, null),
-            });
-          } else {
-            throw secondErr || firstErr;
+            config: makeConfig(isFirst && shouldUseTools, candidateThinking || null),
+          })) as { text?: string; candidates?: unknown[] };
+          activeModel = candidateModel;
+          break;
+        } catch (attemptErr) {
+          lastErr = attemptErr;
+          if (isFirst && shouldUseTools) {
+            try {
+              response = (await ai.models.generateContent({
+                model: candidateModel,
+                contents,
+                config: makeConfig(
+                  false,
+                  resolvedThinking === ThinkingLevel.XHIGH ? ThinkingLevel.HIGH : resolvedThinking
+                ),
+              })) as { text?: string; candidates?: unknown[] };
+              activeModel = candidateModel;
+              break;
+            } catch (retryNoToolsErr) {
+              lastErr = retryNoToolsErr;
+            }
+          }
+          if (!isRetryableModelError(lastErr) && i >= 1) {
+            break;
           }
         }
+      }
+
+      if (!response) {
+        throw lastErr || new Error('All fallback models failed.');
       }
 
       const sources = extractGroundingSources(response);
       res.json({
         text: response.text || '',
-        model: selectedModel,
+        model: activeModel,
+        fallbackUsed: activeModel !== effectiveModel,
         thinkingLevel: resolvedThinking || 'DEFAULT',
         sources,
         ms: Date.now() - startTime,
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to generate AI response.';
-      res.status(500).json({ error: message });
+      res.status(500).json({ error: getFriendlyAiErrorMessage(err) });
     }
   });
 
@@ -674,6 +978,7 @@ async function startServer() {
       repo,
       adminEmail,
       adminUid,
+      existingAppDir = '',
       appName = 'BNX AI Studio',
       packageId = 'com.bnx.aistudio',
       versionName = '1.0.0',
@@ -711,7 +1016,14 @@ async function startServer() {
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '_')
         .replace(/^_+|_+$/g, '') || 'bnx_app';
-    const appDir = `apps/${slug}`;
+    const cleanExistingDir = String(existingAppDir || '')
+      .trim()
+      .replace(/^\/+|\/+$/g, '')
+      .replace(/[^a-zA-Z0-9_/-]/g, '');
+    const appDir =
+      cleanExistingDir && cleanExistingDir.startsWith('apps/') && !cleanExistingDir.includes('..')
+        ? cleanExistingDir
+        : `apps/${slug}`;
     const safePkg = sanitizePackageId(String(packageId));
 
     try {
@@ -741,6 +1053,7 @@ async function startServer() {
         versionName: String(versionName || '1.0.0'),
         versionCode: nextVersionCode,
         targetSdk: Number(targetSdk) || 35,
+        backendUrl: resolveRequestBackendUrl(req, req.body?.backendUrl),
         defaultThinkingLevel,
         templateStyle: templateStyle === 'webview' ? 'webview' : 'compose',
         embeddedHtml: typeof embeddedHtml === 'string' && embeddedHtml.trim() ? embeddedHtml : undefined,
@@ -1076,11 +1389,31 @@ Explain in 2 short Bengali sentences what failed, and output any fixed file usin
 ===END_FILE===
 Only fix files that actually have compile/gradle errors.`;
 
-      const aiRes = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: analysisPrompt,
-        config: { thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH } },
-      });
+      const autoFixChain = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
+      let aiRes: { text?: string } | null = null;
+      let lastFixErr: unknown = null;
+      for (const candidateModel of autoFixChain) {
+        try {
+          aiRes = (await ai.models.generateContent({
+            model: candidateModel,
+            contents: analysisPrompt,
+            config: {
+              thinkingConfig: {
+                thinkingLevel: candidateModel.startsWith('gemini-4')
+                  ? ThinkingLevel.HIGH
+                  : ThinkingLevel.LOW,
+              },
+            },
+          })) as { text?: string };
+          break;
+        } catch (e) {
+          lastFixErr = e;
+          if (!isRetryableModelError(e)) break;
+        }
+      }
+      if (!aiRes) {
+        throw lastFixErr || new Error('Auto-fix model unavailable.');
+      }
 
       const txt = aiRes.text || '';
       const filePatches: Array<{ path: string; content: string }> = [];
@@ -1121,7 +1454,37 @@ Only fix files that actually have compile/gradle errors.`;
         diagnosis: txt.replace(/===FILE:[\s\S]*?===END_FILE===/g, '').trim(),
       });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Auto-fix failed.';
+      res.status(500).json({ error: getFriendlyAiErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/github/rerun', async (req, res) => {
+    const token = getGithubToken();
+    if (!token) {
+      res.status(503).json({ error: 'GITHUB_TOKEN_APK not configured.' });
+      return;
+    }
+    const { repo, adminEmail, adminUid, runId } = req.body || {};
+    const resolved = await resolveCentralGithubRepo(token, repo, isAdminCaller(adminEmail, adminUid));
+    const parsedRepo = resolved.parsed;
+    const numericRunId = Number(runId);
+    if (!parsedRepo || !Number.isFinite(numericRunId)) {
+      res.status(400).json({ error: 'Invalid repo or runId.' });
+      return;
+    }
+    try {
+      const rerunResp = await githubFetch(
+        `/repos/${parsedRepo.owner}/${parsedRepo.repo}/actions/runs/${numericRunId}/rerun`,
+        token,
+        { method: 'POST' }
+      );
+      if (!rerunResp.ok) {
+        const errText = await rerunResp.text();
+        throw new Error(`Rerun failed (${rerunResp.status}): ${redactSecrets(errText)}`);
+      }
+      res.json({ ok: true, runId: numericRunId, repo: parsedRepo.full });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Workflow rerun failed.';
       res.status(500).json({ error: redactSecrets(msg) });
     }
   });
@@ -1164,13 +1527,236 @@ Only fix files that actually have compile/gradle errors.`;
     }
   });
 
-  // Video Character Replace Safety + SAM 2 / FFmpeg Orchestrator
+  // AI Model Auto-Correct & Health Endpoint
+  app.post('/api/ai/check-model', (req, res) => {
+    const raw = typeof req.body?.model === 'string' ? req.body.model : '';
+    const check = autoCorrectModelServer(raw);
+    res.json({
+      requested: raw,
+      resolved: check.model,
+      corrected: check.corrected,
+      reason: check.reason || 'Valid Gemini API model.',
+    });
+  });
+
+  // Real AI Image Generation & Editing (Gemini 3.1 Flash Lite Image)
+  app.post('/api/ai/generate-image', async (req, res) => {
+    const ai = createAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key (GEMINI_API_KEY) Settings > Secrets-এ সেট করা নেই।',
+      });
+      return;
+    }
+
+    const {
+      prompt = '',
+      aspectRatio = '1:1',
+      referenceImageBase64 = '',
+      referenceMimeType = 'image/png',
+      model = 'gemini-3.1-flash-lite-image',
+    } = req.body || {};
+
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) {
+      res.status(400).json({ error: 'ছবি তৈরি বা এডিটের বর্ণনা লিখুন।' });
+      return;
+    }
+    const safetyError = isUnsafePrompt(cleanPrompt);
+    if (safetyError) {
+      res.status(400).json({ error: safetyError });
+      return;
+    }
+
+    const allowedRatios = new Set(['1:1', '16:9', '9:16', '4:3', '3:4']);
+    const safeRatio = allowedRatios.has(String(aspectRatio)) ? String(aspectRatio) : '1:1';
+    const imageModel = String(model || '').includes('image')
+      ? String(model)
+      : 'gemini-3.1-flash-lite-image';
+
+    try {
+      const parts: Array<
+        { text: string } | { inlineData: { data: string; mimeType: string } }
+      > = [];
+
+      if (typeof referenceImageBase64 === 'string' && referenceImageBase64.trim()) {
+        const cleanBase64 = referenceImageBase64.replace(/^data:[^;]+;base64,/, '');
+        parts.push({
+          inlineData: {
+            data: cleanBase64,
+            mimeType: String(referenceMimeType || 'image/png'),
+          },
+        });
+      }
+
+      parts.push({
+        text: `${cleanPrompt}\n[Identity & Quality Note: Preserve authentic facial proportions and crisp studio lighting without distortion.]`,
+      });
+
+      type ImageGenRes = {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{ thought?: boolean; inlineData?: { data?: string; mimeType?: string }; text?: string }>;
+          };
+        }>;
+      };
+      const imageChain = Array.from(new Set([imageModel, 'gemini-3.1-flash-lite-image', 'gemini-2.5-flash-image']));
+      let response: ImageGenRes | null = null;
+      let usedImgModel = imageModel;
+      let lastImgErr: unknown = null;
+
+      for (const candidateImgModel of imageChain) {
+        try {
+          response = (await ai.models.generateContent({
+            model: candidateImgModel,
+            contents: { parts },
+            config: {
+              imageConfig: {
+                aspectRatio: safeRatio,
+              },
+            },
+          })) as unknown as ImageGenRes;
+          usedImgModel = candidateImgModel;
+          break;
+        } catch (err) {
+          lastImgErr = err;
+          if (!isRetryableModelError(err)) break;
+        }
+      }
+
+      if (!response) {
+        throw lastImgErr || new Error('Image model unavailable.');
+      }
+
+      let imageUrl = '';
+      let noteText = '';
+      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+        if ((part as { thought?: boolean }).thought) continue;
+        if (part.inlineData?.data) {
+          const mime = part.inlineData.mimeType || 'image/png';
+          imageUrl = `data:${mime};base64,${part.inlineData.data}`;
+        } else if (part.text) {
+          noteText += part.text;
+        }
+      }
+
+      if (!imageUrl) {
+        res.status(502).json({
+          error: noteText || 'মডেল থেকে ইমেজ ডাটা পাওয়া যায়নি — অনুগ্রহ করে প্রম্পট পরিবর্তন করে চেষ্টা করুন।',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        imageUrl,
+        model: usedImgModel,
+        aspectRatio: safeRatio,
+        note: noteText.trim(),
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: getFriendlyAiErrorMessage(err) });
+    }
+  });
+
+  // Real AI Text-to-Speech Synthesis (Gemini 3.8 Flash Lite TTS via v1beta)
+  app.post('/api/ai/tts', async (req, res) => {
+    const ttsAi = createTtsClient();
+    if (!ttsAi) {
+      res.status(503).json({
+        error: 'Gemini API key Settings > Secrets-এ কনফিগার করা নেই।',
+      });
+      return;
+    }
+
+    const { text = '', voiceGender = 'female', style = '' } = req.body || {};
+    const cleanText = String(text || '').trim().slice(0, 1200);
+    if (!cleanText) {
+      res.status(400).json({ error: 'ভয়েস তৈরির জন্য টেক্সট লিখুন।' });
+      return;
+    }
+
+    const voiceName = voiceGender === 'male' ? 'Charon' : 'Kore';
+    try {
+      type TtsGenRes = {
+        candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { data?: string } }> } }>;
+      };
+      const ttsChain = ['gemini-3.8-flash-lite-tts', 'gemini-2.5-flash-preview-tts'];
+      let response: TtsGenRes | null = null;
+      let activeTtsModel = ttsChain[0];
+      let lastTtsErr: unknown = null;
+
+      for (const candidateTts of ttsChain) {
+        try {
+          response = (await ttsAi.models.generateContent({
+            model: candidateTts,
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: cleanText,
+                    ...(style
+                      ? {
+                          speechMetadata: {
+                            style: String(style).slice(0, 120),
+                          },
+                        }
+                      : {}),
+                  },
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
+              },
+            },
+          })) as unknown as TtsGenRes;
+          activeTtsModel = candidateTts;
+          break;
+        } catch (err) {
+          lastTtsErr = err;
+          if (!isRetryableModelError(err)) break;
+        }
+      }
+
+      if (!response) {
+        throw lastTtsErr || new Error('TTS unavailable');
+      }
+
+      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (!base64Audio) {
+        res.status(502).json({ error: 'TTS অডিও তৈরি করা যায়নি।' });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        audioDataUrl: `data:audio/wav;base64,${base64Audio}`,
+        voiceName,
+        model: activeTtsModel,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: getFriendlyAiErrorMessage(err) });
+    }
+  });
+
+  // Video Character Replace Safety + SAM 2 / Viggle Motion-Sync / FFmpeg Orchestrator
   app.post('/api/ai/character-replace', async (req, res) => {
     const {
       sourceType = 'gameplay',
       prompt = '',
+      characterDescription = '',
+      hasCharacterPhoto = false,
+      aspectRatio = '16:9',
+      resolution = '720p',
       targetPoint = { x: 0.5, y: 0.5 },
       durationSec = 5,
+      motionMode = 'viggle_pose',
       consentConfirmed = false,
     } = req.body || {};
 
@@ -1182,7 +1768,8 @@ Only fix files that actually have compile/gradle errors.`;
       return;
     }
 
-    const safetyError = isUnsafePrompt(String(prompt));
+    const combinedPrompt = [String(prompt), String(characterDescription)].filter(Boolean).join(' · ');
+    const safetyError = isUnsafePrompt(combinedPrompt);
     if (safetyError) {
       res.status(400).json({ error: safetyError });
       return;
@@ -1190,25 +1777,50 @@ Only fix files that actually have compile/gradle errors.`;
 
     const replicateToken = (process.env.REPLICATE_API_TOKEN || '').trim();
     const hfToken = (process.env.HF_TOKEN || '').trim();
+    const scaleWidth = resolution === '1080p' ? 1080 : 720;
+    const safeDur = Math.min(15, Math.max(2, Number(durationSec) || 5));
+    const normX = Number(targetPoint?.x ?? 0.5);
+    const normY = Number(targetPoint?.y ?? 0.5);
 
-    const ffmpegAndSam2Script = `# BNX AI STUDIO — Safe Video Character Replace Pipeline (${sourceType})
-# 1) ৫ সেকেন্ডের শর্ট প্রিভিউ ক্লিপ কেটে ফ্রেম ও অডিও আলাদা করুন:
-ffmpeg -y -i input_video.mp4 -t ${Math.min(10, Math.max(2, Number(durationSec) || 5))} -vf "fps=24,scale=720:-2" frames/frame_%04d.png -vn -c:a copy original_audio.aac
+    const apiPayloadConfig = {
+      pipeline: motionMode === 'viggle_pose' ? 'viggle-motion-transfer-v2' : 'sam2-mask-inpaint',
+      sourceType,
+      aspectRatio,
+      resolution,
+      durationSec: safeDur,
+      motionExtraction: {
+        skeletonTracker: 'dwpose-wholebody-133kp',
+        fps: 24,
+        preserveOriginalBackground: true,
+        targetMaskAnchor: { x: Number(normX.toFixed(3)), y: Number(normY.toFixed(3)) },
+      },
+      characterReference: {
+        attached: Boolean(hasCharacterPhoto),
+        prompt: combinedPrompt.replace(/\n/g, ' ').slice(0, 260),
+        lightingMatch: 'adaptive-relight',
+      },
+      outputFormat: 'video/mp4',
+    };
 
-# 2) প্রথম ফ্রেমে চিহ্নিত কো-অর্ডিনেট: x=${Number(targetPoint?.x ?? 0.5).toFixed(3)}, y=${Number(targetPoint?.y ?? 0.5).toFixed(3)}
-# SAM 2 ট্র্যাকিং + ইনপেইন্টিং / ক্যারেক্টার রিপ্লেস প্রম্পট:
-# Prompt: ${String(prompt).replace(/\n/g, ' ').slice(0, 180)}
+    const ffmpegAndSam2Script = `# BNX AI STUDIO — Character Motion-Sync & SAM 2 Pipeline (${sourceType}, ${aspectRatio}, ${resolution})
+# 1) ${safeDur} সেকেন্ডের ক্লিপ কেটে ফ্রেম, অডিও ও ডেন্সপোজ স্কেলিটন আলাদা করুন:
+ffmpeg -y -i input_video.mp4 -t ${safeDur} -vf "fps=24,scale=${scaleWidth}:-2" frames/frame_%04d.png -vn -c:a copy original_audio.aac
 
-# 3) প্রক্রিয়াজাত ফ্রেম ও মূল অডিও একসাথে যোগ করুন:
-ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v libx264 -pix_fmt yuv420p -c:a copy -shortest output_replaced.mp4`;
+# 2) প্রথম ফ্রেমে চিহ্নিত কো-অর্ডিনেট: x=${normX.toFixed(3)}, y=${normY.toFixed(3)} (${motionMode})
+# Reference Character Photo: ${hasCharacterPhoto ? 'Attached (character_ref.png)' : 'Text Prompt Only'}
+# Motion-Sync Prompt: ${combinedPrompt.replace(/\n/g, ' ').slice(0, 220)}
+
+# 3) প্রক্রিয়াজাত ফ্রেম, ক্যারেক্টার মোশন কম্পোজিট ও মূল অডিও একসাথে যোগ করুন:
+ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v libx264 -pix_fmt yuv420p -c:a copy -shortest output_replaced_${resolution}.mp4`;
 
     if (!replicateToken && !hfToken) {
       res.json({
         mode: 'blueprint_ready',
         hasCloudVideoToken: false,
         message:
-          'এই সার্ভারে এখনো REPLICATE_API_TOKEN বা HF_TOKEN সেট করা নেই, তাই সরাসরি ক্লাউড SAM 2 রেন্ডার চালানো হয়নি। নিচে আপনার চিহ্নিত পয়েন্ট অনুযায়ী FFmpeg + SAM 2 পাইপলাইন তৈরি করে দেওয়া হলো এবং Settings > Secrets-এ টোকেন দিলে ক্লাউড রান চালু হবে।',
+          'ক্লায়েন্ট ক্যানভাস প্রিভিউ ও ওয়াটারমার্কসহ WebM এক্সপোর্ট চালু আছে। ক্লাউড GPU মোশন-ট্রান্সফার (Viggle/SAM-2) চালানোর জন্য API Payload JSON ও FFmpeg স্ক্রিপ্ট তৈরি হয়েছে।',
         script: ffmpegAndSam2Script,
+        apiPayloadConfig,
       });
       return;
     }
@@ -1216,11 +1828,10 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
     res.json({
       mode: 'cloud_configured',
       hasCloudVideoToken: true,
-      provider: replicateToken ? 'Replicate (SAM 2 + Inpaint)' : 'Hugging Face Inference',
-      message: `আপনার চিহ্নিত কো-অর্ডিনেট (${Number(targetPoint?.x ?? 0.5).toFixed(2)}, ${Number(
-        targetPoint?.y ?? 0.5
-      ).toFixed(2)}) ও প্রম্পট অনুযায়ী পাইপলাইন কনফিগার করা হয়েছে। প্রথমে ৫ সেকেন্ডের প্রিভিউ ক্লিপ টেস্ট করুন।`,
+      provider: replicateToken ? 'Replicate (Viggle / SAM 2 + Inpaint)' : 'Hugging Face Inference',
+      message: `আপনার চিহ্নিত কো-অর্ডিনেট (${normX.toFixed(2)}, ${normY.toFixed(2)}) ও ক্যারেক্টার মোশন-সিঙ্ক অনুযায়ী (${resolution}) পাইপলাইন প্রস্তুত।`,
       script: ffmpegAndSam2Script,
+      apiPayloadConfig,
     });
   });
 
@@ -1253,6 +1864,7 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
         versionName: String(versionName || '1.0.0'),
         versionCode: Number(versionCode) || 1,
         targetSdk: Number(targetSdk) || 35,
+        backendUrl: resolveRequestBackendUrl(req, req.body?.backendUrl),
         defaultThinkingLevel,
         templateStyle: templateStyle === 'webview' ? 'webview' : 'compose',
         embeddedHtml: typeof embeddedHtml === 'string' && embeddedHtml.trim() ? embeddedHtml : undefined,
@@ -1394,7 +2006,8 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
         versionName,
         versionCode: 1,
         targetSdk,
-        defaultThinkingLevel: 'HIGH',
+        backendUrl: resolveRequestBackendUrl(req, req.query.backendUrl),
+        defaultThinkingLevel: 'XHIGH',
       });
 
       const zip = new JSZip();
@@ -1431,7 +2044,10 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
   app.get(['/api/android/download-apk', '/BNX_AI_STUDIO.apk'], (req, res) => {
     const apkPath = path.resolve(process.cwd(), 'BNX_AI_STUDIO.apk');
     if (!fs.existsSync(apkPath)) {
-      res.status(404).json({ error: 'Compiled APK not found in root folder.' });
+      res.status(404).json({
+        error:
+          'কন্টেইনারে Android SDK না থাকায় রুট ফোল্ডারে প্রিবিল্ট APK নেই; GitHub Actions Cloud APK Factory থেকে আসল APK বিল্ড করে ডাউনলোড করুন।',
+      });
       return;
     }
     const rawName = String(req.query.appName || 'BNX_AI_STUDIO').trim() || 'BNX_AI_STUDIO';

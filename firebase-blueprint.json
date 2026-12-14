@@ -1,0 +1,199 @@
+{
+  "entities": {
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Non-secret global studio configuration and task model mapping managed exclusively by Master Admin.",
+      "type": "object",
+      "properties": {
+        "selectedModel": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "thinkingLevel": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "XHIGH"], "maxLength": 16 },
+        "githubRepo": { "type": "string", "maxLength": 128 },
+        "maintenanceMode": { "type": "boolean" },
+        "freeDailyLimit": { "type": "number" },
+        "announcement": { "type": "string", "maxLength": 500 },
+        "taskCodingModel": { "type": "string", "maxLength": 64 },
+        "taskApkModel": { "type": "string", "maxLength": 64 },
+        "taskImageModel": { "type": "string", "maxLength": 64 },
+        "taskMediaModel": { "type": "string", "maxLength": 64 },
+        "taskChatModel": { "type": "string", "maxLength": 64 },
+        "watermarkEnabled": { "type": "boolean" },
+        "watermarkText": { "type": "string", "maxLength": 64 },
+        "watermarkOpacity": { "type": "number" },
+        "watermarkLock": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": [
+        "selectedModel",
+        "thinkingLevel",
+        "githubRepo",
+        "maintenanceMode",
+        "freeDailyLimit",
+        "announcement",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "AdminEntry": {
+      "title": "AdminEntry",
+      "description": "Trusted administrator lookup document.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "role": { "type": "string", "enum": ["ADMIN"], "maxLength": 16 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Per-user PII-isolated profile, quota, balance, and per-user feature permissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "role": { "type": "string", "enum": ["USER", "PRO", "ADMIN"], "maxLength": 16 },
+        "banned": { "type": "boolean" },
+        "dailyLimit": { "type": "number" },
+        "dailyCount": { "type": "number" },
+        "lastDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "balance": { "type": "number" },
+        "featPhoto": { "type": "boolean" },
+        "featVideo": { "type": "boolean" },
+        "featCoding": { "type": "boolean" },
+        "featApkBuild": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "role",
+        "banned",
+        "dailyLimit",
+        "dailyCount",
+        "lastDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedProject": {
+      "title": "SavedProject",
+      "description": "User-saved categorized output and rebuildable Android/HTML/Photo project snapshot with full file tree and resume context.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "enum": ["apps", "html", "photo"], "maxLength": 16 },
+        "buildStatus": { "type": "string", "enum": ["web_ready", "apk_built", "building", "draft"], "maxLength": 24 },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "res": { "type": "string", "minLength": 1, "maxLength": 20000 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "profile": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ms": { "type": "number" },
+        "appDir": { "type": "string", "maxLength": 160 },
+        "githubRepo": { "type": "string", "maxLength": 128 },
+        "appName": { "type": "string", "maxLength": 80 },
+        "pkg": { "type": "string", "maxLength": 120 },
+        "ver": { "type": "string", "maxLength": 32 },
+        "embeddedHtml": { "type": "string", "maxLength": 50000 },
+        "lastInstallUrl": { "type": "string", "maxLength": 512 },
+        "lastBuiltAt": { "type": "string", "maxLength": 80 },
+        "files": { "type": "object" },
+        "chatContext": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "prompt", "res", "model", "profile", "ms", "createdAt"]
+    },
+    "ProCode": {
+      "title": "ProCode",
+      "description": "Hashed VIP PRO passcode managed by Master Admin.",
+      "type": "object",
+      "properties": {
+        "codeHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "maxUses": { "type": "number" },
+        "usedCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["codeHash", "label", "active", "maxUses", "usedCount", "updatedAt"]
+    },
+    "SecurityAlert": {
+      "title": "SecurityAlert",
+      "description": "VIP request or audit alert submitted by signed-in user and managed by Admin.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "details": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "resolved": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "action", "details", "resolved", "createdAt"]
+    },
+    "StudioMail": {
+      "title": "StudioMail",
+      "description": "Two-way mailbox item between users and Master Admin (reports, direct messages, and all-user broadcasts).",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["report", "broadcast", "direct"], "maxLength": 16 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorEmail": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientEmail": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "readByUids": { "type": "array" },
+        "resolved": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "type",
+        "authorUid",
+        "authorEmail",
+        "authorName",
+        "recipientUid",
+        "recipientEmail",
+        "subject",
+        "body",
+        "readByUids",
+        "resolved",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Global studio settings and task model router (readable by authenticated users, writable strictly by Admin)."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminEntry" },
+      "description": "Admin directory doc (Admin-only write)."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user PII-isolated profile, balance, quota, and feature access controls."
+    },
+    "/users/{uid}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/SavedProject" },
+      "description": "User-owned categorized saved projects (apps, html, photo)."
+    },
+    "/proCodes/{codeId}": {
+      "schema": { "$ref": "#/entities/ProCode" },
+      "description": "Admin-only hashed VIP passcodes."
+    },
+    "/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/SecurityAlert" },
+      "description": "User-submitted VIP/security alerts reviewed and resolved by Admin."
+    },
+    "/mails/{mailId}": {
+      "schema": { "$ref": "#/entities/StudioMail" },
+      "description": "Two-way Admin <-> User mailbox for reports, direct messages, and all-user broadcasts."
+    }
+  }
+}
