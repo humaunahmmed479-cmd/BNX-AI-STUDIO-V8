@@ -3,6 +3,7 @@ import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   signInWithPopup,
   signOut,
   type Unsubscribe,
@@ -25,8 +26,17 @@ import {
   where,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { SavedProject, StudioMailItem, UserFeatureAccess, UserRecord } from '../types';
-import { DEFAULT_FEATURE_ACCESS } from './storage';
+import type {
+  BannedDeviceRecord,
+  MailReplyItem,
+  SavedProject,
+  StudioMailItem,
+  StudioVisibilityConfig,
+  TransactionRecord,
+  UserFeatureAccess,
+  UserRecord,
+} from '../types';
+import { DEFAULT_FEATURE_ACCESS, DEFAULT_VISIBILITY_CONFIG } from './storage';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -110,6 +120,31 @@ export async function signOutFirebase(): Promise<void> {
   await signOut(auth);
 }
 
+export async function sendFirebasePasswordReset(email: string): Promise<string> {
+  const clean = (email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+    throw new Error('সঠিক ইমেইল ঠিকানা লিখুন।');
+  }
+  try {
+    await sendPasswordResetEmail(auth, clean);
+    return 'পাসওয়ার্ড রিসেট লিংক আপনার ইমেইলে পাঠানো হয়েছে! অনুগ্রহ করে Inbox এবং Spam ফোল্ডার চেক করুন।';
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/user-not-found') {
+      throw new Error('এই ইমেইলে কোনো Firebase অ্যাকাউন্ট পাওয়া যায়নি। Google Sign-In অথবা Register ব্যবহার করুন।');
+    }
+    if (code === 'auth/invalid-email') {
+      throw new Error('ইমেইল ফরম্যাট সঠিক নয়।');
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error('অনেকবার চেষ্টা করা হয়েছে — কিছুক্ষণ পর আবার চেষ্টা করুন।');
+    }
+    throw new Error(
+      err instanceof Error ? err.message : 'পাসওয়ার্ড রিসেট ইমেইল পাঠানো যায়নি।'
+    );
+  }
+}
+
 export interface GlobalStudioConfigDoc {
   selectedModel: string;
   thinkingLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
@@ -126,6 +161,7 @@ export interface GlobalStudioConfigDoc {
   watermarkText?: string;
   watermarkOpacity?: number;
   watermarkLock?: boolean;
+  uiVisibility?: StudioVisibilityConfig;
 }
 
 const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -169,6 +205,13 @@ export function subscribeGlobalAppConfig(
           watermarkText: typeof d.watermarkText === 'string' ? d.watermarkText.slice(0, 64) : undefined,
           watermarkOpacity: typeof d.watermarkOpacity === 'number' ? d.watermarkOpacity : undefined,
           watermarkLock: typeof d.watermarkLock === 'boolean' ? d.watermarkLock : undefined,
+          uiVisibility:
+            d.uiVisibility && typeof d.uiVisibility === 'object'
+              ? {
+                  ...DEFAULT_VISIBILITY_CONFIG,
+                  ...(d.uiVisibility as Partial<StudioVisibilityConfig>),
+                }
+              : undefined,
         });
       }
     },
@@ -189,6 +232,21 @@ export async function saveGlobalAppConfig(cfg: GlobalStudioConfigDoc): Promise<v
   if (!uid) throw new Error('Firebase Admin sign-in required.');
   const path = 'appConfig/global';
   const ref = doc(db, 'appConfig', 'global');
+  const rawVis = cfg.uiVisibility || DEFAULT_VISIBILITY_CONFIG;
+  const uiVisibility: StudioVisibilityConfig = {
+    showSocialLinks: rawVis.showSocialLinks !== false,
+    showSupportHub: rawVis.showSupportHub !== false,
+    showDeveloperOption: rawVis.showDeveloperOption !== false,
+    showMailbox: rawVis.showMailbox !== false,
+    showMusicHistory: rawVis.showMusicHistory !== false,
+    showVoiceCallControls: rawVis.showVoiceCallControls !== false,
+    showScreenShare: rawVis.showScreenShare !== false,
+    showProjectsTab: rawVis.showProjectsTab !== false,
+    showMediaTab: rawVis.showMediaTab !== false,
+    showCodeTab: rawVis.showCodeTab !== false,
+    showProUpgrade: rawVis.showProUpgrade !== false,
+    showOverlayOrb: rawVis.showOverlayOrb !== false,
+  };
   const payload = {
     selectedModel: (cfg.selectedModel || 'gemini-4-hydrogen').trim().slice(0, 64),
     thinkingLevel: cfg.thinkingLevel,
@@ -205,6 +263,7 @@ export async function saveGlobalAppConfig(cfg: GlobalStudioConfigDoc): Promise<v
     watermarkText: (cfg.watermarkText || 'BNX AI STUDIO').trim().slice(0, 64),
     watermarkOpacity: Math.min(0.9, Math.max(0.05, Number(cfg.watermarkOpacity) || 0.24)),
     watermarkLock: cfg.watermarkLock ?? true,
+    uiVisibility,
     updatedAt: serverTimestamp(),
     updatedBy: uid,
   };
@@ -220,19 +279,46 @@ export async function saveGlobalAppConfig(cfg: GlobalStudioConfigDoc): Promise<v
   }
 }
 
+export async function syncSecurityVaultMetadataToFirestore(meta: {
+  hasPin: boolean;
+  pinEncrypted: boolean;
+  securityCode: string;
+}): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const path = 'securityVault/primary';
+  try {
+    await setDoc(doc(db, 'securityVault', 'primary'), {
+      hasPin: Boolean(meta.hasPin),
+      pinEncrypted: Boolean(meta.pinEncrypted),
+      securityCode: String(meta.securityCode || '').slice(0, 64),
+      updatedBy: uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 function extractUserFeatures(d: Record<string, unknown>): UserFeatureAccess {
   return {
     photo: typeof d.featPhoto === 'boolean' ? d.featPhoto : DEFAULT_FEATURE_ACCESS.photo,
     video: typeof d.featVideo === 'boolean' ? d.featVideo : DEFAULT_FEATURE_ACCESS.video,
     coding: typeof d.featCoding === 'boolean' ? d.featCoding : DEFAULT_FEATURE_ACCESS.coding,
     apkBuild: typeof d.featApkBuild === 'boolean' ? d.featApkBuild : DEFAULT_FEATURE_ACCESS.apkBuild,
+    developer: typeof d.featDeveloper === 'boolean' ? d.featDeveloper : DEFAULT_FEATURE_ACCESS.developer,
+    aiCommand: typeof d.featAiCommand === 'boolean' ? d.featAiCommand : DEFAULT_FEATURE_ACCESS.aiCommand,
+    aiApp: typeof d.featAiApp === 'boolean' ? d.featAiApp : DEFAULT_FEATURE_ACCESS.aiApp,
+    displayOver:
+      typeof d.featDisplayOver === 'boolean' ? d.featDisplayOver : DEFAULT_FEATURE_ACCESS.displayOver,
   };
 }
 
 export async function ensureUserProfileDoc(
   user: User,
   todayStr: string,
-  defaultDailyLimit = 100
+  defaultDailyLimit = 100,
+  deviceId = ''
 ): Promise<UserRecord | null> {
   const uid = user.uid;
   if (!VALID_ID_RE.test(uid)) return null;
@@ -248,15 +334,24 @@ export async function ensureUserProfileDoc(
         displayName,
         email,
         role: 'USER',
+        isPro: false,
         banned: false,
+        isBanned: false,
         dailyLimit: Math.min(100000, Math.max(1, defaultDailyLimit)),
         dailyCount: 0,
         lastDate: todayStr,
         balance: 500,
+        proExpiresAt: '',
+        proExpiryDate: '',
+        deviceId: deviceId.slice(0, 128),
         featPhoto: true,
         featVideo: true,
         featCoding: true,
         featApkBuild: true,
+        featDeveloper: false,
+        featAiCommand: false,
+        featAiApp: false,
+        featDisplayOver: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -265,30 +360,101 @@ export async function ensureUserProfileDoc(
         displayName,
         email,
         role: 'USER',
+        isPro: false,
         banned: false,
+        isBanned: false,
         dailyLimit: Math.min(100000, Math.max(1, defaultDailyLimit)),
         dailyCount: 0,
         lastDate: todayStr,
         balance: 500,
+        proExpiresAt: '',
+        proExpiryDate: '',
+        deviceId: deviceId.slice(0, 128),
         features: { ...DEFAULT_FEATURE_ACCESS },
       };
     }
     const d = snap.data() as Record<string, unknown>;
+    if (deviceId && d.deviceId !== deviceId && !Boolean(d.banned || d.isBanned)) {
+      await updateDoc(ref, {
+        deviceId: deviceId.slice(0, 128),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+    const resolvedRole = d.role === 'ADMIN' || d.role === 'PRO' ? d.role : 'USER';
+    const resolvedBan = Boolean(d.banned || d.isBanned);
+    const resolvedExpiry =
+      typeof d.proExpiryDate === 'string' && d.proExpiryDate
+        ? d.proExpiryDate
+        : typeof d.proExpiresAt === 'string'
+        ? d.proExpiresAt
+        : '';
     return {
       uid,
       displayName: String(d.displayName || user.displayName || 'Creator'),
       email: String(d.email || user.email || ''),
-      role: d.role === 'ADMIN' || d.role === 'PRO' ? d.role : 'USER',
-      banned: Boolean(d.banned),
+      role: resolvedRole,
+      isPro: typeof d.isPro === 'boolean' ? d.isPro : resolvedRole === 'PRO' || resolvedRole === 'ADMIN',
+      banned: resolvedBan,
+      isBanned: resolvedBan,
       dailyLimit: typeof d.dailyLimit === 'number' ? d.dailyLimit : defaultDailyLimit,
       dailyCount: d.lastDate === todayStr && typeof d.dailyCount === 'number' ? d.dailyCount : 0,
       lastDate: typeof d.lastDate === 'string' ? d.lastDate : todayStr,
       balance: typeof d.balance === 'number' ? d.balance : 500,
+      proExpiresAt: resolvedExpiry,
+      proExpiryDate: resolvedExpiry,
+      deviceId: typeof d.deviceId === 'string' ? d.deviceId : deviceId,
       features: extractUserFeatures(d),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
+}
+
+export function subscribeUserProfile(
+  uid: string,
+  todayStr: string,
+  defaultDailyLimit = 100,
+  onProfile: (profile: UserRecord) => void
+): Unsubscribe {
+  if (!auth.currentUser || !VALID_ID_RE.test(uid)) {
+    return () => {};
+  }
+  const ref = doc(db, 'users', uid);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data() as Record<string, unknown>;
+      const resolvedRole = d.role === 'ADMIN' || d.role === 'PRO' ? d.role : 'USER';
+      const resolvedBan = Boolean(d.banned || d.isBanned);
+      const resolvedExpiry =
+        typeof d.proExpiryDate === 'string' && d.proExpiryDate
+          ? d.proExpiryDate
+          : typeof d.proExpiresAt === 'string'
+          ? d.proExpiresAt
+          : '';
+      onProfile({
+        uid,
+        displayName: String(d.displayName || auth.currentUser?.displayName || 'Creator'),
+        email: String(d.email || auth.currentUser?.email || ''),
+        role: resolvedRole,
+        isPro: typeof d.isPro === 'boolean' ? d.isPro : resolvedRole === 'PRO' || resolvedRole === 'ADMIN',
+        banned: resolvedBan,
+        isBanned: resolvedBan,
+        dailyLimit: typeof d.dailyLimit === 'number' ? d.dailyLimit : defaultDailyLimit,
+        dailyCount: d.lastDate === todayStr && typeof d.dailyCount === 'number' ? d.dailyCount : 0,
+        lastDate: typeof d.lastDate === 'string' ? d.lastDate : todayStr,
+        balance: typeof d.balance === 'number' ? d.balance : 500,
+        proExpiresAt: resolvedExpiry,
+        proExpiryDate: resolvedExpiry,
+        deviceId: typeof d.deviceId === 'string' ? d.deviceId : '',
+        features: extractUserFeatures(d),
+      });
+    },
+    () => {
+      // Non-fatal
+    }
+  );
 }
 
 export async function incrementUserDailyUsage(
@@ -343,6 +509,13 @@ export async function listUserSavedProjects(uid: string): Promise<SavedProject[]
         embeddedHtml: typeof d.embeddedHtml === 'string' ? d.embeddedHtml : undefined,
         lastInstallUrl: typeof d.lastInstallUrl === 'string' ? d.lastInstallUrl : undefined,
         lastBuiltAt: typeof d.lastBuiltAt === 'string' ? d.lastBuiltAt : undefined,
+        liveDeployUrl: typeof d.liveDeployUrl === 'string' ? d.liveDeployUrl : undefined,
+        deployProvider:
+          d.deployProvider === 'github' ||
+          d.deployProvider === 'netlify' ||
+          d.deployProvider === 'replit'
+            ? d.deployProvider
+            : undefined,
         files:
           d.files && typeof d.files === 'object' && !Array.isArray(d.files)
             ? (d.files as Record<string, string>)
@@ -393,6 +566,8 @@ export async function saveUserProjectToFirestore(
     if (project.embeddedHtml) payload.embeddedHtml = project.embeddedHtml.slice(0, 50000);
     if (project.lastInstallUrl) payload.lastInstallUrl = project.lastInstallUrl.slice(0, 512);
     if (project.lastBuiltAt) payload.lastBuiltAt = project.lastBuiltAt.slice(0, 80);
+    if (project.liveDeployUrl) payload.liveDeployUrl = project.liveDeployUrl.slice(0, 512);
+    if (project.deployProvider) payload.deployProvider = project.deployProvider;
     if (project.files && typeof project.files === 'object') {
       const boundedFiles: Record<string, string> = {};
       let usedBytes = 0;
@@ -443,16 +618,29 @@ export async function adminListAllUsers(): Promise<UserRecord[]> {
     const snap = await getDocs(q);
     return snap.docs.map((docSnap) => {
       const d = docSnap.data() as Record<string, unknown>;
+      const resolvedRole = d.role === 'ADMIN' || d.role === 'PRO' ? d.role : 'USER';
+      const resolvedBan = Boolean(d.banned || d.isBanned);
+      const resolvedExpiry =
+        typeof d.proExpiryDate === 'string' && d.proExpiryDate
+          ? d.proExpiryDate
+          : typeof d.proExpiresAt === 'string'
+          ? d.proExpiresAt
+          : '';
       return {
         uid: docSnap.id,
         displayName: String(d.displayName || 'Creator'),
         email: String(d.email || ''),
-        role: d.role === 'ADMIN' || d.role === 'PRO' ? d.role : 'USER',
-        banned: Boolean(d.banned),
+        role: resolvedRole,
+        isPro: typeof d.isPro === 'boolean' ? d.isPro : resolvedRole === 'PRO' || resolvedRole === 'ADMIN',
+        banned: resolvedBan,
+        isBanned: resolvedBan,
         dailyLimit: typeof d.dailyLimit === 'number' ? d.dailyLimit : 100,
         dailyCount: typeof d.dailyCount === 'number' ? d.dailyCount : 0,
         lastDate: String(d.lastDate || ''),
         balance: typeof d.balance === 'number' ? d.balance : 500,
+        proExpiresAt: resolvedExpiry,
+        proExpiryDate: resolvedExpiry,
+        deviceId: typeof d.deviceId === 'string' ? d.deviceId : '',
         features: extractUserFeatures(d),
       };
     });
@@ -463,7 +651,12 @@ export async function adminListAllUsers(): Promise<UserRecord[]> {
 
 export async function adminUpdateUserAccess(
   targetUid: string,
-  patch: Partial<Pick<UserRecord, 'role' | 'banned' | 'dailyLimit' | 'balance'>> & {
+  patch: Partial<
+    Pick<
+      UserRecord,
+      'role' | 'isPro' | 'banned' | 'isBanned' | 'dailyLimit' | 'balance' | 'proExpiresAt' | 'proExpiryDate'
+    >
+  > & {
     features?: Partial<UserFeatureAccess>;
   }
 ): Promise<void> {
@@ -472,19 +665,48 @@ export async function adminUpdateUserAccess(
   const firestorePatch: Record<string, unknown> = {
     updatedAt: serverTimestamp(),
   };
-  if (patch.role) firestorePatch.role = patch.role;
-  if (typeof patch.banned === 'boolean') firestorePatch.banned = patch.banned;
+  if (patch.role) {
+    firestorePatch.role = patch.role;
+    if (typeof patch.isPro !== 'boolean') {
+      firestorePatch.isPro = patch.role === 'PRO' || patch.role === 'ADMIN';
+    }
+  }
+  if (typeof patch.isPro === 'boolean') firestorePatch.isPro = patch.isPro;
+  if (typeof patch.banned === 'boolean') {
+    firestorePatch.banned = patch.banned;
+    firestorePatch.isBanned = patch.banned;
+  } else if (typeof patch.isBanned === 'boolean') {
+    firestorePatch.banned = patch.isBanned;
+    firestorePatch.isBanned = patch.isBanned;
+  }
   if (typeof patch.dailyLimit === 'number') {
     firestorePatch.dailyLimit = Math.min(100000, Math.max(1, Math.round(patch.dailyLimit)));
   }
   if (typeof patch.balance === 'number') {
     firestorePatch.balance = Math.min(10000000, Math.max(0, Math.round(patch.balance)));
   }
+  const expiryVal =
+    typeof patch.proExpiryDate === 'string'
+      ? patch.proExpiryDate
+      : typeof patch.proExpiresAt === 'string'
+      ? patch.proExpiresAt
+      : undefined;
+  if (typeof expiryVal === 'string') {
+    const cleanExp = expiryVal.trim().slice(0, 24);
+    firestorePatch.proExpiresAt = cleanExp;
+    firestorePatch.proExpiryDate = cleanExp;
+  }
   if (patch.features) {
     if (typeof patch.features.photo === 'boolean') firestorePatch.featPhoto = patch.features.photo;
     if (typeof patch.features.video === 'boolean') firestorePatch.featVideo = patch.features.video;
     if (typeof patch.features.coding === 'boolean') firestorePatch.featCoding = patch.features.coding;
     if (typeof patch.features.apkBuild === 'boolean') firestorePatch.featApkBuild = patch.features.apkBuild;
+    if (typeof patch.features.developer === 'boolean') firestorePatch.featDeveloper = patch.features.developer;
+    if (typeof patch.features.aiCommand === 'boolean') firestorePatch.featAiCommand = patch.features.aiCommand;
+    if (typeof patch.features.aiApp === 'boolean') firestorePatch.featAiApp = patch.features.aiApp;
+    if (typeof patch.features.displayOver === 'boolean') {
+      firestorePatch.featDisplayOver = patch.features.displayOver;
+    }
   }
 
   try {
@@ -710,6 +932,182 @@ export async function resolveMailInFirestore(mailId: string, resolved: boolean):
     });
   } catch {
     // non-fatal
+  }
+}
+
+export function subscribeMailReplies(
+  mailId: string,
+  onReplies: (replies: MailReplyItem[]) => void
+): Unsubscribe {
+  if (!auth.currentUser || !mailId) return () => {};
+  const safeMailId = sanitizeFirestoreId(mailId, 'mail');
+  const q = query(collection(db, 'mails', safeMailId, 'replies'), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const rows = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const t = data.createdAt as { toDate?: () => Date } | undefined;
+        return {
+          id: d.id,
+          mailId: safeMailId,
+          authorUid: String(data.authorUid || ''),
+          authorName: String(data.authorName || 'User'),
+          authorRole: data.authorRole === 'ADMIN' ? ('ADMIN' as const) : ('USER' as const),
+          text: String(data.text || ''),
+          createdAt: t?.toDate ? t.toDate().toLocaleString() : new Date().toLocaleString(),
+        };
+      });
+      onReplies(rows);
+    },
+    () => {
+      // Non-fatal fallback to local state
+    }
+  );
+}
+
+export async function addMailReplyToFirestore(
+  mailId: string,
+  reply: MailReplyItem
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const safeMailId = sanitizeFirestoreId(mailId, 'mail');
+  const safeReplyId = sanitizeFirestoreId(reply.id, 'rep');
+  const path = `mails/${safeMailId}/replies/${safeReplyId}`;
+  try {
+    await setDoc(doc(db, 'mails', safeMailId, 'replies', safeReplyId), {
+      mailId: safeMailId,
+      authorUid: uid,
+      authorName: (reply.authorName || 'Creator').slice(0, 120),
+      authorRole: reply.authorRole === 'ADMIN' ? 'ADMIN' : 'USER',
+      text: (reply.text || '-').slice(0, 2000),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function adminAddTransactionToFirestore(
+  targetUid: string,
+  tx: TransactionRecord
+): Promise<void> {
+  const adminUid = auth.currentUser?.uid;
+  if (!adminUid) return;
+  const safeUid = sanitizeFirestoreId(targetUid, 'u');
+  const safeTxId = sanitizeFirestoreId(tx.id, 'tx');
+  const path = `users/${safeUid}/transactions/${safeTxId}`;
+  try {
+    await setDoc(doc(db, 'users', safeUid, 'transactions', safeTxId), {
+      uid: safeUid,
+      type: tx.type,
+      amount: Math.max(0, Math.round(tx.amount)),
+      balanceAfter: Math.max(0, Math.round(tx.balanceAfter)),
+      note: (tx.note || 'Studio adjustment').slice(0, 300),
+      createdBy: adminUid,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function listUserTransactions(targetUid: string): Promise<TransactionRecord[]> {
+  if (!auth.currentUser) return [];
+  const safeUid = sanitizeFirestoreId(targetUid, 'u');
+  const path = `users/${safeUid}/transactions`;
+  try {
+    const snap = await getDocs(query(collection(db, 'users', safeUid, 'transactions'), limit(40)));
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      const t = data.createdAt as { toDate?: () => Date } | undefined;
+      return {
+        id: d.id,
+        uid: safeUid,
+        type:
+          data.type === 'debit' || data.type === 'pro_grant' || data.type === 'refund'
+            ? data.type
+            : 'credit',
+        amount: Number(data.amount) || 0,
+        balanceAfter: Number(data.balanceAfter) || 0,
+        note: String(data.note || ''),
+        createdBy: String(data.createdBy || ''),
+        createdAt: t?.toDate ? t.toDate().toLocaleString() : new Date().toLocaleString(),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function subscribeBannedDevice(
+  deviceId: string,
+  onStatus: (banned: boolean, reason?: string) => void
+): Unsubscribe {
+  if (!auth.currentUser || !deviceId) return () => {};
+  const safeDev = sanitizeFirestoreId(deviceId, 'dev');
+  return onSnapshot(
+    doc(db, 'bannedDevices', safeDev),
+    (snap) => {
+      if (snap.exists()) {
+        const d = snap.data() as { reason?: string };
+        onStatus(true, d.reason || 'এই ডিভাইসটি অ্যাডমিন কর্তৃক নিষিদ্ধ করা হয়েছে।');
+      } else {
+        onStatus(false);
+      }
+    },
+    () => {
+      // Non-fatal
+    }
+  );
+}
+
+export async function adminListBannedDevices(): Promise<BannedDeviceRecord[]> {
+  if (!auth.currentUser) return [];
+  try {
+    const snap = await getDocs(query(collection(db, 'bannedDevices'), limit(80)));
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      const t = data.createdAt as { toDate?: () => Date } | undefined;
+      return {
+        deviceId: String(data.deviceId || d.id),
+        reason: String(data.reason || 'Policy violation'),
+        targetUid: typeof data.targetUid === 'string' ? data.targetUid : undefined,
+        bannedBy: String(data.bannedBy || ''),
+        createdAt: t?.toDate ? t.toDate().toLocaleString() : new Date().toLocaleString(),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function adminBanDeviceInFirestore(rec: BannedDeviceRecord): Promise<void> {
+  const adminUid = auth.currentUser?.uid;
+  if (!adminUid) return;
+  const safeDev = sanitizeFirestoreId(rec.deviceId, 'dev');
+  const path = `bannedDevices/${safeDev}`;
+  try {
+    await setDoc(doc(db, 'bannedDevices', safeDev), {
+      deviceId: safeDev,
+      reason: (rec.reason || 'Banned by Master Admin').slice(0, 300),
+      ...(rec.targetUid ? { targetUid: rec.targetUid.slice(0, 128) } : {}),
+      bannedBy: adminUid,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function adminUnbanDeviceInFirestore(deviceId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  const safeDev = sanitizeFirestoreId(deviceId, 'dev');
+  try {
+    await deleteDoc(doc(db, 'bannedDevices', safeDev));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `bannedDevices/${safeDev}`);
   }
 }
 

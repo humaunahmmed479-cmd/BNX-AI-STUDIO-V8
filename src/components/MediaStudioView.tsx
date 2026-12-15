@@ -13,6 +13,7 @@ import {
   Music2,
   Play,
   Scissors,
+  Share2,
   ShieldAlert,
   Sliders,
   Sparkles,
@@ -106,6 +107,9 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
   const [aiImagePrompt, setAiImagePrompt] = useState('');
   const [aiAspectRatio, setAiAspectRatio] = useState<'1:1' | '16:9' | '9:16'>('1:1');
   const [generatingImg, setGeneratingImg] = useState(false);
+  const [generatedGallery, setGeneratedGallery] = useState<
+    Array<{ id: string; url: string; prompt: string; model: string; createdAt: string }>
+  >([]);
 
   const [photoSrc, setPhotoSrc] = useState<string>('');
   const [cameraActive, setCameraActive] = useState(false);
@@ -291,12 +295,50 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       setPhotoSrc(data.imageUrl);
+      setGeneratedGallery((prev) => [
+        {
+          id: `gal_${Date.now()}`,
+          url: data.imageUrl,
+          prompt: clean,
+          model: data.model || imageModel,
+          createdAt: new Date().toLocaleTimeString(),
+        },
+        ...prev,
+      ].slice(0, 16));
       onToast(`ইমেজ তৈরি হয়েছে (${data.model})`);
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : 'ইমেজ জেনারেশন ব্যর্থ হয়েছে');
     } finally {
       setGeneratingImg(false);
     }
+  };
+
+  const handleSharePhotoDataUrl = async (dataUrl: string, title: string) => {
+    try {
+      const resp = await fetch(dataUrl);
+      const blob = await resp.blob();
+      const file = new File([blob], 'bnx_studio_photo.png', { type: blob.type || 'image/png' });
+      const nav = navigator as Navigator & {
+        canShare?: (data?: ShareData) => boolean;
+      };
+      if (nav.share && (!nav.canShare || nav.canShare({ files: [file] }))) {
+        await nav.share({ title, text: 'Created with BNX AI STUDIO', files: [file] });
+        onToast('ছবি শেয়ার করা হয়েছে');
+        return;
+      }
+      if (navigator.clipboard && 'ClipboardItem' in window) {
+        await navigator.clipboard.write([new ClipboardItem({ [blob.type || 'image/png']: blob })]);
+        onToast('ছবি ক্লিপবোর্ডে কপি হয়েছে');
+        return;
+      }
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+    }
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = 'bnx_studio_photo.png';
+    a.click();
+    onToast('ডাউনলোড করা হয়েছে — এখন যেকোনো অ্যাপে শেয়ার করুন');
   };
 
   const handleSavePhotoToProjects = () => {
@@ -369,19 +411,19 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
       onToast('অ্যাডমিন আপনার অ্যাকাউন্টের ভিডিও সুবিধা বন্ধ রেখেছেন।');
       return;
     }
-    if (!navigator.mediaDevices?.getDisplayMedia) {
-      onToast('এই ব্রাউজারে স্ক্রিন রেকর্ড সাপোর্ট নেই।');
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      onToast('এই ব্রাউজারে স্ক্রিন রেকর্ড সাপোর্ট নেই (নতুন ডেস্কটপ ব্রাউজার বা APK প্রয়োজন)।');
       return;
     }
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
       screenStreamRef.current = stream;
       const chunks: BlobPart[] = [];
-      const rec = new MediaRecorder(stream, {
-        mimeType: MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+      const mimeType =
+        typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
           ? 'video/webm;codecs=vp9'
-          : 'video/webm',
-      });
+          : 'video/webm';
+      const rec = new MediaRecorder(stream, { mimeType });
       rec.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunks.push(ev.data);
       };
@@ -389,14 +431,38 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
         const blob = new Blob(chunks, { type: 'video/webm' });
         setScreenBlobUrl(URL.createObjectURL(blob));
         setScreenRecording(false);
-        stream.getTracks().forEach((t) => t.stop());
+        stream.getTracks().forEach((t) => {
+          t.onended = null;
+          t.stop();
+        });
+        screenStreamRef.current = null;
         onToast('স্ক্রিন রেকর্ডিং প্রস্তুত হয়েছে');
       };
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.onended = () => {
+          if (rec.state !== 'inactive') {
+            try {
+              rec.stop();
+            } catch {
+              setScreenRecording(false);
+            }
+          }
+        };
+      }
       screenRecorderRef.current = rec;
       rec.start();
       setScreenRecording(true);
-    } catch {
-      onToast('স্ক্রিন শেয়ার/রেকর্ডিং বাতিল হয়েছে।');
+    } catch (err) {
+      const errName = err instanceof DOMException ? err.name : '';
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (errName === 'SecurityError' || /sandbox|display-capture|permission/i.test(errMsg)) {
+        onToast('প্রিভিউ iframe স্যান্ডবক্সে স্ক্রিন শেয়ার সীমাবদ্ধ — নতুন ট্যাবে খুলে চেষ্টা করুন।');
+      } else if (errName === 'NotAllowedError') {
+        onToast('স্ক্রিন শেয়ার পারমিশন বাতিল হয়েছে।');
+      } else {
+        onToast('স্ক্রিন শেয়ার/রেকর্ডিং শুরু করা যায়নি।');
+      }
     }
   };
 
@@ -911,6 +977,61 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
                 {generatingImg ? 'Generating…' : 'Generate Photo'}
               </button>
             </div>
+            {generatedGallery.length > 0 && (
+              <div className="mt-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+                <div className="mb-2 flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                  <span>Generated Media Gallery ({generatedGallery.length})</span>
+                  <button
+                    type="button"
+                    onClick={() => setGeneratedGallery([])}
+                    className="text-[10px] font-semibold text-rose-500 hover:underline"
+                  >
+                    Clear Strip
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  {generatedGallery.map((item) => (
+                    <div
+                      key={item.id}
+                      className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-1.5 dark:border-slate-800 dark:bg-slate-950/70"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setPhotoSrc(item.url)}
+                        title="এডিটরে লোড করুন"
+                        className="block w-full overflow-hidden rounded-lg"
+                      >
+                        <img
+                          src={item.url}
+                          alt={item.prompt}
+                          className="h-24 w-full object-cover transition hover:scale-105"
+                        />
+                      </button>
+                      <div className="mt-1 line-clamp-1 text-[10px] font-semibold text-slate-700 dark:text-slate-300">
+                        {item.prompt}
+                      </div>
+                      <div className="mt-1 flex items-center gap-1">
+                        <a
+                          href={item.url}
+                          download={`bnx_${item.id}.png`}
+                          className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-cyan-600 py-1 text-[10px] font-bold text-white"
+                        >
+                          <Download className="h-3 w-3" />
+                          Save
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => void handleSharePhotoDataUrl(item.url, item.prompt)}
+                          className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 px-2 py-1 text-[10px] font-bold text-slate-700 dark:border-slate-700 dark:text-slate-200"
+                        >
+                          <Share2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
@@ -1104,6 +1225,23 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
                     Save
                   </button>
                 )}
+                <button
+                  type="button"
+                  disabled={!photoSrc}
+                  onClick={() => {
+                    const canvas = photoCanvasRef.current;
+                    if (canvas) {
+                      void handleSharePhotoDataUrl(
+                        canvas.toDataURL('image/png'),
+                        posterTitle.trim() || aiImagePrompt.trim() || 'BNX Studio Photo'
+                      );
+                    }
+                  }}
+                  className="flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 text-xs font-bold text-indigo-700 disabled:opacity-45 dark:text-indigo-300"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  Share
+                </button>
               </div>
             </div>
           </div>

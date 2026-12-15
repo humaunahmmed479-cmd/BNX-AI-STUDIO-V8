@@ -1,26 +1,39 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Calendar,
   CheckCircle2,
   Copy,
+  Eye,
+  KeyRound,
+  Laptop,
   Lock,
   Mail,
   Plus,
+  Power,
+  Receipt,
   RotateCw,
   Search,
   Send,
   Shield,
+  ShieldAlert,
   Sparkles,
+  Square,
   Trash2,
+  Volume2,
 } from 'lucide-react';
 import type {
   AdminTab,
+  MailReplyItem,
   ProCodeRecord,
   SecurityAlert,
+  SecurityStatusInfo,
   StudioMailItem,
   StudioProfile,
   StudioState,
+  StudioVisibilityConfig,
   TaskModelMap,
+  TransactionRecord,
   UserFeatureAccess,
   UserFilter,
   UserRecord,
@@ -28,26 +41,49 @@ import type {
 import {
   BUILTIN_PROFILES,
   DEFAULT_FEATURE_ACCESS,
+  DEFAULT_VISIBILITY_CONFIG,
   MODEL_CATALOG,
   TASK_MODEL_GUIDE,
   autoCorrectModelId,
   todayStr,
 } from '../lib/storage';
-import { getFirebaseProjectInfo } from '../lib/firebase';
+import {
+  getFirebaseProjectInfo,
+  subscribeMailReplies,
+  syncSecurityVaultMetadataToFirestore,
+} from '../lib/firebase';
 import { sha256Hex } from '../lib/crypto';
 
 interface AdminConsoleSheetProps {
   state: StudioState;
   firebaseUserActive: boolean;
+  deviceId: string;
+  securityStatus: SecurityStatusInfo;
+  speakingTurnId: string | null;
+  onRefreshSecurityStatus: () => Promise<void>;
+  onLockApp?: () => void;
+  onBanDevice: (deviceId: string, reason: string, targetUid?: string) => Promise<void>;
+  onUnbanDevice: (deviceId: string) => Promise<void>;
+  onAddUserTransaction: (params: {
+    uid: string;
+    type: TransactionRecord['type'];
+    amount: number;
+    note: string;
+    proExpiresAt?: string;
+  }) => Promise<void>;
   onSyncGlobalConfig?: (override?: Partial<StudioState>) => Promise<void>;
   onSyncUsersFromFirebase?: () => Promise<void>;
   onAdminUpdateUser?: (
     uid: string,
     patch: {
       role?: 'USER' | 'PRO';
+      isPro?: boolean;
       banned?: boolean;
+      isBanned?: boolean;
       dailyLimit?: number;
       balance?: number;
+      proExpiresAt?: string;
+      proExpiryDate?: string;
       features?: Partial<UserFeatureAccess>;
     }
   ) => Promise<void>;
@@ -57,20 +93,188 @@ interface AdminConsoleSheetProps {
     subject: string;
     body: string;
   }) => Promise<void>;
+  onReplyMail?: (mailId: string, text: string) => Promise<void>;
   onResolveMail?: (mailId: string, resolved: boolean) => Promise<void> | void;
+  onSpeakText: (id: string, text: string) => void;
+  onStopSpeak: () => void;
   onUpdateState: (updater: (prev: StudioState) => StudioState) => void;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
 
+const AdminMailThreadCard: React.FC<{
+  rep: StudioMailItem;
+  speakingTurnId: string | null;
+  onSpeakText: (id: string, text: string) => void;
+  onStopSpeak: () => void;
+  onReplyMail?: (mailId: string, text: string) => Promise<void>;
+  onResolveMail?: (mailId: string, resolved: boolean) => Promise<void> | void;
+  onPrefillDirect: (rep: StudioMailItem) => void;
+}> = ({
+  rep,
+  speakingTurnId,
+  onSpeakText,
+  onStopSpeak,
+  onReplyMail,
+  onResolveMail,
+  onPrefillDirect,
+}) => {
+  const [cloudReplies, setCloudReplies] = useState<MailReplyItem[]>([]);
+  const [replyInput, setReplyInput] = useState('');
+  const [replyBusy, setReplyBusy] = useState(false);
+
+  useEffect(() => {
+    const unsub = subscribeMailReplies(rep.id, (rows) => setCloudReplies(rows));
+    return unsub;
+  }, [rep.id]);
+
+  const replies = React.useMemo(() => {
+    const map = new Map<string, MailReplyItem>();
+    for (const r of rep.replies || []) map.set(r.id, r);
+    for (const r of cloudReplies) map.set(r.id, r);
+    return Array.from(map.values());
+  }, [cloudReplies, rep.replies]);
+
+  const speakKey = `adm_mail_${rep.id}`;
+  const isSpeaking = speakingTurnId === speakKey;
+
+  const submitThreadReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onReplyMail || !replyInput.trim() || replyBusy) return;
+    setReplyBusy(true);
+    try {
+      await onReplyMail(rep.id, replyInput.trim());
+      setReplyInput('');
+    } finally {
+      setReplyBusy(false);
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-xs font-bold text-slate-900 dark:text-white">{rep.subject}</div>
+          <div className="font-mono text-[11px] text-slate-500">
+            {rep.authorName} · {rep.authorEmail} · UID: {rep.authorUid}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              isSpeaking ? onStopSpeak() : onSpeakText(speakKey, `${rep.subject}. ${rep.body}`)
+            }
+            title={isSpeaking ? 'Stop Voice' : 'Listen Voice (TTS)'}
+            className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg border px-2 text-[11px] font-bold ${
+              isSpeaking
+                ? 'border-pink-500 bg-pink-500/15 text-pink-500'
+                : 'border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+            }`}
+          >
+            {isSpeaking ? <Square className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+            {isSpeaking ? 'Stop' : 'TTS'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onPrefillDirect(rep)}
+            className="min-h-[30px] rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2.5 text-[11px] font-bold text-indigo-600 dark:text-indigo-300"
+          >
+            Direct Mail
+          </button>
+          <button
+            type="button"
+            onClick={() => void onResolveMail?.(rep.id, !rep.resolved)}
+            className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-slate-300 px-2.5 text-[11px] font-semibold dark:border-slate-700"
+          >
+            <CheckCircle2 className="h-3 w-3 text-emerald-500" />
+            {rep.resolved ? 'Resolved' : 'Mark Resolved'}
+          </button>
+        </div>
+      </div>
+
+      <p className="mt-1.5 whitespace-pre-wrap text-xs text-slate-600 dark:text-slate-300">
+        {rep.body}
+      </p>
+
+      {replies.length > 0 && (
+        <div className="mt-2.5 space-y-1.5 border-t border-slate-200 pt-2 dark:border-slate-800">
+          {replies.map((r) => {
+            const rKey = `adm_rep_${r.id}`;
+            const rSpk = speakingTurnId === rKey;
+            return (
+              <div
+                key={r.id}
+                className={`rounded-lg border px-2.5 py-1.5 text-xs ${
+                  r.authorRole === 'ADMIN'
+                    ? 'border-cyan-500/35 bg-cyan-500/10'
+                    : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold">
+                    {r.authorName}{' '}
+                    <span className="font-mono text-[10px] text-cyan-500">[{r.authorRole}]</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => (rSpk ? onStopSpeak() : onSpeakText(rKey, r.text))}
+                    className="flex h-6 w-6 items-center justify-center rounded border border-slate-200 text-slate-500 dark:border-slate-700"
+                  >
+                    {rSpk ? (
+                      <Square className="h-2.5 w-2.5 text-pink-500" />
+                    ) : (
+                      <Volume2 className="h-3 w-3" />
+                    )}
+                  </button>
+                </div>
+                <p className="mt-0.5 text-slate-700 dark:text-slate-200">{r.text}</p>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {onReplyMail && (
+        <form onSubmit={submitThreadReply} className="mt-2 flex gap-1.5">
+          <input
+            value={replyInput}
+            onChange={(e) => setReplyInput(e.target.value)}
+            placeholder="এই থ্রেডে সরাসরি ২-ওয়ে রিপ্লাই লিখুন…"
+            className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900"
+          />
+          <button
+            type="submit"
+            disabled={replyBusy || !replyInput.trim()}
+            className="inline-flex min-h-[32px] items-center gap-1 rounded-xl bg-cyan-600 px-3 text-[11px] font-bold text-white disabled:opacity-50"
+          >
+            <Send className="h-3 w-3" /> Reply
+          </button>
+        </form>
+      )}
+    </div>
+  );
+};
+
 export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
   state,
   firebaseUserActive,
+  deviceId,
+  securityStatus,
+  speakingTurnId,
+  onRefreshSecurityStatus,
+  onLockApp,
+  onBanDevice,
+  onUnbanDevice,
+  onAddUserTransaction,
   onSyncGlobalConfig,
   onSyncUsersFromFirebase,
   onAdminUpdateUser,
   onSendAdminMail,
+  onReplyMail,
   onResolveMail,
+  onSpeakText,
+  onStopSpeak,
   onUpdateState,
   onClose,
   onToast,
@@ -96,10 +300,32 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
   // Model Auto-Corrector state
   const [modelCheckInput, setModelCheckInput] = useState(state.selectedModel || 'gemini-4-hydrogen');
 
-  // Users search & inline balance/limit edits
+  // Users search & inline edits (balance, limit, PRO expiry, transactions)
   const [userSearch, setUserSearch] = useState('');
   const [editingBalance, setEditingBalance] = useState<Record<string, string>>({});
   const [editingLimit, setEditingLimit] = useState<Record<string, string>>({});
+  const [editingExpiry, setEditingExpiry] = useState<Record<string, string>>({});
+  const [txOpenUid, setTxOpenUid] = useState<string | null>(null);
+  const [txType, setTxType] = useState<TransactionRecord['type']>('credit');
+  const [txAmount, setTxAmount] = useState('100');
+  const [txNote, setTxNote] = useState('');
+  const [txExpiry, setTxExpiry] = useState('');
+  const [txBusy, setTxBusy] = useState(false);
+
+  // Security Vault, PIN, Security Code, Visibility & Device Ban controls
+  const [newPinInput, setNewPinInput] = useState('');
+  const [encryptPinToggle, setEncryptPinToggle] = useState(true);
+  const [lockOnStartToggle, setLockOnStartToggle] = useState(securityStatus.lockOnStart !== false);
+  useEffect(() => {
+    setLockOnStartToggle(securityStatus.lockOnStart !== false);
+  }, [securityStatus.lockOnStart]);
+  const [verifyPinInput, setVerifyPinInput] = useState('');
+  const [verifyCodeInput, setVerifyCodeInput] = useState('');
+  const [pinCheckStatus, setPinCheckStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [visSaving, setVisSaving] = useState(false);
+  const [banDeviceIdInput, setBanDeviceIdInput] = useState('');
+  const [banDeviceReasonInput, setBanDeviceReasonInput] = useState('');
+  const [secBusy, setSecBusy] = useState(false);
 
   // Watermark local editor
   const [wmText, setWmText] = useState(state.watermark?.text || 'BNX AI STUDIO');
@@ -388,11 +614,29 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
               <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900/85">
                 <h3 className="font-display text-base font-bold">Global App Controls</h3>
 
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
-                  <div>
-                    <div className="text-sm font-bold">Maintenance Mode</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                      নন-অ্যাডমিন ইউজারদের অনুরোধ সাময়িকভাবে বন্ধ রাখে
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950/50">
+                  <div className="flex items-start gap-2.5">
+                    <Power
+                      className={`mt-0.5 h-5 w-5 ${
+                        state.maintenanceMode ? 'text-rose-500' : 'text-emerald-500'
+                      }`}
+                    />
+                    <div>
+                      <div className="text-sm font-bold">
+                        App ON / OFF Kill-Switch{' '}
+                        <span
+                          className={`ml-1 rounded-md px-2 py-0.5 font-mono text-[10px] font-extrabold ${
+                            state.maintenanceMode
+                              ? 'bg-rose-500/15 text-rose-500'
+                              : 'bg-emerald-500/15 text-emerald-500'
+                          }`}
+                        >
+                          {state.maintenanceMode ? 'APP LOCKED (OFF)' : 'SYSTEM ONLINE (ON)'}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        অ্যাপ চালু/বন্ধ (Maintenance Lock) এখান থেকে রিমোটলি নিয়ন্ত্রণ করুন
+                      </div>
                     </div>
                   </div>
                   <button
@@ -401,14 +645,15 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                       const nextVal = !state.maintenanceMode;
                       onUpdateState((prev) => ({ ...prev, maintenanceMode: nextVal }));
                       void onSyncGlobalConfig?.({ maintenanceMode: nextVal });
+                      onToast(nextVal ? 'App Locked (Maintenance OFF)' : 'App Online (ON)');
                     }}
-                    className={`min-h-[36px] rounded-xl px-4 text-xs font-bold ${
+                    className={`min-h-[38px] rounded-xl px-4 text-xs font-bold text-white shadow ${
                       state.maintenanceMode
-                        ? 'bg-rose-500 text-white'
-                        : 'border border-slate-300 text-slate-700 dark:border-slate-700 dark:text-slate-200'
+                        ? 'bg-rose-600 hover:bg-rose-500'
+                        : 'bg-emerald-600 hover:bg-emerald-500'
                     }`}
                   >
-                    {state.maintenanceMode ? 'Active (ON)' : 'OFF'}
+                    {state.maintenanceMode ? 'Turn App ON' : 'Turn App OFF'}
                   </button>
                 </div>
 
@@ -627,6 +872,510 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                     </div>
                   </div>
                 </div>
+              </div>
+
+              {/* Server & Database UI Visibility Control (Hide / Unhide) */}
+              <div className="space-y-3 rounded-2xl border border-cyan-500/35 bg-white p-4 dark:bg-slate-900/85">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Eye className="h-4 w-4 text-cyan-500" />
+                    <div>
+                      <h3 className="font-display text-sm font-bold">
+                        UI Visibility Manager (Hide / Unhide — Server &amp; Firestore)
+                      </h3>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        ইউজারদের জন্য যেকোনো ট্যাব বা অপশন রিয়েল-টাইমে হাইড বা আনহাইড করুন। সেভ করলে সার্ভার ও ফায়ারবেসে সিঙ্ক হবে।
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateState((prev) => ({
+                          ...prev,
+                          uiVisibility: { ...DEFAULT_VISIBILITY_CONFIG },
+                        }));
+                        onToast('সব অপশন Visible করা হয়েছে — Save চাপুন');
+                      }}
+                      className="rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-bold dark:border-slate-700"
+                    >
+                      Show All
+                    </button>
+                    <button
+                      type="button"
+                      disabled={visSaving}
+                      onClick={async () => {
+                        setVisSaving(true);
+                        const nextVis: StudioVisibilityConfig = {
+                          ...DEFAULT_VISIBILITY_CONFIG,
+                          ...(state.uiVisibility || {}),
+                        };
+                        try {
+                          const r = await fetch('/api/app-config/visibility', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              adminEmail: state.sessionUser?.email,
+                              adminUid: state.sessionUser?.uid,
+                              visibility: nextVis,
+                            }),
+                          });
+                          const d = await r.json();
+                          if (!r.ok) throw new Error(d.error || 'Server visibility save failed');
+                          if (onSyncGlobalConfig) {
+                            await onSyncGlobalConfig({ uiVisibility: nextVis });
+                          }
+                          onToast('Hide / Unhide কনফিগারেশন সার্ভার ও ডাটাবেসে সেভ হয়েছে!');
+                        } catch (err) {
+                          onToast(
+                            err instanceof Error ? err.message : 'Visibility সেভ করতে সমস্যা হয়েছে'
+                          );
+                        } finally {
+                          setVisSaving(false);
+                        }
+                      }}
+                      className="rounded-lg bg-cyan-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-cyan-500 disabled:opacity-50"
+                    >
+                      {visSaving ? 'Saving…' : 'Save & Sync'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {(
+                    [
+                      { key: 'showSocialLinks', label: 'Social Links (YT/TT/TG)' },
+                      { key: 'showSupportHub', label: 'Support Hub & Portal' },
+                      { key: 'showDeveloperOption', label: 'Developer Option' },
+                      { key: 'showMailbox', label: 'Mailbox Button' },
+                      { key: 'showMusicHistory', label: 'Music History' },
+                      { key: 'showVoiceCallControls', label: 'Voice, Call & Speaker' },
+                      { key: 'showScreenShare', label: 'Screen Share' },
+                      { key: 'showProjectsTab', label: 'Projects Tab' },
+                      { key: 'showMediaTab', label: 'Media Studio Tab' },
+                      { key: 'showCodeTab', label: 'Code Tab' },
+                      { key: 'showProUpgrade', label: 'PRO / VIP Upgrades' },
+                      { key: 'showOverlayOrb', label: 'Floating AI Orb' },
+                    ] as Array<{ key: keyof StudioVisibilityConfig; label: string }>
+                  ).map((item) => {
+                    const currentVis = {
+                      ...DEFAULT_VISIBILITY_CONFIG,
+                      ...(state.uiVisibility || {}),
+                    };
+                    const enabled = currentVis[item.key];
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() =>
+                          onUpdateState((prev) => ({
+                            ...prev,
+                            uiVisibility: {
+                              ...DEFAULT_VISIBILITY_CONFIG,
+                              ...(prev.uiVisibility || {}),
+                              [item.key]: !enabled,
+                            },
+                          }))
+                        }
+                        className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                          enabled
+                            ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            : 'border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300'
+                        }`}
+                      >
+                        <span>{item.label}</span>
+                        <span className="rounded-md bg-black/15 px-2 py-0.5 font-mono text-[10px] uppercase">
+                          {enabled ? 'Visible' : 'Hidden'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Secure PIN, Encrypt PIN & Security Code Vault */}
+              <div className="space-y-3 rounded-2xl border border-indigo-500/35 bg-white p-4 dark:bg-slate-900/85">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <KeyRound className="h-4 w-4 text-indigo-500" />
+                    <h3 className="font-display text-sm font-bold">
+                      Secure PIN, Encrypt PIN &amp; Security Code Manager
+                    </h3>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {securityStatus.hasPin && onLockApp && (
+                      <button
+                        type="button"
+                        onClick={onLockApp}
+                        className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-0.5 text-[10px] font-bold text-white hover:bg-amber-500"
+                      >
+                        <Lock className="h-3 w-3" /> Lock App Now
+                      </button>
+                    )}
+                    <span
+                      className={`rounded-lg px-2 py-0.5 font-mono text-[10px] font-bold ${
+                        securityStatus.hasPin
+                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                          : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {securityStatus.hasPin
+                        ? securityStatus.pinEncrypted
+                          ? 'PIN Active · AES-256 Encrypted'
+                          : 'PIN Active · Scrypt Hashed'
+                        : 'PIN Not Set'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {/* Set / Encrypt / Disable PIN */}
+                  <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+                    <div className="text-xs font-bold">Set / Update Server Security PIN</div>
+                    <input
+                      type="password"
+                      value={newPinInput}
+                      onChange={(e) => setNewPinInput(e.target.value)}
+                      placeholder="নতুন ৪-১৬ অক্ষরের পিন লিখুন (a-z, 0-9)…"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-900"
+                    />
+                    <label className="flex items-center gap-2 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={encryptPinToggle}
+                        onChange={(e) => setEncryptPinToggle(e.target.checked)}
+                        className="rounded accent-indigo-500"
+                      />
+                      Encrypt PIN with AES-256-GCM Vault
+                    </label>
+                    <label className="flex items-center gap-2 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={lockOnStartToggle}
+                        onChange={(e) => {
+                          const nextVal = e.target.checked;
+                          setLockOnStartToggle(nextVal);
+                          if (securityStatus.hasPin) {
+                            void fetch('/api/security/pin-reset', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({
+                                adminEmail: state.sessionUser?.email,
+                                adminUid: state.sessionUser?.uid,
+                                action: 'toggle-lock',
+                                lockOnStart: nextVal,
+                              }),
+                            })
+                              .then(() => onRefreshSecurityStatus())
+                              .then(() =>
+                                onToast(
+                                  nextVal ? 'Startup PIN Lock চালু হয়েছে' : 'Startup PIN Lock বন্ধ হয়েছে'
+                                )
+                              )
+                              .catch(() => {});
+                          }
+                        }}
+                        className="rounded accent-indigo-500"
+                      />
+                      Require PIN on App Startup (Lock-on-Start)
+                    </label>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        disabled={secBusy || !newPinInput.trim()}
+                        onClick={() => {
+                          const clean = newPinInput.trim();
+                          if (!/^[a-zA-Z0-9]{4,16}$/.test(clean)) {
+                            onToast('পিন অবশ্যই ৪ থেকে ১৬ অক্ষরের (শুধু অক্ষর/সংখ্যা) হতে হবে।');
+                            return;
+                          }
+                          setSecBusy(true);
+                          fetch('/api/security/pin-set', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              adminEmail: state.sessionUser?.email,
+                              adminUid: state.sessionUser?.uid,
+                              pin: clean,
+                              encryptPin: encryptPinToggle,
+                              lockOnStart: lockOnStartToggle,
+                            }),
+                          })
+                            .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+                            .then(async ({ ok, d }) => {
+                              if (!ok) throw new Error(d.error || 'PIN save failed');
+                              setNewPinInput('');
+                              if (firebaseUserActive) {
+                                void syncSecurityVaultMetadataToFirestore({
+                                  hasPin: true,
+                                  pinEncrypted: Boolean(d.pinEncrypted),
+                                  securityCode: String(d.securityCode || securityStatus.securityCode),
+                                }).catch(() => {});
+                              }
+                              await onRefreshSecurityStatus();
+                              onToast('Security PIN সার্ভারে এনক্রিপ্ট করে সেভ হয়েছে!');
+                            })
+                            .catch((e) => onToast(e instanceof Error ? e.message : 'PIN সেভ ব্যর্থ'))
+                            .finally(() => setSecBusy(false));
+                        }}
+                        className="min-h-[34px] flex-1 rounded-xl bg-indigo-600 text-xs font-bold text-white disabled:opacity-50"
+                      >
+                        Save &amp; Encrypt PIN
+                      </button>
+                      {securityStatus.hasPin && (
+                        <button
+                          type="button"
+                          disabled={secBusy}
+                          onClick={() => {
+                            setSecBusy(true);
+                            fetch('/api/security/pin-reset', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({
+                                adminEmail: state.sessionUser?.email,
+                                adminUid: state.sessionUser?.uid,
+                                action: 'clear',
+                              }),
+                            })
+                              .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+                              .then(async ({ ok, d }) => {
+                                if (!ok) throw new Error(d.error || 'Disable failed');
+                                if (firebaseUserActive) {
+                                  void syncSecurityVaultMetadataToFirestore({
+                                    hasPin: false,
+                                    pinEncrypted: Boolean(d.pinEncrypted),
+                                    securityCode: String(
+                                      d.securityCode || securityStatus.securityCode
+                                    ),
+                                  }).catch(() => {});
+                                }
+                                try {
+                                  sessionStorage.removeItem('bnx_pin_unlocked');
+                                } catch {
+                                  // ignore
+                                }
+                                await onRefreshSecurityStatus();
+                                onToast(d.message || 'সিকিউরিটি পিন ডিজেবল হয়েছে!');
+                              })
+                              .catch((e) => onToast(e instanceof Error ? e.message : 'PIN ডিজেবল ব্যর্থ'))
+                              .finally(() => setSecBusy(false));
+                          }}
+                          className="min-h-[34px] rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-bold text-rose-600 hover:bg-rose-500/20 dark:text-rose-400"
+                        >
+                          Disable PIN
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Verify PIN & Security Code */}
+                  <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold">Active Security Code</span>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (navigator.clipboard && securityStatus.securityCode) {
+                              void navigator.clipboard.writeText(securityStatus.securityCode);
+                              onToast('Security Code কপি হয়েছে');
+                            }
+                          }}
+                          className="rounded-lg border border-slate-300 px-2 py-0.5 text-[10px] font-bold dark:border-slate-700"
+                        >
+                          Copy
+                        </button>
+                        <button
+                          type="button"
+                          disabled={secBusy}
+                          onClick={() => {
+                            setSecBusy(true);
+                            fetch('/api/security/code-rotate', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({
+                                adminEmail: state.sessionUser?.email,
+                                adminUid: state.sessionUser?.uid,
+                              }),
+                            })
+                              .then((r) => r.json())
+                              .then(async (d) => {
+                                if (d.error) throw new Error(d.error);
+                                if (firebaseUserActive) {
+                                  void syncSecurityVaultMetadataToFirestore({
+                                    hasPin: securityStatus.hasPin,
+                                    pinEncrypted: securityStatus.pinEncrypted,
+                                    securityCode: String(d.securityCode || ''),
+                                  }).catch(() => {});
+                                }
+                                await onRefreshSecurityStatus();
+                                onToast(`নতুন Security Code: ${d.securityCode}`);
+                              })
+                              .catch((e) => onToast(e instanceof Error ? e.message : 'Rotate ব্যর্থ'))
+                              .finally(() => setSecBusy(false));
+                          }}
+                          className="rounded-lg bg-cyan-600 px-2 py-0.5 text-[10px] font-bold text-white"
+                        >
+                          Rotate
+                        </button>
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1.5 font-mono text-xs font-extrabold text-cyan-600 dark:text-cyan-300">
+                      {securityStatus.securityCode || 'BNX-SEC-XXXX'}
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="password"
+                        value={verifyPinInput}
+                        onChange={(e) => {
+                          setVerifyPinInput(e.target.value);
+                          setPinCheckStatus(null);
+                        }}
+                        placeholder="Verify PIN…"
+                        className="w-1/2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          fetch('/api/security/pin-verify', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ pin: verifyPinInput.trim() }),
+                          })
+                            .then((r) => r.json())
+                            .then((d) => {
+                              const ok = Boolean(d.valid);
+                              const msg = d.message || (ok ? 'Verified' : 'Invalid PIN');
+                              setPinCheckStatus({ ok, msg });
+                              onToast(msg);
+                            })
+                            .catch(() => setPinCheckStatus({ ok: false, msg: 'Verify error' }));
+                        }}
+                        className="rounded-lg border border-slate-300 px-2.5 text-[11px] font-bold dark:border-slate-700"
+                      >
+                        Check PIN
+                      </button>
+                      <input
+                        value={verifyCodeInput}
+                        onChange={(e) => {
+                          setVerifyCodeInput(e.target.value);
+                          setPinCheckStatus(null);
+                        }}
+                        placeholder="Code…"
+                        className="w-1/2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          fetch('/api/security/code-verify', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ code: verifyCodeInput.trim() }),
+                          })
+                            .then((r) => r.json())
+                            .then((d) => {
+                              const ok = Boolean(d.valid);
+                              const msg = d.message || (ok ? 'Code Valid' : 'Invalid Code');
+                              setPinCheckStatus({ ok, msg });
+                              onToast(msg);
+                            })
+                            .catch(() => setPinCheckStatus({ ok: false, msg: 'Verify error' }));
+                        }}
+                        className="rounded-lg border border-slate-300 px-2.5 text-[11px] font-bold dark:border-slate-700"
+                      >
+                        Check
+                      </button>
+                    </div>
+                    {pinCheckStatus && (
+                      <div
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold ${
+                          pinCheckStatus.ok
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                            : 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                        }`}
+                      >
+                        {pinCheckStatus.msg}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Banned Devices Registry */}
+              <div className="space-y-3 rounded-2xl border border-rose-500/35 bg-white p-4 dark:bg-slate-900/85">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldAlert className="h-4 w-4 text-rose-500" />
+                    <h3 className="font-display text-sm font-bold">
+                      Banned Devices Registry ({state.bannedDevices.length})
+                    </h3>
+                  </div>
+                  <span className="inline-flex items-center gap-1 font-mono text-[10px] text-slate-500">
+                    <Laptop className="h-3 w-3" /> Your Device: {deviceId}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    value={banDeviceIdInput}
+                    onChange={(e) => setBanDeviceIdInput(e.target.value)}
+                    placeholder="Device ID (e.g. bnx_dev_...)"
+                    className="min-w-[170px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <input
+                    value={banDeviceReasonInput}
+                    onChange={(e) => setBanDeviceReasonInput(e.target.value)}
+                    placeholder="ব্যান করার কারণ…"
+                    className="min-w-[170px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <button
+                    type="button"
+                    disabled={!banDeviceIdInput.trim()}
+                    onClick={() => {
+                      const target = banDeviceIdInput.trim();
+                      const reason = banDeviceReasonInput.trim() || 'Banned by Master Admin';
+                      void onBanDevice(target, reason).then(() => {
+                        setBanDeviceIdInput('');
+                        setBanDeviceReasonInput('');
+                      });
+                    }}
+                    className="min-h-[36px] rounded-xl bg-rose-600 px-3.5 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    Ban Device
+                  </button>
+                </div>
+
+                {state.bannedDevices.length === 0 ? (
+                  <p className="py-2 text-center text-xs text-slate-500">
+                    বর্তমানে কোনো ডিভাইস ব্যান করা নেই।
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {state.bannedDevices.map((bd) => (
+                      <div
+                        key={bd.deviceId}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/25 bg-rose-500/5 px-3 py-2 text-xs"
+                      >
+                        <div>
+                          <div className="font-mono font-bold text-rose-600 dark:text-rose-400">
+                            {bd.deviceId}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {bd.reason} {bd.targetUid ? `· UID: ${bd.targetUid}` : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void onUnbanDevice(bd.deviceId)}
+                          className="min-h-[30px] rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400"
+                        >
+                          Unban Device
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -945,6 +1694,8 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                           </div>
                           <div className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
                             {u.email} · UID: {u.uid}
+                            {u.deviceId ? ` · Device: ${u.deviceId}` : ''}
+                            {u.proExpiresAt ? ` · PRO Expiry: ${u.proExpiresAt}` : ''}
                           </div>
                         </div>
 
@@ -954,14 +1705,21 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                               type="button"
                               onClick={() => {
                                 const nextRole = u.role === 'PRO' ? 'USER' : 'PRO';
+                                const nextPro = nextRole === 'PRO';
                                 const nextLim = nextRole === 'USER' ? state.freeDailyLimit : 500;
                                 onUpdateState((prev) => ({
                                   ...prev,
                                   users: prev.users.map((x) =>
-                                    x.uid === u.uid ? { ...x, role: nextRole, dailyLimit: nextLim } : x
+                                    x.uid === u.uid
+                                      ? { ...x, role: nextRole, isPro: nextPro, dailyLimit: nextLim }
+                                      : x
                                   ),
                                 }));
-                                void onAdminUpdateUser?.(u.uid, { role: nextRole, dailyLimit: nextLim });
+                                void onAdminUpdateUser?.(u.uid, {
+                                  role: nextRole,
+                                  isPro: nextPro,
+                                  dailyLimit: nextLim,
+                                });
                               }}
                               className="min-h-[32px] rounded-lg border border-slate-300 px-2.5 text-xs font-semibold dark:border-slate-700"
                             >
@@ -974,22 +1732,42 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                                 onUpdateState((prev) => ({
                                   ...prev,
                                   users: prev.users.map((x) =>
-                                    x.uid === u.uid ? { ...x, banned: nextBanned } : x
+                                    x.uid === u.uid
+                                      ? { ...x, banned: nextBanned, isBanned: nextBanned }
+                                      : x
                                   ),
                                 }));
-                                void onAdminUpdateUser?.(u.uid, { banned: nextBanned });
+                                void onAdminUpdateUser?.(u.uid, {
+                                  banned: nextBanned,
+                                  isBanned: nextBanned,
+                                });
                               }}
                               className="min-h-[32px] rounded-lg border border-rose-500/35 px-2.5 text-xs font-semibold text-rose-500"
                             >
                               {u.banned ? 'Unban' : 'Ban'}
                             </button>
+                            {u.deviceId && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onBanDevice(
+                                    u.deviceId!,
+                                    `Banned via user ${u.email}`,
+                                    u.uid
+                                  )
+                                }
+                                className="min-h-[32px] rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 text-[11px] font-bold text-rose-500"
+                              >
+                                Ban Device
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
 
                       {u.role !== 'ADMIN' && (
-                        <div className="mt-3 space-y-2 border-t border-slate-200 pt-2.5 dark:border-slate-800">
-                          {/* Per-User Balance & Daily Limit */}
+                        <div className="mt-3 space-y-2.5 border-t border-slate-200 pt-2.5 dark:border-slate-800">
+                          {/* Per-User Balance, Daily Limit & PRO Expiry Date */}
                           <div className="flex flex-wrap items-center gap-2 text-xs">
                             <label className="flex items-center gap-1.5">
                               <span className="text-[11px] font-semibold text-slate-500">Balance:</span>
@@ -1036,44 +1814,213 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                             >
                               Save Credits
                             </button>
+
+                            <label className="flex items-center gap-1.5">
+                              <Calendar className="h-3.5 w-3.5 text-amber-500" />
+                              <span className="text-[11px] font-semibold text-slate-500">PRO Expiry:</span>
+                              <input
+                                type="date"
+                                value={editingExpiry[u.uid] ?? u.proExpiresAt ?? ''}
+                                onChange={(e) =>
+                                  setEditingExpiry((p) => ({ ...p, [u.uid]: e.target.value }))
+                                }
+                                className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextExp = (editingExpiry[u.uid] ?? u.proExpiresAt ?? '').trim();
+                                const grantsPro = Boolean(nextExp && nextExp >= todayStr());
+                                const nextRole: 'USER' | 'PRO' = grantsPro
+                                  ? 'PRO'
+                                  : u.role === 'PRO'
+                                  ? 'PRO'
+                                  : 'USER';
+                                const nextLim = grantsPro
+                                  ? Math.max(u.dailyLimit || 100, 500)
+                                  : u.dailyLimit;
+                                onUpdateState((prev) => ({
+                                  ...prev,
+                                  users: prev.users.map((x) =>
+                                    x.uid === u.uid
+                                      ? {
+                                          ...x,
+                                          proExpiresAt: nextExp,
+                                          proExpiryDate: nextExp,
+                                          isPro: grantsPro ? true : nextRole === 'PRO',
+                                          role: x.role === 'ADMIN' ? 'ADMIN' : nextRole,
+                                          dailyLimit: nextLim,
+                                        }
+                                      : x
+                                  ),
+                                }));
+                                void onAdminUpdateUser?.(u.uid, {
+                                  proExpiresAt: nextExp,
+                                  proExpiryDate: nextExp,
+                                  ...(grantsPro ? { role: 'PRO', isPro: true, dailyLimit: nextLim } : {}),
+                                });
+                                onToast(
+                                  nextExp
+                                    ? `${u.displayName} PRO মেয়াদ ও স্ট্যাটাস আপডেট: ${nextExp}`
+                                    : `${u.displayName} PRO মেয়াদ রিসেট হয়েছে`
+                                );
+                              }}
+                              className="min-h-[28px] rounded-lg bg-amber-600 px-2.5 text-[11px] font-bold text-white"
+                            >
+                              Save Expiry
+                            </button>
                           </div>
 
-                          {/* Individual Feature Toggles */}
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {(
-                              [
-                                { key: 'photo', label: 'Photo' },
-                                { key: 'video', label: 'Video' },
-                                { key: 'coding', label: 'Coding' },
-                                { key: 'apkBuild', label: 'APK Build' },
-                              ] as Array<{ key: keyof UserFeatureAccess; label: string }>
-                            ).map((fk) => {
-                              const enabled = feats[fk.key];
-                              return (
-                                <button
-                                  key={fk.key}
-                                  type="button"
-                                  onClick={() => {
-                                    const nextFeatures = { ...feats, [fk.key]: !enabled };
-                                    onUpdateState((prev) => ({
-                                      ...prev,
-                                      users: prev.users.map((x) =>
-                                        x.uid === u.uid ? { ...x, features: nextFeatures } : x
-                                      ),
-                                    }));
-                                    void onAdminUpdateUser?.(u.uid, { features: nextFeatures });
-                                  }}
-                                  className={`min-h-[28px] rounded-lg px-2.5 text-[11px] font-bold transition ${
-                                    enabled
-                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                      : 'bg-rose-500/15 text-rose-600 line-through dark:text-rose-400'
-                                  }`}
-                                >
-                                  {fk.label}: {enabled ? 'ON' : 'OFF'}
-                                </button>
-                              );
-                            })}
+                          {/* Individual Feature Toggles (including Dual-Layer Developer/Command/App/Overlay) + Add Transaction */}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {(
+                                [
+                                  { key: 'photo', label: 'Photo' },
+                                  { key: 'video', label: 'Video' },
+                                  { key: 'coding', label: 'Coding' },
+                                  { key: 'apkBuild', label: 'APK Build' },
+                                  { key: 'developer', label: 'Developer' },
+                                  { key: 'aiCommand', label: 'AI Command' },
+                                  { key: 'aiApp', label: 'AI App' },
+                                  { key: 'displayOver', label: 'Display Over' },
+                                ] as Array<{ key: keyof UserFeatureAccess; label: string }>
+                              ).map((fk) => {
+                                const enabled = feats[fk.key];
+                                return (
+                                  <button
+                                    key={fk.key}
+                                    type="button"
+                                    onClick={() => {
+                                      const nextFeatures = { ...feats, [fk.key]: !enabled };
+                                      onUpdateState((prev) => ({
+                                        ...prev,
+                                        users: prev.users.map((x) =>
+                                          x.uid === u.uid ? { ...x, features: nextFeatures } : x
+                                        ),
+                                      }));
+                                      void onAdminUpdateUser?.(u.uid, { features: nextFeatures });
+                                      onToast(`${u.displayName} ${fk.label}: ${!enabled ? 'ON' : 'OFF'}`);
+                                    }}
+                                    className={`min-h-[28px] rounded-lg px-2.5 text-[11px] font-bold transition ${
+                                      enabled
+                                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                        : 'bg-rose-500/15 text-rose-600 line-through dark:text-rose-400'
+                                    }`}
+                                  >
+                                    {fk.label}: {enabled ? 'ON' : 'OFF'}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => setTxOpenUid(txOpenUid === u.uid ? null : u.uid)}
+                              className="inline-flex min-h-[28px] items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2.5 text-[11px] font-bold text-indigo-600 dark:text-indigo-300"
+                            >
+                              <Receipt className="h-3 w-3" />
+                              Add Transaction
+                            </button>
                           </div>
+
+                          {/* Inline Add Transaction & History Ledger */}
+                          {txOpenUid === u.uid && (
+                            <div className="space-y-2 rounded-xl border border-indigo-500/30 bg-white p-3 dark:bg-slate-900">
+                              <div className="text-xs font-bold text-indigo-600 dark:text-indigo-300">
+                                New Server-Verified Transaction ({u.displayName})
+                              </div>
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                                <select
+                                  value={txType}
+                                  onChange={(e) =>
+                                    setTxType(e.target.value as TransactionRecord['type'])
+                                  }
+                                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                                >
+                                  <option value="credit">Credit (+)</option>
+                                  <option value="debit">Debit (-)</option>
+                                  <option value="pro_grant">PRO Grant (+)</option>
+                                  <option value="refund">Refund (+)</option>
+                                </select>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={txAmount}
+                                  onChange={(e) => setTxAmount(e.target.value)}
+                                  placeholder="Amount"
+                                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                                />
+                                <input
+                                  value={txNote}
+                                  onChange={(e) => setTxNote(e.target.value)}
+                                  placeholder="Transaction note…"
+                                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                                />
+                                <input
+                                  type="date"
+                                  value={txExpiry}
+                                  onChange={(e) => setTxExpiry(e.target.value)}
+                                  title="Optional PRO Expiry Date"
+                                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                                />
+                              </div>
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setTxOpenUid(null)}
+                                  className="rounded-lg border border-slate-300 px-3 py-1 text-xs dark:border-slate-700"
+                                >
+                                  Close
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={txBusy}
+                                  onClick={() => {
+                                    setTxBusy(true);
+                                    void onAddUserTransaction({
+                                      uid: u.uid,
+                                      type: txType,
+                                      amount: Math.max(0, Number(txAmount) || 0),
+                                      note: txNote.trim() || `${txType.toUpperCase()} by Admin`,
+                                      proExpiresAt: txExpiry.trim() || undefined,
+                                    })
+                                      .then(() => {
+                                        setTxNote('');
+                                        setTxExpiry('');
+                                      })
+                                      .finally(() => setTxBusy(false));
+                                  }}
+                                  className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-bold text-white disabled:opacity-50"
+                                >
+                                  {txBusy ? 'Saving…' : 'Record Transaction'}
+                                </button>
+                              </div>
+
+                              {state.transactions.filter((t) => t.uid === u.uid).length > 0 && (
+                                <div className="max-h-32 space-y-1 overflow-y-auto border-t border-slate-200 pt-2 dark:border-slate-800">
+                                  {state.transactions
+                                    .filter((t) => t.uid === u.uid)
+                                    .slice(0, 8)
+                                    .map((tx) => (
+                                      <div
+                                        key={tx.id}
+                                        className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300"
+                                      >
+                                        <span>
+                                          <strong className="uppercase">{tx.type}</strong> · {tx.note}
+                                        </span>
+                                        <span className="font-mono font-bold tabular-nums">
+                                          {tx.type === 'debit' ? '-' : '+'}
+                                          {tx.amount} (Bal: {tx.balanceAfter})
+                                        </span>
+                                      </div>
+                                    ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1243,47 +2190,22 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                     এখনো কোনো ইউজার রিপোর্ট আসেনি।
                   </p>
                 ) : (
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     {userReports.map((rep: StudioMailItem) => (
-                      <div
+                      <AdminMailThreadCard
                         key={rep.id}
-                        className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <div className="text-xs font-bold text-slate-900 dark:text-white">
-                              {rep.subject}
-                            </div>
-                            <div className="font-mono text-[11px] text-slate-500">
-                              {rep.authorName} · {rep.authorEmail} · UID: {rep.authorUid}
-                            </div>
-                          </div>
-                          <div className="flex gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setMailMode('direct');
-                                setMailTarget(rep.authorUid || rep.authorEmail);
-                                setMailSubject(`Re: ${rep.subject}`);
-                              }}
-                              className="min-h-[30px] rounded-lg bg-indigo-600 px-2.5 text-[11px] font-bold text-white"
-                            >
-                              Reply
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void onResolveMail?.(rep.id, !rep.resolved)}
-                              className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-slate-300 px-2.5 text-[11px] font-semibold dark:border-slate-700"
-                            >
-                              <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-                              {rep.resolved ? 'Resolved' : 'Mark Resolved'}
-                            </button>
-                          </div>
-                        </div>
-                        <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300">
-                          {rep.body}
-                        </p>
-                      </div>
+                        rep={rep}
+                        speakingTurnId={speakingTurnId}
+                        onSpeakText={onSpeakText}
+                        onStopSpeak={onStopSpeak}
+                        onReplyMail={onReplyMail}
+                        onResolveMail={onResolveMail}
+                        onPrefillDirect={(r) => {
+                          setMailMode('direct');
+                          setMailTarget(r.authorUid || r.authorEmail);
+                          setMailSubject(`Re: ${r.subject}`);
+                        }}
+                      />
                     ))}
                   </div>
                 )}

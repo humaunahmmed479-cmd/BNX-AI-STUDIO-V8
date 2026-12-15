@@ -72,6 +72,7 @@ service cloud.firestore {
           'watermarkText',
           'watermarkOpacity',
           'watermarkLock',
+          'uiVisibility',
           'updatedAt',
           'updatedBy'
         ]) &&
@@ -90,6 +91,7 @@ service cloud.firestore {
         (!('watermarkText' in data) || (data.watermarkText is string && data.watermarkText.size() <= 64)) &&
         (!('watermarkOpacity' in data) || (data.watermarkOpacity is number && data.watermarkOpacity >= 0.05 && data.watermarkOpacity <= 0.9)) &&
         (!('watermarkLock' in data) || data.watermarkLock is bool) &&
+        (!('uiVisibility' in data) || (data.uiVisibility is map && data.uiVisibility.size() <= 20)) &&
         data.updatedAt is timestamp &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128;
     }
@@ -120,15 +122,24 @@ service cloud.firestore {
           'displayName',
           'email',
           'role',
+          'isPro',
           'banned',
+          'isBanned',
           'dailyLimit',
           'dailyCount',
           'lastDate',
           'balance',
+          'proExpiresAt',
+          'proExpiryDate',
+          'deviceId',
           'featPhoto',
           'featVideo',
           'featCoding',
           'featApkBuild',
+          'featDeveloper',
+          'featAiCommand',
+          'featAiApp',
+          'featDisplayOver',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -136,17 +147,38 @@ service cloud.firestore {
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 180 &&
         data.role is string && data.role in ['USER', 'PRO', 'ADMIN'] &&
+        (!('isPro' in data) || data.isPro is bool) &&
         data.banned is bool &&
+        (!('isBanned' in data) || data.isBanned is bool) &&
         data.dailyLimit is number && data.dailyLimit >= 1 && data.dailyLimit <= 100000 &&
         data.dailyCount is number && data.dailyCount >= 0 && data.dailyCount <= 100000 &&
         data.lastDate is string && data.lastDate.size() == 10 && data.lastDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
         (!('balance' in data) || (data.balance is number && data.balance >= 0 && data.balance <= 10000000)) &&
+        (!('proExpiresAt' in data) || (data.proExpiresAt is string && data.proExpiresAt.size() <= 24)) &&
+        (!('proExpiryDate' in data) || (data.proExpiryDate is string && data.proExpiryDate.size() <= 24)) &&
+        (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128)) &&
         (!('featPhoto' in data) || data.featPhoto is bool) &&
         (!('featVideo' in data) || data.featVideo is bool) &&
         (!('featCoding' in data) || data.featCoding is bool) &&
         (!('featApkBuild' in data) || data.featApkBuild is bool) &&
+        (!('featDeveloper' in data) || data.featDeveloper is bool) &&
+        (!('featAiCommand' in data) || data.featAiCommand is bool) &&
+        (!('featAiApp' in data) || data.featAiApp is bool) &&
+        (!('featDisplayOver' in data) || data.featDisplayOver is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidUserTransaction(data) {
+      return data.keys().hasAll(['uid', 'type', 'amount', 'balanceAfter', 'note', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'type', 'amount', 'balanceAfter', 'note', 'createdBy', 'createdAt']) &&
+        data.uid is string && isValidId(data.uid) &&
+        data.type is string && data.type in ['credit', 'debit', 'pro_grant', 'refund'] &&
+        data.amount is number && data.amount >= 0 && data.amount <= 10000000 &&
+        data.balanceAfter is number && data.balanceAfter >= 0 && data.balanceAfter <= 10000000 &&
+        data.note is string && data.note.size() >= 1 && data.note.size() <= 300 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.createdAt is timestamp;
     }
 
     function isValidSavedProject(data) {
@@ -169,6 +201,8 @@ service cloud.firestore {
           'embeddedHtml',
           'lastInstallUrl',
           'lastBuiltAt',
+          'liveDeployUrl',
+          'deployProvider',
           'files',
           'chatContext',
           'createdAt'
@@ -190,6 +224,8 @@ service cloud.firestore {
         (!('embeddedHtml' in data) || (data.embeddedHtml is string && data.embeddedHtml.size() <= 50000)) &&
         (!('lastInstallUrl' in data) || (data.lastInstallUrl is string && data.lastInstallUrl.size() <= 512)) &&
         (!('lastBuiltAt' in data) || (data.lastBuiltAt is string && data.lastBuiltAt.size() <= 80)) &&
+        (!('liveDeployUrl' in data) || (data.liveDeployUrl is string && data.liveDeployUrl.size() <= 512)) &&
+        (!('deployProvider' in data) || (data.deployProvider is string && data.deployProvider in ['github', 'netlify', 'replit'])) &&
         (!('files' in data) || (data.files is map && data.files.size() <= 10)) &&
         (!('chatContext' in data) || (data.chatContext is list && data.chatContext.size() <= 8)) &&
         data.createdAt is timestamp;
@@ -257,6 +293,38 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidMailReply(data) {
+      return data.keys().hasAll(['mailId', 'authorUid', 'authorName', 'authorRole', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['mailId', 'authorUid', 'authorName', 'authorRole', 'text', 'createdAt']) &&
+        data.mailId is string && isValidId(data.mailId) &&
+        data.authorUid is string && isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120 &&
+        data.authorRole is string && data.authorRole in ['USER', 'ADMIN'] &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBannedDevice(data) {
+      return data.keys().hasAll(['deviceId', 'reason', 'bannedBy', 'createdAt']) &&
+        data.keys().hasOnly(['deviceId', 'reason', 'targetUid', 'bannedBy', 'createdAt']) &&
+        data.deviceId is string && isValidId(data.deviceId) &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 300 &&
+        (!('targetUid' in data) || (data.targetUid is string && data.targetUid.size() <= 128)) &&
+        data.bannedBy is string && data.bannedBy.size() >= 1 && data.bannedBy.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSecurityVault(data) {
+      return data.keys().hasAll(['hasPin', 'pinEncrypted', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['hasPin', 'pinEncrypted', 'pinHash', 'securityCode', 'updatedBy', 'updatedAt']) &&
+        data.hasPin is bool &&
+        data.pinEncrypted is bool &&
+        (!('pinHash' in data) || (data.pinHash is string && data.pinHash.size() <= 256)) &&
+        (!('securityCode' in data) || (data.securityCode is string && data.securityCode.size() <= 64)) &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // 1. Global App Config: signed-in users can read, ONLY Admin can write
@@ -287,6 +355,7 @@ service cloud.firestore {
           'watermarkText',
           'watermarkOpacity',
           'watermarkLock',
+          'uiVisibility',
           'updatedAt',
           'updatedBy'
         ]);
@@ -307,7 +376,7 @@ service cloud.firestore {
       allow delete: if isVerifiedMasterEmail() && isValidId(uid);
     }
 
-    // 3. Users collection (PII isolated & tiered RBAC + per-user balances/permissions)
+    // 3. Users collection (PII isolated & tiered RBAC + per-user balances/permissions/expiry/developer)
     match /users/{uid} {
       allow get: if (isOwner(uid) || isAdmin()) && isValidId(uid);
       allow list: if isSignedIn() && (isAdmin() || existing().uid == request.auth.uid);
@@ -316,7 +385,13 @@ service cloud.firestore {
         incoming().uid == request.auth.uid &&
         incoming().role == 'USER' &&
         incoming().banned == false &&
+        (!('isPro' in incoming()) || incoming().isPro == false) &&
+        (!('isBanned' in incoming()) || incoming().isBanned == false) &&
         incoming().dailyCount == 0 &&
+        (!('featDeveloper' in incoming()) || incoming().featDeveloper == false) &&
+        (!('featAiCommand' in incoming()) || incoming().featAiCommand == false) &&
+        (!('featAiApp' in incoming()) || incoming().featAiApp == false) &&
+        (!('featDisplayOver' in incoming()) || incoming().featDisplayOver == false) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isEmailVerified() && isValidId(uid) &&
@@ -333,6 +408,7 @@ service cloud.firestore {
               'displayName',
               'dailyCount',
               'lastDate',
+              'deviceId',
               'updatedAt'
             ])
           )
@@ -377,12 +453,27 @@ service cloud.firestore {
                 'embeddedHtml',
                 'lastInstallUrl',
                 'lastBuiltAt',
+                'liveDeployUrl',
+                'deployProvider',
                 'files',
                 'chatContext'
               ])
             )
           );
         allow delete: if (isOwner(uid) || isAdmin()) && isValidId(uid) && isValidId(projectId);
+      }
+
+      // 4b. User transaction ledger subcollection (Admin write, owner/Admin read)
+      match /transactions/{txId} {
+        allow get: if (isOwner(uid) || isAdmin()) && isValidId(uid) && isValidId(txId);
+        allow list: if isSignedIn() && (isAdmin() || existing().uid == request.auth.uid);
+        allow create: if isAdmin() && isValidId(uid) && isValidId(txId) &&
+          isValidUserTransaction(incoming()) &&
+          incoming().uid == uid &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(uid));
+        allow delete: if isAdmin() && isValidId(uid) && isValidId(txId);
       }
     }
 
@@ -407,7 +498,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(codeId);
     }
 
-    // 6. Security & VIP Alerts
+    // 6. Security, Developer & VIP Alerts
     match /alerts/{alertId} {
       allow get: if isValidId(alertId) && (isAdmin() || (isSignedIn() && existing().authorUid == request.auth.uid));
       allow list: if isSignedIn() && (isAdmin() || existing().authorUid == request.auth.uid);
@@ -457,11 +548,94 @@ service cloud.firestore {
         (
           isAdmin() ||
           (
-            (existing().recipientUid == 'ALL' || existing().recipientUid == request.auth.uid) &&
+            (existing().recipientUid == 'ALL' || existing().recipientUid == request.auth.uid || existing().authorUid == request.auth.uid) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['readByUids'])
           )
         );
       allow delete: if isAdmin() && isValidId(mailId);
+
+      // 7b. Two-Way Mailbox Thread Replies
+      match /replies/{replyId} {
+        allow get: if isValidId(mailId) && isValidId(replyId) && isSignedIn() && (
+          isAdmin() ||
+          (
+            exists(/databases/$(database)/documents/mails/$(mailId)) &&
+            (
+              get(/databases/$(database)/documents/mails/$(mailId)).data.authorUid == request.auth.uid ||
+              get(/databases/$(database)/documents/mails/$(mailId)).data.recipientUid == request.auth.uid ||
+              get(/databases/$(database)/documents/mails/$(mailId)).data.recipientUid == 'ALL'
+            )
+          )
+        );
+        allow list: if isSignedIn() && isValidId(mailId) && (
+          isAdmin() ||
+          (
+            exists(/databases/$(database)/documents/mails/$(mailId)) &&
+            (
+              get(/databases/$(database)/documents/mails/$(mailId)).data.authorUid == request.auth.uid ||
+              get(/databases/$(database)/documents/mails/$(mailId)).data.recipientUid == request.auth.uid ||
+              get(/databases/$(database)/documents/mails/$(mailId)).data.recipientUid == 'ALL'
+            )
+          )
+        );
+        allow create: if isEmailVerified() && isValidId(mailId) && isValidId(replyId) &&
+          isValidMailReply(incoming()) &&
+          incoming().mailId == mailId &&
+          incoming().authorUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/mails/$(mailId)) &&
+          (
+            (isAdmin() && incoming().authorRole == 'ADMIN') ||
+            (
+              incoming().authorRole == 'USER' &&
+              (
+                get(/databases/$(database)/documents/mails/$(mailId)).data.authorUid == request.auth.uid ||
+                get(/databases/$(database)/documents/mails/$(mailId)).data.recipientUid == request.auth.uid ||
+                get(/databases/$(database)/documents/mails/$(mailId)).data.recipientUid == 'ALL'
+              )
+            )
+          );
+        allow delete: if isAdmin() && isValidId(mailId) && isValidId(replyId);
+      }
+    }
+
+    // 8. Banned Devices List
+    match /bannedDevices/{deviceId} {
+      allow get: if isSignedIn() && isValidId(deviceId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(deviceId) &&
+        isValidBannedDevice(incoming()) &&
+        incoming().deviceId == deviceId &&
+        incoming().bannedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(deviceId) &&
+        isValidBannedDevice(incoming()) &&
+        incoming().deviceId == existing().deviceId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['reason', 'targetUid', 'bannedBy']);
+      allow delete: if isAdmin() && isValidId(deviceId);
+    }
+
+    // 9. Admin Security Vault (No plaintext PINs)
+    match /securityVault/{vaultId} {
+      allow get, list: if isAdmin() && isValidId(vaultId);
+      allow create: if isAdmin() && isValidId(vaultId) &&
+        isValidSecurityVault(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(vaultId) &&
+        isValidSecurityVault(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'hasPin',
+          'pinEncrypted',
+          'pinHash',
+          'securityCode',
+          'updatedBy',
+          'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(vaultId);
     }
   }
 }

@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Bookmark,
   CheckCircle2,
   ChevronDown,
@@ -12,12 +13,18 @@ import {
   ExternalLink,
   Eye,
   FolderDown,
+  GitBranch,
+  Github,
   Globe,
   Layers,
   Loader2,
   Music,
+  Play,
+  Share2,
+  ShieldAlert,
   Smartphone,
   Square,
+  Terminal,
   Volume2,
   Wrench,
 } from 'lucide-react';
@@ -32,6 +39,8 @@ interface ChatViewProps {
   thinkStyle: ThinkAnimation;
   speakingTurnId: string | null;
   githubReady: boolean;
+  activeGithubRepo?: string;
+  activeLiveDeployUrl?: string;
   userUid?: string;
   watermark?: WatermarkSettings;
   onSpeakTurn: (turn: ChatTurn) => void;
@@ -43,6 +52,8 @@ interface ChatViewProps {
   onSendToApk: (turn: ChatTurn) => void;
   onBuildTurnApk: (turn: ChatTurn) => void;
   onRetryTurnAutoFix: (turn: ChatTurn) => void;
+  onRunAutomationTurn?: (turn: ChatTurn) => void;
+  onSaveMacroTurn?: (turn: ChatTurn) => void;
   onToast: (msg: string) => void;
   scrollAnchorRef: React.RefObject<HTMLDivElement | null>;
 }
@@ -112,59 +123,80 @@ const BuildPipelineTracker: React.FC<{
   }
 
   const apkStatus = turn.apkBuild?.status;
-  const stageSteps = [
-    {
-      id: 'planning',
-      label: '1. Planning structure',
-      status: turn.streaming && !turn.response ? 'active' : 'done',
-    },
-    {
-      id: 'coding',
-      label: '2. Writing code & artifacts',
-      status: turn.streaming
-        ? turn.response
-          ? 'active'
-          : 'wait'
-        : 'done',
-    },
-    ...(isApkFlow
-      ? [
-          {
-            id: 'workflow',
-            label: '3. Configuring GitHub workflow',
-            status:
-              apkStatus === 'pushing'
+  const stageSteps = isApkFlow
+    ? ([
+        {
+          id: 'structure',
+          label: '1. কোড ও প্রজেক্ট স্ট্রাকচার প্রস্তুত হচ্ছে...',
+          status:
+            turn.streaming || (apkStatus === undefined && isApkFlow)
+              ? turn.streaming
                 ? 'active'
-                : apkStatus === 'building' || apkStatus === 'success' || apkStatus === 'failed'
+                : 'done'
+              : 'done',
+        },
+        {
+          id: 'push',
+          label: '2. GitHub রিপোজিটরিতে ফাইল পুশ হচ্ছে...',
+          status:
+            apkStatus === 'pushing'
+              ? 'active'
+              : apkStatus === 'building' || apkStatus === 'success' || apkStatus === 'failed'
+              ? 'done'
+              : 'wait',
+        },
+        {
+          id: 'compile',
+          label:
+            turn.apkBuild?.fixAttempt && turn.apkBuild.fixAttempt > 0
+              ? `3. GitHub Actions-এ APK কম্পাইল হচ্ছে... (Auto-Heal #${turn.apkBuild.fixAttempt}/3)`
+              : '3. GitHub Actions-এ APK কম্পাইল হচ্ছে...',
+          status:
+            apkStatus === 'building'
+              ? 'active'
+              : apkStatus === 'success'
+              ? 'done'
+              : apkStatus === 'failed'
+              ? 'failed'
+              : 'wait',
+        },
+        {
+          id: 'download',
+          label: '4. APK ডাউনলোড লিংক তৈরি হচ্ছে...',
+          status:
+            apkStatus === 'success'
+              ? turn.apkBuild?.installUrl
                 ? 'done'
-                : 'wait',
-          },
-          {
-            id: 'compiling',
-            label:
-              turn.apkBuild?.fixAttempt && turn.apkBuild.fixAttempt > 0
-                ? `4. Compiling APK (Auto-Heal #${turn.apkBuild.fixAttempt}/3)`
-                : '4. Compiling APK',
-            status:
-              apkStatus === 'building'
-                ? 'active'
-                : apkStatus === 'success'
-                ? 'done'
-                : apkStatus === 'failed'
-                ? 'failed'
-                : 'wait',
-          },
-        ]
-      : []),
-  ] as Array<{ id: string; label: string; status: 'done' | 'active' | 'wait' | 'failed' }>;
+                : 'active'
+              : apkStatus === 'failed'
+              ? 'failed'
+              : 'wait',
+        },
+      ] as Array<{ id: string; label: string; status: 'done' | 'active' | 'wait' | 'failed' }>)
+    : ([
+        {
+          id: 'planning',
+          label: '1. কোড ও প্রজেক্ট স্ট্রাকচার প্রস্তুত হচ্ছে...',
+          status: turn.streaming && !turn.response ? 'active' : 'done',
+        },
+        {
+          id: 'coding',
+          label: '2. সোর্স কোড ও আর্টিফ্যাক্ট লেখা হচ্ছে...',
+          status: turn.streaming
+            ? turn.response
+              ? 'active'
+              : 'wait'
+            : 'done',
+        },
+      ] as Array<{ id: string; label: string; status: 'done' | 'active' | 'wait' | 'failed' }>);
 
   const activeLabel =
     stageSteps.find((s) => s.status === 'active')?.label ||
     (apkStatus === 'success'
-      ? 'APK Build Complete'
+      ? 'APK ডাউনলোড লিংক প্রস্তুত'
       : apkStatus === 'failed'
-      ? 'Build Needs Attention'
-      : 'All Steps Complete');
+      ? 'বিল্ডে সমস্যা হয়েছে — Retry করুন'
+      : 'সব ধাপ সম্পন্ন হয়েছে');
 
   return (
     <div className="mb-3 overflow-hidden rounded-2xl border border-slate-200 bg-slate-50/90 dark:border-slate-800 dark:bg-slate-950/65">
@@ -228,6 +260,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   thinkStyle,
   speakingTurnId,
   githubReady,
+  activeGithubRepo,
+  activeLiveDeployUrl,
   userUid,
   watermark,
   onSpeakTurn,
@@ -239,11 +273,46 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSendToApk,
   onBuildTurnApk,
   onRetryTurnAutoFix,
+  onRunAutomationTurn,
+  onSaveMacroTurn,
   onToast,
   scrollAnchorRef,
 }) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [savingApkTurnId, setSavingApkTurnId] = useState<string | null>(null);
+
+  const handleShareGeneratedImage = useCallback(async (turn: ChatTurn) => {
+    if (!turn.generatedImageUrl) return;
+    try {
+      const resp = await fetch(turn.generatedImageUrl);
+      const blob = await resp.blob();
+      const file = new File([blob], `bnx_ai_${turn.id}.png`, { type: blob.type || 'image/png' });
+      const nav = navigator as Navigator & {
+        canShare?: (data?: ShareData) => boolean;
+      };
+      if (nav.share && (!nav.canShare || nav.canShare({ files: [file] }))) {
+        await nav.share({
+          title: turn.prompt.slice(0, 60) || 'BNX AI Image',
+          text: 'Created with BNX AI STUDIO',
+          files: [file],
+        });
+        onToast('ছবি শেয়ার করা হয়েছে');
+        return;
+      }
+      if (navigator.clipboard && 'ClipboardItem' in window) {
+        await navigator.clipboard.write([new ClipboardItem({ [blob.type || 'image/png']: blob })]);
+        onToast('ছবি ক্লিপবোর্ডে কপি হয়েছে');
+        return;
+      }
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+    }
+    const a = document.createElement('a');
+    a.href = turn.generatedImageUrl;
+    a.download = `bnx_ai_${turn.id}.png`;
+    a.click();
+    onToast('ডাউনলোড করা হয়েছে — এখন শেয়ার করতে পারেন');
+  }, [onToast]);
 
   const hasActiveApkBuild = turns.some(
     (t) => t.apkBuild?.status === 'pushing' || t.apkBuild?.status === 'building'
@@ -256,7 +325,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => window.clearInterval(id);
   }, [hasActiveApkBuild]);
 
-  const handleSaveApkToDevice = async (turn: ChatTurn) => {
+  const handleSaveApkToDevice = useCallback(async (turn: ChatTurn) => {
     if (!turn.apkBuild?.installUrl || savingApkTurnId) return;
     setSavingApkTurnId(turn.id);
     try {
@@ -270,9 +339,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     } finally {
       setSavingApkTurnId(null);
     }
-  };
+  }, [onToast, savingApkTurnId]);
 
-  const handleSaveGeneratedImage = async (turn: ChatTurn) => {
+  const handleSaveGeneratedImage = useCallback(async (turn: ChatTurn) => {
     if (!turn.generatedImageUrl) return;
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -292,44 +361,276 @@ export const ChatView: React.FC<ChatViewProps> = ({
       }, 'image/png');
     };
     img.src = turn.generatedImageUrl;
-  };
+  }, [onToast, userUid, watermark]);
+
+  const latestApkTurn = [...turns].reverse().find((t) => Boolean(t.apkBuild));
+  const resolvedRepoSlug = (latestApkTurn?.apkBuild?.repo || activeGithubRepo || '').trim();
+  const latestApkStatus = latestApkTurn?.apkBuild?.status;
+  const latestElapsed =
+    latestApkTurn?.apkBuild?.status === 'pushing' || latestApkTurn?.apkBuild?.status === 'building'
+      ? latestApkTurn.apkBuild.startedAtMs
+        ? Math.max(0, Math.floor((nowMs - latestApkTurn.apkBuild.startedAtMs) / 1000))
+        : latestApkTurn.apkBuild.elapsedSec || 0
+      : latestApkTurn?.apkBuild?.elapsedSec || 0;
+
+  const liveRepoCard =
+    resolvedRepoSlug || latestApkTurn ? (
+      <div className="mb-1 rounded-2xl border border-indigo-500/35 bg-white/92 p-3 shadow-sm backdrop-blur-md dark:bg-slate-900/90">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-500">
+              <Github className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[10px] font-bold tracking-wider text-slate-500 uppercase dark:text-slate-400">
+                Active Repository &amp; Cloud APK Tracker
+              </div>
+              {resolvedRepoSlug ? (
+                <a
+                  href={`https://github.com/${resolvedRepoSlug}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex max-w-full items-center gap-1 truncate font-mono text-xs font-bold text-cyan-600 hover:underline dark:text-cyan-400"
+                >
+                  <GitBranch className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{resolvedRepoSlug}</span>
+                  <ExternalLink className="h-3 w-3 shrink-0" />
+                </a>
+              ) : (
+                <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  {githubReady ? 'GitHub Cloud Builder Ready' : 'GitHub Repo Sync Idle'}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {activeLiveDeployUrl && (
+              <a
+                href={activeLiveDeployUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-teal-500/40 bg-teal-500/15 px-3 text-xs font-bold text-teal-700 hover:brightness-110 dark:text-teal-300"
+              >
+                <Globe className="h-3.5 w-3.5" />
+                Live URL
+              </a>
+            )}
+            {latestElapsed > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] font-bold text-slate-600 tabular-nums dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                <Clock className="h-3 w-3 text-cyan-500" />
+                {formatDurationMmSs(latestElapsed)}
+              </span>
+            )}
+            {latestApkTurn?.apkBuild?.status === 'success' && latestApkTurn.apkBuild.installUrl && (
+              <a
+                href={latestApkTurn.apkBuild.installUrl}
+                download={`${(latestApkTurn.apkBuild.appName || 'BNX_App').replace(/[^a-zA-Z0-9_-]/g, '_')}.apk`}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-3 text-xs font-bold text-white shadow-sm hover:brightness-110"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Download APK (.apk)
+              </a>
+            )}
+          </div>
+        </div>
+
+        {latestApkTurn?.apkBuild && (
+          <div className="mt-2.5 grid grid-cols-1 gap-1.5 border-t border-slate-200/80 pt-2.5 sm:grid-cols-2 dark:border-slate-800">
+            {[
+              {
+                label: '1. কোড ও প্রজেক্ট স্ট্রাকচার প্রস্তুত হচ্ছে...',
+                state: 'done' as const,
+              },
+              {
+                label: '2. GitHub রিপোজিটরিতে ফাইল পুশ হচ্ছে...',
+                state:
+                  latestApkStatus === 'pushing'
+                    ? ('active' as const)
+                    : latestApkStatus === 'building' ||
+                      latestApkStatus === 'success' ||
+                      latestApkStatus === 'failed'
+                    ? ('done' as const)
+                    : ('wait' as const),
+              },
+              {
+                label: '3. GitHub Actions-এ APK কম্পাইল হচ্ছে...',
+                state:
+                  latestApkStatus === 'building'
+                    ? ('active' as const)
+                    : latestApkStatus === 'success'
+                    ? ('done' as const)
+                    : latestApkStatus === 'failed'
+                    ? ('failed' as const)
+                    : ('wait' as const),
+              },
+              {
+                label: '4. APK ডাউনলোড লিংক তৈরি হচ্ছে...',
+                state:
+                  latestApkStatus === 'success'
+                    ? ('done' as const)
+                    : latestApkStatus === 'failed'
+                    ? ('failed' as const)
+                    : ('wait' as const),
+              },
+            ].map((item) => (
+              <div
+                key={item.label}
+                className="flex items-center gap-2 text-[11px] font-medium text-slate-700 dark:text-slate-300"
+              >
+                {item.state === 'done' ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                ) : item.state === 'active' ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-cyan-500" />
+                ) : item.state === 'failed' ? (
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+                ) : (
+                  <Clock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                )}
+                <span
+                  className={
+                    item.state === 'active'
+                      ? 'font-bold text-cyan-600 dark:text-cyan-300'
+                      : item.state === 'failed'
+                      ? 'font-bold text-rose-500'
+                      : ''
+                  }
+                >
+                  {item.label}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    ) : null;
 
   if (!turns.length) {
     return (
-      <div className="mx-auto flex min-h-[52vh] w-full max-w-3xl flex-col items-center justify-center px-4 py-6 text-center">
-        <div className="mb-4">
-          <ProcessingCoreOrb size={84} variant="orb" />
+      <div className="mx-auto flex w-full max-w-4xl flex-col">
+        {liveRepoCard}
+        <div className="mx-auto flex min-h-[48vh] w-full max-w-3xl flex-col items-center justify-center px-4 py-6 text-center">
+          <div className="mb-4">
+            <ProcessingCoreOrb size={84} variant="orb" />
+          </div>
+          <h2 className="font-display text-2xl font-black tracking-wide bg-gradient-to-r from-cyan-400 via-indigo-400 to-pink-400 bg-clip-text text-transparent sm:text-3xl">
+            BNX AI STUDIO
+          </h2>
+          <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-500 dark:text-slate-400 sm:text-sm">
+            অ্যান্ড্রয়েড অ্যাপ, কোড, ফটো, গান বা প্রশ্ন লিখুন — তৈরি হলেই সরাসরি APK বিল্ড, লাইভ প্রিভিউ ও সেভ করুন।
+          </p>
         </div>
-        <h2 className="font-display text-2xl font-black tracking-wide bg-gradient-to-r from-cyan-400 via-indigo-400 to-pink-400 bg-clip-text text-transparent sm:text-3xl">
-          BNX AI STUDIO
-        </h2>
-        <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-500 dark:text-slate-400 sm:text-sm">
-          অ্যান্ড্রয়েড অ্যাপ, কোড, ফটো, গান বা প্রশ্ন লিখুন — তৈরি হলেই সরাসরি APK বিল্ড, লাইভ প্রিভিউ ও সেভ করুন।
-        </p>
       </div>
     );
   }
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-3.5">
-      {turns.map((turn) => {
-        const artifacts = extractArtifactsFromMarkdown(turn.response || '');
-        const bundledHtml = bundleHtmlArtifacts(artifacts);
-        const looksMusical =
-          /\b(music|song|lyrics|beat|bpm|chord|melody|chorus|verse|rap|synth)\b|গান|মিউজিক|সুর|লিরিক্স/i.test(
-            `${turn.prompt}\n${turn.response}`
-          );
-        const isSpeaking = speakingTurnId === turn.id;
-        const buildStarted = turn.apkBuild?.startedAtMs;
-        const liveElapsedSec =
-          turn.apkBuild?.status === 'pushing' || turn.apkBuild?.status === 'building'
-            ? buildStarted
-              ? Math.max(0, Math.floor((nowMs - buildStarted) / 1000))
-              : turn.apkBuild.elapsedSec || 0
-            : turn.apkBuild?.elapsedSec || 0;
+      {liveRepoCard}
+      {turns.map((turn) => (
+        <ChatTurnCard
+          key={turn.id}
+          turn={turn}
+          thinkStyle={thinkStyle}
+          isSpeaking={speakingTurnId === turn.id}
+          githubReady={githubReady}
+          nowMs={nowMs}
+          savingApkTurnId={savingApkTurnId}
+          onSpeakTurn={onSpeakTurn}
+          onStopSpeak={onStopSpeak}
+          onCopy={onCopy}
+          onSaveTurn={onSaveTurn}
+          onSaveMusic={onSaveMusic}
+          onPreviewHtml={onPreviewHtml}
+          onSendToApk={onSendToApk}
+          onBuildTurnApk={onBuildTurnApk}
+          onRetryTurnAutoFix={onRetryTurnAutoFix}
+          onRunAutomationTurn={onRunAutomationTurn}
+          onSaveMacroTurn={onSaveMacroTurn}
+          onSaveApkToDevice={handleSaveApkToDevice}
+          onSaveGeneratedImage={handleSaveGeneratedImage}
+          onShareGeneratedImage={handleShareGeneratedImage}
+        />
+      ))}
+      <div ref={scrollAnchorRef} />
+    </div>
+  );
+};
 
-        return (
-          <div key={turn.id} className="flex flex-col gap-2.5">
+interface ChatTurnCardProps {
+  turn: ChatTurn;
+  thinkStyle: ThinkAnimation;
+  isSpeaking: boolean;
+  githubReady: boolean;
+  nowMs: number;
+  savingApkTurnId: string | null;
+  onSpeakTurn: (turn: ChatTurn) => void;
+  onStopSpeak: () => void;
+  onCopy: (text: string) => void;
+  onSaveTurn: (turn: ChatTurn) => void;
+  onSaveMusic: (turn: ChatTurn) => void;
+  onPreviewHtml: (html: string) => void;
+  onSendToApk: (turn: ChatTurn) => void;
+  onBuildTurnApk: (turn: ChatTurn) => void;
+  onRetryTurnAutoFix: (turn: ChatTurn) => void;
+  onRunAutomationTurn?: (turn: ChatTurn) => void;
+  onSaveMacroTurn?: (turn: ChatTurn) => void;
+  onSaveApkToDevice: (turn: ChatTurn) => void;
+  onSaveGeneratedImage: (turn: ChatTurn) => void;
+  onShareGeneratedImage: (turn: ChatTurn) => void;
+}
+
+const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
+  ({
+    turn,
+    thinkStyle,
+    isSpeaking,
+    githubReady,
+    nowMs,
+    savingApkTurnId,
+    onSpeakTurn,
+    onStopSpeak,
+    onCopy,
+    onSaveTurn,
+    onSaveMusic,
+    onPreviewHtml,
+    onSendToApk,
+    onBuildTurnApk,
+    onRetryTurnAutoFix,
+    onRunAutomationTurn,
+    onSaveMacroTurn,
+    onSaveApkToDevice,
+    onSaveGeneratedImage,
+    onShareGeneratedImage,
+  }) => {
+    const artifacts = useMemo(() => {
+      if (turn.streaming && !turn.response) return [];
+      return extractArtifactsFromMarkdown(turn.response || '');
+    }, [turn.response, turn.streaming]);
+
+    const bundledHtml = useMemo(
+      () => (turn.streaming ? null : bundleHtmlArtifacts(artifacts)),
+      [artifacts, turn.streaming]
+    );
+
+    const looksMusical = useMemo(
+      () =>
+        /\b(music|song|lyrics|beat|bpm|chord|melody|chorus|verse|rap|synth)\b|গান|মিউজিক|সুর|লিরিক্স/i.test(
+          `${turn.prompt}\n${turn.response}`
+        ),
+      [turn.prompt, turn.response]
+    );
+
+    const buildStarted = turn.apkBuild?.startedAtMs;
+    const liveElapsedSec =
+      turn.apkBuild?.status === 'pushing' || turn.apkBuild?.status === 'building'
+        ? buildStarted
+          ? Math.max(0, Math.floor((nowMs - buildStarted) / 1000))
+          : turn.apkBuild.elapsedSec || 0
+        : turn.apkBuild?.elapsedSec || 0;
+
+    return (
+      <div className="flex flex-col gap-2.5">
             {/* User Bubble */}
             <div className="self-end max-w-[88%] sm:max-w-[78%] rounded-[20px] rounded-br-md border border-cyan-400/35 bg-gradient-to-br from-sky-500/15 via-indigo-500/15 to-fuchsia-500/15 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 dark:text-slate-100">
               <div className="whitespace-pre-wrap break-words">{turn.prompt}</div>
@@ -391,15 +692,90 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     className="max-h-[380px] w-full rounded-xl object-contain bg-slate-950"
                   />
                   <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <a
+                      href={turn.generatedImageUrl}
+                      download={`bnx_ai_${turn.id}.png`}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-3 text-xs font-bold text-white shadow-sm"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download Image
+                    </a>
                     <button
                       type="button"
-                      onClick={() => void handleSaveGeneratedImage(turn)}
+                      onClick={() => void onSaveGeneratedImage(turn)}
                       className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-cyan-600 px-3 text-xs font-bold text-white"
                     >
                       <FolderDown className="h-3.5 w-3.5" />
                       Save Photo (Watermarked)
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => void onShareGeneratedImage(turn)}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 text-xs font-bold text-indigo-700 dark:text-indigo-300"
+                    >
+                      <Share2 className="h-3.5 w-3.5" />
+                      Share
+                    </button>
                   </div>
+                </div>
+              )}
+
+              {/* Mode B: Universal App & Termux Automation Action Card */}
+              {!turn.streaming && turn.automationAction && (
+                <div
+                  className={`mt-3 rounded-2xl border p-3 ${
+                    turn.automationAction.status === 'blocked'
+                      ? 'border-rose-500/40 bg-rose-500/10'
+                      : 'border-emerald-500/35 bg-emerald-500/10'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                      {turn.automationAction.status === 'blocked' ? (
+                        <ShieldAlert className="h-4 w-4 text-rose-500" />
+                      ) : (
+                        <Terminal className="h-4 w-4 text-emerald-500" />
+                      )}
+                      <span>
+                        Mode B App Automation · {turn.automationAction.targetApp}
+                      </span>
+                    </div>
+                    <span className="font-mono text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300">
+                      {turn.automationAction.status}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 rounded-xl bg-slate-950 px-3 py-2 font-mono text-[11px] text-cyan-300">
+                    {turn.automationAction.command}
+                  </div>
+                  {turn.automationAction.blockedReason && (
+                    <p className="mt-1.5 text-[11px] text-rose-600 dark:text-rose-300">
+                      {turn.automationAction.blockedReason}
+                    </p>
+                  )}
+                  {turn.automationAction.status !== 'blocked' && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {onRunAutomationTurn && (
+                        <button
+                          type="button"
+                          onClick={() => onRunAutomationTurn(turn)}
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          Execute Automation
+                        </button>
+                      )}
+                      {onSaveMacroTurn && (
+                        <button
+                          type="button"
+                          onClick={() => onSaveMacroTurn(turn)}
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                        >
+                          <Bookmark className="h-3.5 w-3.5" />
+                          Save as Macro
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -531,7 +907,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       <button
                         type="button"
                         disabled={savingApkTurnId === turn.id}
-                        onClick={() => void handleSaveApkToDevice(turn)}
+                        onClick={() => void onSaveApkToDevice(turn)}
                         className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 text-xs font-bold text-emerald-700 dark:text-emerald-300"
                       >
                         <FolderDown className="h-3.5 w-3.5" />
@@ -652,9 +1028,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
               )}
             </div>
           </div>
-        );
-      })}
-      <div ref={scrollAnchorRef} />
-    </div>
-  );
-};
+    );
+  },
+  (prev, next) =>
+    prev.turn === next.turn &&
+    prev.isSpeaking === next.isSpeaking &&
+    prev.thinkStyle === next.thinkStyle &&
+    prev.githubReady === next.githubReady &&
+    prev.savingApkTurnId === next.savingApkTurnId &&
+    (prev.turn.apkBuild?.status === 'pushing' ||
+    prev.turn.apkBuild?.status === 'building' ||
+    next.turn.apkBuild?.status === 'pushing' ||
+    next.turn.apkBuild?.status === 'building'
+      ? prev.nowMs === next.nowMs
+      : true)
+);

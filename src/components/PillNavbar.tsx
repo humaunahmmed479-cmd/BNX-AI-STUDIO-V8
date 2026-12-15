@@ -1,7 +1,7 @@
 import React from 'react';
 import { Code2, Film, FolderKanban, Gauge, Lock, MessageSquare } from 'lucide-react';
-import type { SpeedMode, StudioView } from '../types';
-import { SPEED_CONFIG } from '../lib/storage';
+import type { SpeedMode, StudioView, StudioVisibilityConfig } from '../types';
+import { DEFAULT_VISIBILITY_CONFIG, SPEED_CONFIG } from '../lib/storage';
 
 interface PillNavbarProps {
   activeView: StudioView;
@@ -9,6 +9,8 @@ interface PillNavbarProps {
   isPro: boolean;
   speedOpen: boolean;
   accentGlow?: string;
+  visibility?: StudioVisibilityConfig;
+  isAdmin?: boolean;
   onSelectView: (view: StudioView) => void;
   onToggleSpeedMenu: () => void;
   onSelectSpeed: (speed: SpeedMode) => void;
@@ -20,16 +22,35 @@ export const PillNavbar: React.FC<PillNavbarProps> = ({
   isPro,
   speedOpen,
   accentGlow,
+  visibility = DEFAULT_VISIBILITY_CONFIG,
+  isAdmin = false,
   onSelectView,
   onToggleSpeedMenu,
   onSelectSpeed,
 }) => {
-  const navItems: Array<{ id: StudioView; label: string; icon: React.ReactNode }> = [
-    { id: 'chat', label: 'Chat', icon: <MessageSquare className="h-[18px] w-[18px]" /> },
-    { id: 'projects', label: 'Projects', icon: <FolderKanban className="h-[18px] w-[18px]" /> },
-    { id: 'media', label: 'Media', icon: <Film className="h-[18px] w-[18px]" /> },
-    { id: 'code', label: 'Code', icon: <Code2 className="h-[18px] w-[18px]" /> },
+  const allItems: Array<{ id: StudioView; label: string; icon: React.ReactNode; visible: boolean }> = [
+    { id: 'chat', label: 'Chat', icon: <MessageSquare className="h-[18px] w-[18px]" />, visible: true },
+    {
+      id: 'projects',
+      label: 'Projects',
+      icon: <FolderKanban className="h-[18px] w-[18px]" />,
+      visible: isAdmin || visibility.showProjectsTab,
+    },
+    {
+      id: 'media',
+      label: 'Media',
+      icon: <Film className="h-[18px] w-[18px]" />,
+      visible: isAdmin || visibility.showMediaTab,
+    },
+    {
+      id: 'code',
+      label: 'Code',
+      icon: <Code2 className="h-[18px] w-[18px]" />,
+      visible: isAdmin || visibility.showCodeTab,
+    },
   ];
+  const navItems = allItems.filter((item) => item.visible);
+  const totalCols = navItems.length + 1;
 
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 mx-auto w-full max-w-4xl px-4 pb-[max(20px,calc(env(safe-area-inset-bottom)+14px))]">
@@ -64,14 +85,15 @@ export const PillNavbar: React.FC<PillNavbarProps> = ({
       {/* Elevated Floating Pill Bar */}
       <nav
         aria-label="Studio Navigation"
-        style={
-          accentGlow
+        style={{
+          gridTemplateColumns: `repeat(${totalCols}, minmax(0, 1fr))`,
+          ...(accentGlow
             ? {
                 boxShadow: `0 18px 42px -8px ${accentGlow}, 0 8px 24px rgba(0,0,0,0.22)`,
               }
-            : undefined
-        }
-        className="pointer-events-auto grid grid-cols-5 gap-1 rounded-full border border-slate-200/90 bg-white/90 p-1.5 shadow-[0_18px_44px_rgba(15,23,42,0.18)] backdrop-blur-2xl transition-shadow duration-[2000ms] dark:border-slate-700/75 dark:bg-slate-900/90"
+            : {}),
+        }}
+        className="pointer-events-auto grid gap-1 rounded-full border border-slate-200/90 bg-white/90 p-1.5 shadow-[0_18px_44px_rgba(15,23,42,0.18)] backdrop-blur-2xl transition-shadow duration-[2000ms] dark:border-slate-700/75 dark:bg-slate-900/90"
       >
         {navItems.map((item) => {
           const active = activeView === item.id;

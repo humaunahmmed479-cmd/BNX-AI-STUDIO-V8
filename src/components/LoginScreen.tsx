@@ -68,11 +68,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const handleForgot = async () => {
     const cleanEmail = email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setMsg({ text: 'Enter your email address first.', type: 'err' });
+      setMsg({ text: 'আগে আপনার ইমেইল ঠিকানা লিখুন।', type: 'err' });
       return;
     }
-    const status = await onForgotPassword(cleanEmail);
-    setMsg({ text: status, type: 'ok' });
+    setBusy(true);
+    setMsg({ text: '', type: '' });
+    try {
+      const status = await onForgotPassword(cleanEmail);
+      setMsg({ text: status, type: 'ok' });
+    } catch (err: unknown) {
+      const text =
+        err instanceof Error ? err.message : 'পাসওয়ার্ড রিসেট ইমেইল পাঠানো যায়নি।';
+      setMsg({ text, type: 'err' });
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (

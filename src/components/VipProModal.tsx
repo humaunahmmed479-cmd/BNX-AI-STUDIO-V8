@@ -1,19 +1,127 @@
 import React, { useState } from 'react';
-import { Crown, X } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  Crown,
+  ExternalLink,
+  KeyRound,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Wallet,
+  X,
+  Zap,
+} from 'lucide-react';
+import { OWNER_EMAIL, SUPPORT_LINKS } from '../lib/storage';
+import { TelegramVectorIcon } from './BrandIcons';
+
+export interface ProPaymentPayload {
+  planId: string;
+  planLabel: string;
+  price: string;
+  method: string;
+  trxId: string;
+  senderAccount: string;
+}
 
 interface VipProModalProps {
   onClose: () => void;
   onRedeem: (code: string) => Promise<void>;
   onRequestVip: () => void;
+  onSubmitPayment?: (payload: ProPaymentPayload) => Promise<void> | void;
+  onToast?: (msg: string) => void;
+  userEmail?: string;
 }
+
+interface ProPlanCard {
+  id: string;
+  name: string;
+  duration: string;
+  priceBdt: string;
+  priceUsd: string;
+  badge?: string;
+  highlight?: boolean;
+  features: string[];
+}
+
+const PRO_PLANS: ProPlanCard[] = [
+  {
+    id: 'starter_7d',
+    name: '7 Days Starter',
+    duration: '৭ দিনের প্রো ট্রায়াল',
+    priceBdt: '৳149',
+    priceUsd: '$1.5',
+    features: [
+      'Unlimited Image Generation (Photo Studio)',
+      'Next-Level High-Speed Reasoning (XHIGH)',
+      'Auto App & Termux Automation Access',
+      'Instant APK Build Priority Queue',
+      'Priority Support Access',
+    ],
+  },
+  {
+    id: 'pro_30d',
+    name: '30 Days Pro',
+    duration: '৩০ দিনের মাস্টার প্ল্যান',
+    priceBdt: '৳399',
+    priceUsd: '$4.0',
+    badge: 'Recommended',
+    highlight: true,
+    features: [
+      'Unlimited Image Generation & HD Exports',
+      'Next-Level High-Speed Reasoning (TURBO)',
+      'Auto App, Macro & Termux Automation',
+      'Instant APK Build & GitHub Auto-Fix',
+      'Priority Support (@bnxknirob)',
+    ],
+  },
+  {
+    id: 'lifetime_elite',
+    name: 'Lifetime Elite',
+    duration: 'লাইফটাইম ভিআইপি',
+    priceBdt: '৳1,499',
+    priceUsd: '$15.0',
+    badge: 'VIP Elite',
+    features: [
+      'Unlimited Image Generation Forever',
+      'Next-Level High-Speed Reasoning Unlimited',
+      'Full Auto App, Overlay & Termux Automation',
+      'Instant APK Build & Netlify/Replit Hub',
+      '24/7 Priority VIP Support — Zero Expiry',
+    ],
+  },
+];
 
 export const VipProModal: React.FC<VipProModalProps> = ({
   onClose,
   onRedeem,
   onRequestVip,
+  onSubmitPayment,
+  onToast,
+  userEmail,
 }) => {
+  const [selectedPlanId, setSelectedPlanId] = useState<string>('pro_30d');
+  const [method, setMethod] = useState<'bKash' | 'Nagad' | 'Binance Pay'>('bKash');
+  const [senderAccount, setSenderAccount] = useState('');
+  const [trxId, setTrxId] = useState('');
+  const [submittingPayment, setSubmittingPayment] = useState(false);
+  const [paymentSubmitted, setPaymentSubmitted] = useState(false);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const selectedPlan = PRO_PLANS.find((p) => p.id === selectedPlanId) || PRO_PLANS[1];
+
+  const handleCopy = (key: string, value: string) => {
+    if (navigator.clipboard) {
+      void navigator.clipboard.writeText(value).then(() => {
+        setCopiedKey(key);
+        onToast?.(`কপি হয়েছে: ${value}`);
+        window.setTimeout(() => setCopiedKey(null), 1800);
+      });
+    }
+  };
 
   const handleRedeem = async () => {
     setBusy(true);
@@ -24,75 +132,313 @@ export const VipProModal: React.FC<VipProModalProps> = ({
     }
   };
 
+  const handlePaymentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanTrx = trxId.trim();
+    const cleanSender = senderAccount.trim();
+    if (cleanTrx.length < 4 || !cleanSender) {
+      onToast?.('অনুগ্রহ করে Sender নম্বর/আইডি এবং TrxID সঠিকভাবে লিখুন।');
+      return;
+    }
+    setSubmittingPayment(true);
+    try {
+      if (onSubmitPayment) {
+        await onSubmitPayment({
+          planId: selectedPlan.id,
+          planLabel: selectedPlan.name,
+          price: `${selectedPlan.priceBdt} / ${selectedPlan.priceUsd}`,
+          method,
+          trxId: cleanTrx,
+          senderAccount: cleanSender,
+        });
+      } else {
+        onRequestVip();
+      }
+      setPaymentSubmitted(true);
+      setTrxId('');
+    } finally {
+      setSubmittingPayment(false);
+    }
+  };
+
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-md sm:p-5"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-3xl border border-violet-500/35 bg-white p-5 shadow-2xl dark:bg-slate-900"
+        className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-violet-500/40 bg-white/95 shadow-[0_0_60px_rgba(139,92,246,0.3)] backdrop-blur-xl dark:bg-[#0B1120]/95"
       >
-        <div className="flex items-start justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-tr from-cyan-400 via-purple-500 to-pink-500 text-white">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-slate-200 bg-gradient-to-r from-cyan-500/12 via-violet-500/12 to-fuchsia-500/12 px-5 py-4 dark:border-slate-800">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-tr from-cyan-400 via-purple-500 to-pink-500 text-white shadow-[0_0_24px_rgba(168,85,247,0.5)]">
               <Crown className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="font-display text-lg font-extrabold text-slate-900 dark:text-white">
-                BNX AI PRO — VIP Access
+              <h3 className="font-display text-base font-black text-slate-900 dark:text-white sm:text-lg">
+                BNX AI STUDIO — PRO VIP Membership
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Unlock Turbo XHigh Thinking &amp; 500+ Daily Quota
+                Next Level XHIGH Thinking, High-Speed Cloud APK &amp; Heavy Code Routing আনলক করুন
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+            aria-label="Close PRO modal"
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
-            <div className="font-bold text-slate-900 dark:text-white">Turbo XHigh</div>
-            <div className="text-slate-500 dark:text-slate-400">Maximum reasoning depth</div>
-          </div>
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
-            <div className="font-bold text-slate-900 dark:text-white">500+ Daily Quota</div>
-            <div className="text-slate-500 dark:text-slate-400">5x daily studio cap</div>
-          </div>
-        </div>
+        {/* Scrollable Body */}
+        <div className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
+          {/* 3 Large Pricing Cards */}
+          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+            {PRO_PLANS.map((plan) => {
+              const active = selectedPlanId === plan.id;
+              return (
+                <button
+                  key={plan.id}
+                  type="button"
+                  onClick={() => setSelectedPlanId(plan.id)}
+                  className={`relative flex flex-col justify-between rounded-2xl border p-4 text-left transition ${
+                    active
+                      ? 'border-cyan-400 bg-gradient-to-b from-cyan-500/12 via-violet-500/10 to-fuchsia-500/10 shadow-[0_0_28px_rgba(34,211,238,0.22)] ring-1 ring-cyan-400/50'
+                      : plan.highlight
+                      ? 'border-violet-500/45 bg-slate-50 hover:border-cyan-400/60 dark:bg-slate-900/75'
+                      : 'border-slate-200 bg-slate-50 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display text-sm font-black text-slate-900 dark:text-white">
+                        {plan.name}
+                      </span>
+                      {plan.badge && (
+                        <span className="rounded-lg bg-gradient-to-r from-cyan-500 to-fuchsia-500 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                          {plan.badge}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      {plan.duration}
+                    </div>
+                    <div className="mt-3 flex items-baseline gap-2 font-mono tabular-nums">
+                      <span className="text-2xl font-black text-slate-900 dark:text-white">
+                        {plan.priceBdt}
+                      </span>
+                      <span className="text-xs font-semibold text-cyan-600 dark:text-cyan-400">
+                        / {plan.priceUsd}
+                      </span>
+                    </div>
+                    <ul className="mt-3 space-y-1.5 border-t border-slate-200/80 pt-3 dark:border-slate-800">
+                      {plan.features.map((feat) => (
+                        <li
+                          key={feat}
+                          className="flex items-start gap-1.5 text-[11px] leading-snug text-slate-700 dark:text-slate-300"
+                        >
+                          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                          <span>{feat}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
 
-        <label className="mt-4 block text-xs text-slate-500 dark:text-slate-400">
-          VIP Passcode (Starter code: <strong className="font-mono text-slate-800 dark:text-slate-200">BNX-PRO-2026</strong>)
-        </label>
-        <input
-          value={code}
-          onChange={(e) => setCode(e.target.value)}
-          placeholder="Enter VIP passcode"
-          className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-        />
+                  <div
+                    className={`mt-4 flex min-h-[34px] items-center justify-center gap-1.5 rounded-xl text-xs font-bold transition ${
+                      active
+                        ? 'bg-gradient-to-r from-cyan-500 to-indigo-600 text-white'
+                        : 'border border-slate-300 text-slate-700 dark:border-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                    {active ? 'Selected Plan' : 'Select Plan'}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
 
-        <div className="mt-4 flex gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleRedeem}
-            className="min-h-[42px] flex-1 rounded-xl bg-gradient-to-r from-cyan-500 via-purple-500 to-pink-500 text-xs font-bold text-white"
-          >
-            Unlock PRO Now
-          </button>
-          <button
-            type="button"
-            onClick={onRequestVip}
-            className="min-h-[42px] rounded-xl border border-slate-300 px-3.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200"
-          >
-            Request VIP
-          </button>
+          {/* Payment Details & TrxID Submission */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {/* Official Payment & Contact Channels */}
+            <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/65">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-slate-900 dark:text-white">
+                <Wallet className="h-4 w-4 text-cyan-500" />
+                অফিশিয়াল পেমেন্ট ও কনফার্মেশন চ্যানেল
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+                <strong>bKash / Nagad Personal</strong> অথবা <strong>Binance Pay</strong> নম্বরের জন্য নিচের অফিশিয়াল অ্যাডমিন টেলিগ্রামে মেসেজ দিন, তারপর পেমেন্ট করে TrxID সাবমিট করুন।
+              </p>
+
+              <div className="space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <TelegramVectorIcon className="h-4 w-4 shrink-0" />
+                    <div className="truncate">
+                      <div className="text-[10px] font-semibold text-slate-500">Admin Telegram</div>
+                      <div className="font-mono font-bold text-slate-900 dark:text-white">@bnxknirob</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('tg', '@bnxknirob')}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2 text-[11px] font-semibold dark:border-slate-700"
+                    >
+                      {copiedKey === 'tg' ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                      Copy
+                    </button>
+                    <a
+                      href={SUPPORT_LINKS.telegram}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-sky-500 px-2.5 text-[11px] font-bold text-white"
+                    >
+                      Open <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="min-w-0 truncate">
+                    <div className="text-[10px] font-semibold text-slate-500">Master Admin Email</div>
+                    <div className="truncate font-mono font-bold text-slate-900 dark:text-white">
+                      {OWNER_EMAIL}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy('email', OWNER_EMAIL)}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-slate-200 px-2 text-[11px] font-semibold dark:border-slate-700"
+                  >
+                    {copiedKey === 'email' ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                    Copy
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-semibold text-slate-500">bKash / Nagad / Binance Pay</div>
+                    <div className="text-[11px] font-bold text-amber-600 dark:text-amber-300">
+                      @bnxknirob থেকে পেমেন্ট নম্বর নিন
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy('payreq', `BNX PRO Plan: ${selectedPlan.name} (${selectedPlan.priceBdt}) | User: ${userEmail || ''}`)}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-slate-200 px-2 text-[11px] font-semibold dark:border-slate-700"
+                  >
+                    {copiedKey === 'payreq' ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                    Copy Plan
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* TrxID Verification Form */}
+            <form
+              onSubmit={handlePaymentSubmit}
+              className="space-y-2.5 rounded-2xl border border-cyan-500/30 bg-slate-50 p-4 dark:bg-slate-950/65"
+            >
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-white">
+                  <Sparkles className="h-4 w-4 text-fuchsia-500" />
+                  TrxID পেমেন্ট ভেরিফিকেশন
+                </span>
+                <span className="font-mono text-[11px] font-bold text-cyan-600 dark:text-cyan-400">
+                  {selectedPlan.name} · {selectedPlan.priceBdt}
+                </span>
+              </div>
+
+              {paymentSubmitted && (
+                <div className="flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  আপনার TrxID মাস্টার অ্যাডমিনের কাছে পাঠানো হয়েছে! যাচাই হলেই রিয়েল-টাইমে PRO চালু হবে।
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {(['bKash', 'Nagad', 'Binance Pay'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setMethod(m)}
+                    className={`min-h-[34px] rounded-xl text-xs font-bold transition ${
+                      method === m
+                        ? 'bg-cyan-600 text-white shadow-sm'
+                        : 'border border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+
+              <input
+                value={senderAccount}
+                onChange={(e) => setSenderAccount(e.target.value)}
+                placeholder={method === 'Binance Pay' ? 'আপনার Binance Pay ID / Email…' : `আপনার ${method} নম্বর (01XXXXXXXXX)…`}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+              />
+              <input
+                value={trxId}
+                onChange={(e) => setTrxId(e.target.value)}
+                placeholder="Transaction ID (TrxID) লিখুন…"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+              />
+
+              <button
+                type="submit"
+                disabled={submittingPayment || !trxId.trim() || !senderAccount.trim()}
+                className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 via-purple-500 to-pink-500 text-xs font-extrabold text-white shadow-md disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {submittingPayment ? 'পাঠানো হচ্ছে…' : 'Submit TrxID for PRO Activation'}
+              </button>
+            </form>
+          </div>
+
+          {/* Bottom VIP Passcode Redemption Bar */}
+          <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/65">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-200">
+                <KeyRound className="h-3.5 w-3.5 text-amber-500" />
+                VIP Passcode আছে? (Starter code: <code className="font-mono text-cyan-600 dark:text-cyan-400">BNX-PRO-2026</code>)
+              </span>
+              <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> Instant Local + Cloud Sync
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                placeholder="VIP পাসকোড লিখুন…"
+                className="min-w-[180px] flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+              />
+              <button
+                type="button"
+                disabled={busy || !code.trim()}
+                onClick={handleRedeem}
+                className="min-h-[42px] rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-4 text-xs font-extrabold text-white disabled:opacity-50"
+              >
+                Unlock PRO Now
+              </button>
+              <button
+                type="button"
+                onClick={onRequestVip}
+                className="min-h-[42px] rounded-xl border border-slate-300 px-3.5 text-xs font-semibold text-slate-700 hover:border-cyan-500 dark:border-slate-700 dark:text-slate-200"
+              >
+                Request VIP Review
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </div>

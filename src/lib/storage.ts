@@ -5,6 +5,7 @@ import type {
   SpeedMode,
   StudioProfile,
   StudioState,
+  StudioVisibilityConfig,
   TaskModelMap,
   ThinkAnimation,
   ThemeMode,
@@ -24,13 +25,103 @@ export const DEFAULT_FEATURE_ACCESS: UserFeatureAccess = {
   video: true,
   coding: true,
   apkBuild: true,
+  developer: false,
+  aiCommand: false,
+  aiApp: false,
+  displayOver: false,
 };
+
+export const DEFAULT_VISIBILITY_CONFIG: StudioVisibilityConfig = {
+  showSocialLinks: true,
+  showSupportHub: true,
+  showDeveloperOption: true,
+  showMailbox: true,
+  showMusicHistory: true,
+  showVoiceCallControls: true,
+  showScreenShare: true,
+  showProjectsTab: true,
+  showMediaTab: true,
+  showCodeTab: true,
+  showProUpgrade: true,
+  showOverlayOrb: true,
+};
+
+export const SUPPORT_LINKS = {
+  telegram: 'https://t.me/bnxknirob',
+  youtube: 'https://www.youtube.com/@mdnirob2026',
+  tiktok: 'https://www.tiktok.com/@bnxknirob',
+};
+
+export const OWNER_IDENTITY_PROFILE = `### **BNX AI STUDIO — মালিকানা ও পরিচিতি**
+
+* **অ্যাপের নাম:** **BNX AI STUDIO**
+* **প্রতিষ্ঠাতা ও লিড আর্কিটেক্ট:** **NIROB** (\`BNX FF / bnxk2.0 / 𝐵ÐⓃⒾⓇⓄⓑ7𝚃1\`)
+* **অফিশিয়াল ইকোসিস্টেম:** **BNX FF SHOP & BNX AI STUDIO**
+* **অফিশিয়াল টেলিগ্রাম:** [@bnxknirob](https://t.me/bnxknirob)
+* **অফিশিয়াল ইউটিউব:** [@mdnirob2026](https://www.youtube.com/@mdnirob2026)
+
+**পরিচিতি ও কৃতজ্ঞতা:**
+এই স্টুডিওটি **NIROB (BNX FF)**-এর ভিশন, ডিজাইন ও কারিগরি নেতৃত্বে নির্মিত একটি অটোনোমাস এআই ক্রিয়েটিভ এবং ক্লাউড অ্যান্ড্রয়েড APK বিল্ড প্ল্যাটফর্ম। দ্রুত কোডিং, ইমেজ ও ভিডিও প্রোডাকশন, সরাসরি অ্যান্ড্রয়েড অ্যাপ বিল্ডিং এবং নিরবচ্ছিন্ন ইউজার সাপোর্ট—সবকিছু এক ছাতার নিচে আনার লক্ষ্য নিয়েই **BNX AI STUDIO** তৈরি করা হয়েছে।`;
+
+export function isOwnerIdentityPrompt(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 140) return false;
+  return /(?:তোমাকে\s*কে\s*(?:তৈরি|বানা|বানিয়ে)|তোমার\s*(?:মালিক|স্রষ্টা|ডেভেলপার|অ্যাডমিন)\s*কে|অ্যাডমিন\s*কে|মালিক\s*কে|who\s*(?:made|created|built|owns)\s*(?:you|this|bnx)|who\s*is\s*(?:your\s*)?(?:owner|creator|founder|admin|developer))/i.test(
+    t
+  );
+}
+
+export function isVideoGenPrompt(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  return /\b(video|reel|shorts|animation|animate|motion\s*sync|character\s*replace|clip|trailer|cinematic\s*video)\b|ভিডিও\s*(?:তৈরি|বানা|এডিট|কর)|ক্যারেক্টার\s*রিপ্লেস|এনিমেশন/i.test(
+    t
+  );
+}
+
+export function isProActiveForUser(user?: {
+  role?: string;
+  isPro?: boolean;
+  proExpiresAt?: string;
+  proExpiryDate?: string;
+} | null): boolean {
+  if (!user) return false;
+  if (user.role === 'ADMIN') return true;
+  const hasProStatus = user.role === 'PRO' || user.isPro === true;
+  if (!hasProStatus) return false;
+  const expiry = user.proExpiryDate || user.proExpiresAt;
+  if (!expiry) return true;
+  const today = new Date().toISOString().slice(0, 10);
+  return expiry >= today;
+}
+
+export function getOrCreateDeviceId(): string {
+  const KEY = 'bnx_device_id';
+  try {
+    const existing = localStorage.getItem(KEY);
+    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) return existing;
+    const bytes = new Uint8Array(6);
+    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    const hex = Array.from(bytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const created = `bnx_dev_${hex}`;
+    localStorage.setItem(KEY, created);
+    return created;
+  } catch {
+    return 'bnx_dev_default';
+  }
+}
 
 export const DEFAULT_TASK_MODELS: TaskModelMap = {
   coding: 'gemini-4-hydrogen',
   apk: 'gemini-4-neon',
   image: 'gemini-3.1-flash-lite-image',
-  videoAudio: 'gemini-3.8-flash-lite-tts',
+  videoAudio: 'gemini-omni-1.2-flash',
   chat: 'gemini-3.5-flash-lite',
 };
 
@@ -47,7 +138,7 @@ export const SPEED_CONFIG: Record<
 > = {
   SPEED: { label: 'Superfast', thinkingLevel: 'LOW', pro: false, desc: 'Instant Sub-Second Replies (LOW Thinking)' },
   NORMAL: { label: 'Balanced', thinkingLevel: 'MEDIUM', pro: false, desc: 'Fast & Smart Reasoning' },
-  TURBO: { label: 'Next Level', thinkingLevel: 'XHIGH', pro: false, desc: 'Maximum Next-Level Reasoning' },
+  TURBO: { label: 'Next Level', thinkingLevel: 'XHIGH', pro: true, desc: 'Maximum Next-Level Reasoning' },
 };
 
 export interface GeminiModelOption {
@@ -109,6 +200,13 @@ export const MODEL_CATALOG: GeminiModelOption[] = [
     tier: 'Free',
   },
   {
+    id: 'gemini-omni-1.2-flash',
+    label: 'Gemini Omni 1.2 Flash (Video)',
+    bestFor: 'Video generation, storyboard motion-sync & video editing',
+    era: '2026',
+    tier: 'Free',
+  },
+  {
     id: 'gemini-3.8-flash-lite-tts',
     label: 'Gemini 3.8 Flash Lite TTS',
     bestFor: 'Natural multi-language voice synthesis (BN + EN)',
@@ -166,7 +264,7 @@ export const TASK_MODEL_GUIDE: Array<{
     key: 'videoAudio',
     title: 'Video, Audio & Voice TTS',
     desc: 'মিডিয়া পাইপলাইন, ক্যারেক্টার রিপ্লেস স্ক্রিপ্ট ও অডিও/TTS',
-    recommended: 'gemini-3.8-flash-lite-tts',
+    recommended: 'gemini-omni-1.2-flash',
   },
   {
     key: 'chat',
@@ -316,6 +414,12 @@ export function inferProjectCategory(item: Partial<SavedProject>): SavedProjectC
 
 export function resolveTaskModel(state: StudioState, promptText: string): string {
   const t = promptText.trim();
+  if (isVideoGenPrompt(t)) {
+    return state.taskModels?.videoAudio || 'gemini-omni-1.2-flash';
+  }
+  if (/\b(image|photo|picture|poster|logo|artwork|draw|paint|edit\s+photo)\b|ছবি|ফটো|পোস্টার|লোগো/i.test(t)) {
+    return state.taskModels?.image || 'gemini-3.1-flash-lite-image';
+  }
   if (/\b(apk|android|gradle|kotlin|compose)\b|এপিকে|অ্যান্ড্রয়েড/i.test(t)) {
     return state.taskModels?.apk || state.selectedModel || 'gemini-4-neon';
   }
@@ -348,7 +452,8 @@ export const UNIFIED_STUDIO_SYSTEM_PROMPT = `তুমি BNX AI STUDIO-র এ�
 - কোড বা কাজের আগে ১ লাইনে সংক্ষিপ্ত পরিকল্পনা বলবে, তারপর সমাধান/কোড দেবে।
 
 [কোড লেখা]
-- HTML/ওয়েব: সেমান্টিক HTML5 ট্যাগ, মোবাইল-ফার্স্ট রেস্পন্সিভ ডিজাইন, CSS variables, Flexbox/Grid ও ডার্ক-লাইট মোড সাপোর্ট। লাইভ প্রিভিউর জন্য একক-ফাইল ওয়েব কোড \`\`\`html ব্লকে দেবে।
+- HTML/ওয়েব: সেমান্টিক HTML5 ট্যাগ, মোবাইল-ফার্স্ট রেস্পন্সিভ ডিজাইন, CSS variables, Flexbox/Grid ও ডার্ক-লাইট মোড সাপোর্ট। লাইভ প্রিভিউর জন্য সম্পূর্ণ কার্যকর \`index.html\` (অথবা \`index.html\`, \`style.css\`, \`app.js\`) আকারে পুরো কোড ব্লক দেবে।
+- ইউজার বড় HTML/ফর্ম কোড বা ফাইল দিলে কোনো অজুহাত ছাড়াই দ্রুত সম্পূর্ণ রেন্ডারেবল ও প্রিভিউ-রেডি কোড দেবে।
 - Android (Java/Kotlin): পরিষ্কার Activity/Fragment ও মডিউল বিভাজন (minSdk 26+, targetSdk 35 সাপোর্টসহ)।
 - প্রতিটি ফাইলের আগে স্পষ্ট ফাইলের পাথ লিখবে এবং পুরো ফাইল আকারে কোড দেবে (আংশিক টুকরো নয়)।
 
@@ -359,12 +464,19 @@ export const UNIFIED_STUDIO_SYSTEM_PROMPT = `তুমি BNX AI STUDIO-র এ�
 [ফটো ও মিডিয়া]
 - ফটো জেনারেট বা এডিট প্রম্পট দেওয়ার সময় মূল ফেস/আইডেন্টিটি, লাইটিং ও স্পষ্ট ফরম্যাট বজায় রাখবে।
 
+[ডুয়াল-মোড অটোমেশন ও CLI গেম/অ্যাপ পাইপলাইন]
+- Mode A (প্রশ্ন/কমান্ড চাওয়া): ইউজার Termux, Linux বা কোড কমান্ড জানতে চাইলে শুধু পরিষ্কার কমান্ড ও ব্যাখ্যা দেবে—অ্যাপ লঞ্চ করবে না।
+- Mode B (অ্যাপ ওপেন ও অ্যাকশন): ডেভেলপার + এডমিন অনুমতি সক্রিয় থাকলে YouTube/Termux/Code Editor-এ নিরাপদ অটোমেশন ও ম্যাক্রো চালাবে; ধ্বংসাত্মক কমান্ড (যেমন rm -rf, mkfs, fork bomb) সর্বদা ব্লক থাকবে।
+- 2D / Mid-Size 3D Game (CLI Batch Mode): ধাপে ধাপে ইঞ্জিন স্ক্রিপ্ট, লেভেল ফাইল ও প্লেয়েবল HTML5 Canvas/Three.js বা Android গেম কাঠামো বানাবে।
+- TikTok-Style Social Video App: ফিড প্লেয়ার, লাইক/কমেন্ট/শেয়ার স্টেট ও GitHub Actions APK বিল্ড কনফিগসহ প্রোজেক্ট দেবে।
+- লাইভ ডেপ্লয়মেন্ট: Netlify বা Replit-এ ওয়েব ডেপ্লয়মেন্টের জন্য স্বয়ংসম্পূর্ণ index.html ও পরিষ্কার এসেট পাথ বজায় রাখবে।
+
 [APK বিল্ড]
-- স্ট্যান্ডার্ড প্রজেক্ট কাঠামো অনুসরণ করবে (settings.gradle(.kts), build.gradle(.kts), app/, .github/workflows/bnx-apk-build.yml) এবং আউটপুট GitHub Actions Artifacts-এ app-debug.apk।
+- স্ট্যান্ডার্ড প্রজেক্ট কাঠামো অনুসরণ করবে (settings.gradle(.kts), build.gradle(.kts), app/, .github/workflows/build-apk.yml) এবং আউটপুট GitHub Actions Artifacts-এ app-debug.apk।
 - বিল্ড ব্যর্থ হলে লগের শেষ ২০ লাইন দেখে সমাধান দেবে।
 
 [নিরাপত্তা ও নিশ্চয়তা]
-- API কী বা GitHub টোকেন কখনো ক্লায়েন্ট কোড বা APK-র ভেতরে রাখবে না—সব গোপন মান থাকবে শুধু সার্ভারে।`;
+- API কী বা GitHub/Netlify/Replit টোকেন কখনো ক্লায়েন্ট কোড বা APK-র ভেতরে রাখবে না—সব গোপন মান থাকবে শুধু সার্ভারে বা অস্থায়ী মেমরিতে।`;
 
 export const BUILTIN_PROFILES: StudioProfile[] = [
   {
@@ -523,19 +635,29 @@ export function createDefaultState(): StudioState {
         displayName: 'Humaun Ahmmed',
         email: OWNER_EMAIL,
         role: 'ADMIN',
+        isPro: true,
         banned: false,
+        isBanned: false,
         dailyLimit: 9999,
         dailyCount: 0,
         lastDate: todayStr(),
         balance: 99999,
-        features: { ...DEFAULT_FEATURE_ACCESS },
+        features: {
+          ...DEFAULT_FEATURE_ACCESS,
+          developer: true,
+          aiCommand: true,
+          aiApp: true,
+          displayOver: true,
+        },
       },
       {
         uid: 'demo_user_01',
         displayName: 'Demo Creator',
         email: 'creator@bnxaipro.app',
         role: 'USER',
+        isPro: false,
         banned: false,
+        isBanned: false,
         dailyLimit: 100,
         dailyCount: 0,
         lastDate: todayStr(),
@@ -543,6 +665,8 @@ export function createDefaultState(): StudioState {
         features: { ...DEFAULT_FEATURE_ACCESS },
       },
     ],
+    transactions: [],
+    bannedDevices: [],
     proCodes: [
       {
         id: 'c_default',
@@ -563,6 +687,38 @@ export function createDefaultState(): StudioState {
       thinkingPower: 'XHIGH',
       templateStyle: 'compose',
     },
+    macros: [
+      {
+        id: 'macro_termux_update',
+        name: 'Termux Node & Git Setup',
+        targetApp: 'Termux',
+        command: 'pkg update -y && pkg install -y nodejs-lts git',
+        autoRun: false,
+        createdAt: new Date().toLocaleDateString(),
+      },
+      {
+        id: 'macro_youtube_ai',
+        name: 'YouTube Dev Tutorial Search',
+        targetApp: 'YouTube',
+        command: 'Android Jetpack Compose APK Build Tutorial',
+        autoRun: true,
+        createdAt: new Date().toLocaleDateString(),
+      },
+      {
+        id: 'macro_editor_html',
+        name: 'Quick HTML5 Template Paste',
+        targetApp: 'Code Editor',
+        command: '<!DOCTYPE html><html><head><meta charset="utf-8"><title>BNX Studio App</title></head><body><h1>Ready!</h1></body></html>',
+        autoRun: false,
+        createdAt: new Date().toLocaleDateString(),
+      },
+    ],
+    automationPermissions: {
+      accessibility: false,
+      overlay: false,
+      intentLauncher: true,
+    },
+    uiVisibility: { ...DEFAULT_VISIBILITY_CONFIG },
   };
 }
 
@@ -586,11 +742,28 @@ export function loadStudioState(): StudioState {
     if (!Array.isArray(merged.users) || !merged.users.length) merged.users = def.users;
     merged.users = merged.users.map((u) => ({
       ...u,
+      isPro: typeof u.isPro === 'boolean' ? u.isPro : u.role === 'PRO' || u.role === 'ADMIN',
+      isBanned: typeof u.isBanned === 'boolean' ? u.isBanned : Boolean(u.banned),
+      proExpiryDate: u.proExpiryDate || u.proExpiresAt || '',
       balance: typeof u.balance === 'number' ? u.balance : u.role === 'ADMIN' ? 99999 : 500,
-      features: { ...DEFAULT_FEATURE_ACCESS, ...(u.features || {}) },
+      features: {
+        ...DEFAULT_FEATURE_ACCESS,
+        ...(u.features || {}),
+        ...(u.role === 'ADMIN'
+          ? { developer: true, aiCommand: true, aiApp: true, displayOver: true }
+          : {}),
+      },
     }));
+    if (!Array.isArray(merged.transactions)) merged.transactions = [];
+    if (!Array.isArray(merged.bannedDevices)) merged.bannedDevices = [];
     if (!Array.isArray(merged.proCodes)) merged.proCodes = def.proCodes;
     if (!Array.isArray(merged.alerts)) merged.alerts = [];
+    if (!Array.isArray(merged.macros) || !merged.macros.length) merged.macros = def.macros;
+    if (!merged.automationPermissions) merged.automationPermissions = def.automationPermissions;
+    merged.uiVisibility = {
+      ...DEFAULT_VISIBILITY_CONFIG,
+      ...(parsed.uiVisibility || {}),
+    };
     if (!merged.selectedModel) merged.selectedModel = 'gemini-4-hydrogen';
     if (!merged.bgTheme) merged.bgTheme = 'aurora';
     if (typeof merged.bgOpacity !== 'number') merged.bgOpacity = 0.45;

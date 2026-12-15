@@ -30,15 +30,15 @@ export function sanitizePackageId(raw: string): string {
 }
 
 export function generateGitHubApkWorkflow(): string {
-  return `name: BNX APK Factory Build
+  return `name: Build Android APK
 
 on:
   workflow_dispatch:
     inputs:
       app_dir:
         description: 'Relative Android project folder inside repository'
-        required: true
-        default: 'apps/bnx_ai_studio'
+        required: false
+        default: '.'
 
 jobs:
   build-apk:
@@ -65,7 +65,7 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build Debug APK
-        working-directory: \${{ github.event.inputs.app_dir }}
+        working-directory: \${{ github.event.inputs.app_dir || '.' }}
         run: |
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
@@ -76,9 +76,9 @@ jobs:
 
       - name: Locate Built APK
         id: find_apk
-        working-directory: \${{ github.event.inputs.app_dir }}
+        working-directory: \${{ github.event.inputs.app_dir || '.' }}
         run: |
-          APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          APK_PATH=$(find . -path "*/outputs/apk/debug/*.apk" | head -n 1 | sed 's|^\\./||')
           echo "apk_path=$APK_PATH" >> $GITHUB_OUTPUT
           ls -lh "$APK_PATH"
 
@@ -86,7 +86,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: bnx-debug-apk
-          path: \${{ github.event.inputs.app_dir }}/\${{ steps.find_apk.outputs.apk_path }}
+          path: \${{ github.event.inputs.app_dir || '.' }}/\${{ steps.find_apk.outputs.apk_path }}
           retention-days: 30
 `;
 }
@@ -326,6 +326,17 @@ dependencies {
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 
+    <queries>
+        <package android:name="com.termux" />
+        <package android:name="com.google.android.youtube" />
+        <package android:name="com.foxdebug.acode" />
+        <package android:name="io.spck" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
@@ -354,6 +365,18 @@ dependencies {
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="specialUse" />
+
+        <service
+            android:name=".BnxAccessibilityService"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/bnx_accessibility_config" />
+        </service>
     </application>
 </manifest>
 `,
@@ -367,6 +390,221 @@ dependencies {
         <item name="android:navigationBarColor">#070B14</item>
     </style>
 </resources>
+`,
+  });
+
+  files.push({
+    path: 'app/src/main/res/xml/bnx_accessibility_config.xml',
+    content: `<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/bnx_accessibility_desc"
+    android:notificationTimeout="150" />
+`,
+  });
+
+  files.push({
+    path: 'app/src/main/res/values/strings.xml',
+    content: `<resources>
+    <string name="app_name">${appName}</string>
+    <string name="bnx_accessibility_desc">BNX AI Studio Universal App Automation (Termux, Code Editors, Browser, Search).</string>
+</resources>
+`,
+  });
+
+  files.push({
+    path: `app/src/main/kotlin/${pkgPath}/BnxAccessibilityService.kt`,
+    content: `package ${pkg}
+
+import android.accessibilityservice.AccessibilityService
+import android.os.Bundle
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+
+class BnxAccessibilityService : AccessibilityService() {
+
+    companion object {
+        @Volatile
+        var instance: BnxAccessibilityService? = null
+            private set
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Controlled on-demand via AutomationBridge only
+    }
+
+    override fun onInterrupt() {
+        // No-op
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
+    fun fillEditableNode(commandText: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            if (node.isEditable && node.isEnabled) {
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, commandText)
+                }
+                val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                if (ok) return true
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return false
+    }
+}
+`,
+  });
+
+  files.push({
+    path: `app/src/main/kotlin/${pkgPath}/AutomationBridge.kt`,
+    content: `package ${pkg}
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.webkit.JavascriptInterface
+import org.json.JSONObject
+
+class AutomationBridge(private val context: Context) {
+
+    fun isAccessibilityEnabled(): Boolean {
+        val enabledServices = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        val expected = ComponentName(context, BnxAccessibilityService::class.java).flattenToString()
+        return enabledServices.split(':').any { it.equals(expected, ignoreCase = true) }
+    }
+
+    fun canDrawOverlay(): Boolean = Settings.canDrawOverlays(context)
+
+    fun launchAccessibilitySettings() {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun launchOverlaySettings() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:\${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    @JavascriptInterface
+    fun getPermissionStatus(): String {
+        return JSONObject().apply {
+            put("accessibility", isAccessibilityEnabled())
+            put("overlay", canDrawOverlay())
+            put("intentLauncher", true)
+        }.toString()
+    }
+
+    @JavascriptInterface
+    fun openAccessibilitySettings() {
+        launchAccessibilitySettings()
+    }
+
+    @JavascriptInterface
+    fun requestOverlaySettings() {
+        launchOverlaySettings()
+    }
+
+    @JavascriptInterface
+    fun executeAppAction(payloadJson: String): String {
+        return try {
+            val obj = JSONObject(payloadJson)
+            val targetApp = obj.optString("targetApp", "Browser")
+            val command = obj.optString("command", "")
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("BNX Automation", command))
+
+            val launched = when (targetApp) {
+                "YouTube" -> {
+                    val uri = Uri.parse("https://www.youtube.com/results?search_query=\${Uri.encode(command)}")
+                    val ytIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(ytIntent)
+                    true
+                }
+                "Termux" -> {
+                    val pkgIntent = context.packageManager.getLaunchIntentForPackage("com.termux")?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (pkgIntent != null) {
+                        context.startActivity(pkgIntent)
+                        if (isAccessibilityEnabled()) {
+                            Handler(Looper.getMainLooper()).postDelayed({
+                                BnxAccessibilityService.instance?.fillEditableNode(command)
+                            }, 900L)
+                        }
+                        true
+                    } else false
+                }
+                "Code Editor" -> {
+                    val editorPkg = listOf("com.foxdebug.acode", "io.spck").firstOrNull {
+                        context.packageManager.getLaunchIntentForPackage(it) != null
+                    }
+                    val launch = editorPkg?.let { context.packageManager.getLaunchIntentForPackage(it) }?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (launch != null) {
+                        context.startActivity(launch)
+                        true
+                    } else false
+                }
+                else -> {
+                    val queryUri = if (command.startsWith("http")) Uri.parse(command)
+                    else Uri.parse("https://www.google.com/search?q=\${Uri.encode(command)}")
+                    context.startActivity(Intent(Intent.ACTION_VIEW, queryUri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
+                    true
+                }
+            }
+
+            JSONObject().apply {
+                put("ok", launched)
+                put("message", if (launched) "\$targetApp launched with automation payload." else "\$targetApp not installed; payload copied to clipboard.")
+            }.toString()
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("message", e.message ?: "Automation error")
+            }.toString()
+        }
+    }
+}
 `,
   });
 
@@ -562,17 +800,17 @@ class FloatingAiOverlayService : Service() {
 
         val badge = TextView(this).apply {
             text = "AI"
-            textSize = 15f
+            textSize = 14f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF22D3EE.toInt(), 0xFF818CF8.toInt(), 0xFFEC4899.toInt())
+                intArrayOf(0xFF06B6D4.toInt(), 0xFF6366F1.toInt(), 0xFFEC4899.toInt())
             ).apply {
                 shape = GradientDrawable.OVAL
-                setStroke((2 * density).toInt(), Color.WHITE)
+                setStroke((3 * density).toInt(), 0xCC67E8F9.toInt())
             }
-            elevation = 12f
+            elevation = 16f
         }
 
         val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -736,6 +974,7 @@ class MainActivity : ComponentActivity() {
                         WebView(ctx).apply {
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            addJavascriptInterface(AutomationBridge(ctx), "BnxNative")
                             webViewClient = WebViewClient()
                             webChromeClient = WebChromeClient()
                             loadUrl("file:///android_asset/studio_preview.html")
@@ -1079,9 +1318,16 @@ fun MainStudioScreen(
                     }
                 }
                 if (!hasOverlay()) {
-                    FilledTonalButton(onClick = requestOverlay) { Text("Bubble", fontSize = 11.sp) }
+                    FilledTonalButton(onClick = requestOverlay) { Text("Allow Overlay", fontSize = 11.sp) }
                 } else {
-                    FilledTonalButton(onClick = startOverlayBubble) { Text("Orb", fontSize = 11.sp) }
+                    FilledTonalButton(onClick = startOverlayBubble) { Text("Orb Active", fontSize = 11.sp) }
+                }
+                val bridge = remember { AutomationBridge(context) }
+                FilledTonalButton(onClick = { bridge.launchAccessibilitySettings() }) {
+                    Text(
+                        if (bridge.isAccessibilityEnabled()) "Access: ON" else "Grant Access",
+                        fontSize = 11.sp
+                    )
                 }
             }
 
@@ -1172,7 +1418,7 @@ fun MainStudioScreen(
                     Spacer(Modifier.height(8.dp))
                     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(cachedFiles) { file ->
-                            Text("📦 \${file.name}", color = Color(0xFF94A3B8), fontSize = 13.sp)
+                            Text("Build: \${file.name}", color = Color(0xFF94A3B8), fontSize = 13.sp)
                         }
                     }
                 }
@@ -1265,7 +1511,7 @@ fun ProcessingCoreOrb(sizeDp: Int) {
 Built with BNX AI STUDIO.
 
 ## Build APK via GitHub Actions
-Push this folder to your \`apk-factory\` repository and run workflow \`.github/workflows/bnx-apk-build.yml\`, or run locally with Android SDK:
+Push this folder to your \`apk-factory\` repository and run workflow \`.github/workflows/build-apk.yml\`, or run locally with Android SDK:
 \`\`\`bash
 ./gradlew assembleDebug
 \`\`\`
@@ -1273,11 +1519,18 @@ Push this folder to your \`apk-factory\` repository and run workflow \`.github/w
   });
 
   if (cfg.embeddedHtml || templateStyle === 'webview') {
+    const rawHtml =
+      cfg.embeddedHtml ||
+      `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${appName}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#070B14;color:#F8FAFC;font-family:sans-serif;text-align:center;padding:24px}</style></head><body><div><h1>${appName}</h1><p>Built with BNX AI STUDIO</p></div></body></html>`;
+    const wmGuard = `\n<script data-bnx-wm-guard="1">(function(){var t=atob("Qk5YIEFJIFNUVURJTw==");function e(){try{var id="bnx-wm-locked";var n=document.getElementById(id);if(!n){n=document.createElement("div");n.id=id;n.setAttribute("data-bnx-watermark","locked");(document.body||document.documentElement).appendChild(n);}n.textContent=t;n.setAttribute("style","position:fixed!important;right:10px!important;bottom:10px!important;z-index:2147483647!important;pointer-events:none!important;display:inline-flex!important;visibility:visible!important;opacity:0.92!important;font:700 11px/1.2 monospace!important;padding:5px 10px!important;border-radius:8px!important;background:rgba(7,11,20,0.82)!important;color:#f8fafc!important;border:1px solid rgba(34,211,238,0.55)!important;user-select:none!important;");}catch(_){}}if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",e);}else{e();}try{new MutationObserver(e).observe(document.documentElement,{childList:true,subtree:true,attributes:true});}catch(_){}setInterval(e,2200);})();</script>\n`;
+    const guardedHtml = /data-bnx-wm-guard="1"/i.test(rawHtml)
+      ? rawHtml
+      : /<\/body>/i.test(rawHtml)
+      ? rawHtml.replace(/<\/body>/i, `${wmGuard}</body>`)
+      : `${rawHtml}${wmGuard}`;
     files.push({
       path: 'app/src/main/assets/studio_preview.html',
-      content:
-        cfg.embeddedHtml ||
-        `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${appName}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#070B14;color:#F8FAFC;font-family:sans-serif;text-align:center;padding:24px}</style></head><body><div><h1>${appName}</h1><p>Built with BNX AI STUDIO</p></div></body></html>`,
+      content: guardedHtml,
     });
   }
 

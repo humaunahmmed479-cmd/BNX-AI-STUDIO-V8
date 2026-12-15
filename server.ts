@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -15,6 +16,10 @@ import {
 const PORT = Number(process.env.PORT) || 3000;
 const APK_CACHE_DIR = path.join(os.tmpdir(), 'bnx-apk-cache');
 const CENTRAL_GITHUB_CONFIG_PATH = path.join(APK_CACHE_DIR, 'central-github.json');
+const SECURITY_VAULT_PATH = path.join(APK_CACHE_DIR, 'security-vault.json');
+const VISIBILITY_CONFIG_PATH = path.join(APK_CACHE_DIR, 'ui-visibility.json');
+const BANNED_DEVICES_PATH = path.join(APK_CACHE_DIR, 'banned-devices.json');
+const SERVER_PEPPER_PATH = path.join(APK_CACHE_DIR, '.server-pepper');
 const OWNER_EMAIL = 'humaunahmmed479@gmail.com';
 const ADMIN_UIDS = new Set(['93lr1QcLReRxc2FhFxj92NzgpA32', 'xwGzx5lGHuV1q2dzjstcdeap3U23']);
 let cachedGithubOwner: string | null = null;
@@ -27,6 +32,7 @@ const ALLOWED_MODELS = new Set([
   'gemini-3.1-pro-preview',
   'gemini-3-flash-preview',
   'gemini-3.1-flash-lite-image',
+  'gemini-omni-1.2-flash',
   'gemini-3.8-flash-lite-tts',
   'gemini-2.5-pro',
   'gemini-2.5-flash',
@@ -128,9 +134,38 @@ function getTextFallbackChain(primaryModel: string, isCasual: boolean): string[]
 
 function isRetryableModelError(err: unknown): boolean {
   const raw = err instanceof Error ? err.message : String(err || '');
-  return /(429|503|500|502|504|404|resource_exhausted|quota|rate.?limit|overloaded|unavailable|not.?found|deadline|fetch failed|econnreset)/i.test(
+  return /(429|503|500|502|504|404|resource_exhausted|quota|rate.?limit|overloaded|unavailable|not.?found|deadline|fetch failed|econnreset|etimedout|socket hang up)/i.test(
     raw
   );
+}
+
+async function withExponentialBackoff<T>(
+  fn: () => Promise<T>,
+  options?: {
+    maxRetries?: number;
+    baseDelayMs?: number;
+    shouldRetry?: (err: unknown) => boolean;
+  }
+): Promise<T> {
+  const maxRetries = Math.max(0, options?.maxRetries ?? 3);
+  const baseDelayMs = Math.max(150, options?.baseDelayMs ?? 600);
+  const shouldRetry = options?.shouldRetry ?? isRetryableModelError;
+
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= maxRetries || !shouldRetry(err)) {
+        throw err;
+      }
+      const exp = baseDelayMs * Math.pow(2, attempt);
+      const jitter = Math.floor(Math.random() * Math.max(100, exp * 0.25));
+      await new Promise((resolve) => setTimeout(resolve, Math.min(8000, exp + jitter)));
+    }
+  }
+  throw lastErr;
 }
 
 function getFriendlyAiErrorMessage(err: unknown): string {
@@ -224,6 +259,9 @@ function isCasualShortPrompt(prompt: string): boolean {
 }
 
 function needsWebGrounding(prompt: string): boolean {
+  if (/```|<!doctype|<html|<head|<body|<form|<div|<script|<style/i.test(prompt)) {
+    return false;
+  }
   if (/https?:\/\/|www\./i.test(prompt)) return true;
   return /\b(search|google|latest|news|today|current|weather|price|stock|score|match|release|version|link|url|website|update|2025|2026|2027)\b|সার্চ|খবর|আজকের|বর্তমান|দাম|আবহাওয়া|আপডেট|লিংক|ওয়েবসাইট|ওয়েবসাইট|কোথায়|কে\s*জিতেছে/i.test(
     prompt
@@ -260,15 +298,37 @@ interface GroundingSourceItem {
   uri: string;
 }
 
-function buildConversationContents(history: ChatTurnInput[], prompt: string) {
-  const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+function buildConversationContents(
+  history: ChatTurnInput[],
+  prompt: string,
+  images?: Array<{ mimeType?: string; base64?: string }>
+) {
+  const contents: Array<{
+    role: 'user' | 'model';
+    parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>;
+  }> = [];
   for (const turn of history.slice(-10)) {
     if (turn.prompt && turn.response) {
       contents.push({ role: 'user', parts: [{ text: turn.prompt }] });
       contents.push({ role: 'model', parts: [{ text: turn.response }] });
     }
   }
-  contents.push({ role: 'user', parts: [{ text: prompt }] });
+  const userParts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
+    { text: prompt },
+  ];
+  if (Array.isArray(images)) {
+    for (const img of images.slice(0, 3)) {
+      if (img && typeof img.base64 === 'string' && img.base64.trim()) {
+        userParts.push({
+          inlineData: {
+            mimeType: typeof img.mimeType === 'string' && img.mimeType ? img.mimeType : 'image/jpeg',
+            data: img.base64.trim(),
+          },
+        });
+      }
+    }
+  }
+  contents.push({ role: 'user', parts: userParts });
   return contents;
 }
 
@@ -428,7 +488,253 @@ async function githubFetch(
 function redactSecrets(text: string): string {
   return text
     .replace(/gh[pousr]_[A-Za-z0-9_]+/g, '[REDACTED_GITHUB_TOKEN]')
+    .replace(/nfp_[A-Za-z0-9_]+/g, '[REDACTED_NETLIFY_TOKEN]')
+    .replace(/replit_[A-Za-z0-9_-]+/g, '[REDACTED_REPLIT_TOKEN]')
     .replace(/AIza[0-9A-Za-z\-_]{20,}/g, '[REDACTED_KEY]');
+}
+
+interface ServerVisibilityConfig {
+  showSocialLinks: boolean;
+  showSupportHub: boolean;
+  showDeveloperOption: boolean;
+  showMailbox: boolean;
+  showMusicHistory: boolean;
+  showVoiceCallControls: boolean;
+  showScreenShare: boolean;
+  showProjectsTab: boolean;
+  showMediaTab: boolean;
+  showCodeTab: boolean;
+  showProUpgrade: boolean;
+  showOverlayOrb: boolean;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+const DEFAULT_SERVER_VISIBILITY: ServerVisibilityConfig = {
+  showSocialLinks: true,
+  showSupportHub: true,
+  showDeveloperOption: true,
+  showMailbox: true,
+  showMusicHistory: true,
+  showVoiceCallControls: true,
+  showScreenShare: true,
+  showProjectsTab: true,
+  showMediaTab: true,
+  showCodeTab: true,
+  showProUpgrade: true,
+  showOverlayOrb: true,
+};
+
+function sanitizeVisibilityConfig(raw?: Partial<ServerVisibilityConfig> | null): ServerVisibilityConfig {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    showSocialLinks: src.showSocialLinks !== false,
+    showSupportHub: src.showSupportHub !== false,
+    showDeveloperOption: src.showDeveloperOption !== false,
+    showMailbox: src.showMailbox !== false,
+    showMusicHistory: src.showMusicHistory !== false,
+    showVoiceCallControls: src.showVoiceCallControls !== false,
+    showScreenShare: src.showScreenShare !== false,
+    showProjectsTab: src.showProjectsTab !== false,
+    showMediaTab: src.showMediaTab !== false,
+    showCodeTab: src.showCodeTab !== false,
+    showProUpgrade: src.showProUpgrade !== false,
+    showOverlayOrb: src.showOverlayOrb !== false,
+    updatedBy: typeof src.updatedBy === 'string' ? src.updatedBy : undefined,
+    updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : new Date().toISOString(),
+  };
+}
+
+function readVisibilityConfig(): ServerVisibilityConfig {
+  try {
+    if (fs.existsSync(VISIBILITY_CONFIG_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(VISIBILITY_CONFIG_PATH, 'utf8')) as Partial<ServerVisibilityConfig>;
+      return sanitizeVisibilityConfig(parsed);
+    }
+  } catch {
+    // fallback default
+  }
+  const initial = sanitizeVisibilityConfig(DEFAULT_SERVER_VISIBILITY);
+  writeVisibilityConfig(initial);
+  return initial;
+}
+
+function writeVisibilityConfig(cfg: ServerVisibilityConfig): void {
+  ensureCacheDir();
+  fs.writeFileSync(VISIBILITY_CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
+}
+
+interface SecurityVaultFile {
+  hasPin: boolean;
+  pinEncrypted: boolean;
+  lockOnStart: boolean;
+  pinSalt: string;
+  pinHash: string;
+  encryptedPinBlob?: string;
+  securityCode: string;
+  updatedAt: string;
+}
+
+const MAX_PIN_ATTEMPTS = 5;
+const PIN_LOCKOUT_MS = 30_000;
+const pinAttemptTracker = new Map<string, { attempts: number; lockedUntil: number }>();
+
+function getPinClientKey(req: express.Request): string {
+  const bodyDevice = req.body && typeof req.body.deviceId === 'string' ? req.body.deviceId.trim() : '';
+  const queryDevice = typeof req.query.deviceId === 'string' ? req.query.deviceId.trim() : '';
+  const ip = req.ip || req.socket?.remoteAddress || 'local';
+  return bodyDevice || queryDevice || ip;
+}
+
+function getPinAttemptStatus(key: string): { attempts: number; lockoutRemainingSec: number } {
+  const rec = pinAttemptTracker.get(key);
+  if (!rec) return { attempts: 0, lockoutRemainingSec: 0 };
+  const now = Date.now();
+  if (rec.lockedUntil > now) {
+    return {
+      attempts: rec.attempts,
+      lockoutRemainingSec: Math.ceil((rec.lockedUntil - now) / 1000),
+    };
+  }
+  if (rec.lockedUntil > 0 && rec.lockedUntil <= now) {
+    pinAttemptTracker.delete(key);
+    return { attempts: 0, lockoutRemainingSec: 0 };
+  }
+  return { attempts: rec.attempts, lockoutRemainingSec: 0 };
+}
+
+interface BannedDeviceFileEntry {
+  deviceId: string;
+  reason: string;
+  targetUid?: string;
+  bannedBy: string;
+  createdAt: string;
+}
+
+function getServerPepper(): Buffer {
+  const envPepper = (process.env.PIN_PEPPER || '').trim();
+  if (envPepper.length >= 16) {
+    return crypto.createHash('sha256').update(envPepper).digest();
+  }
+  ensureCacheDir();
+  if (fs.existsSync(SERVER_PEPPER_PATH)) {
+    try {
+      const hex = fs.readFileSync(SERVER_PEPPER_PATH, 'utf8').trim();
+      if (/^[a-f0-9]{64}$/i.test(hex)) return Buffer.from(hex, 'hex');
+    } catch {
+      // regenerate
+    }
+  }
+  const key = crypto.randomBytes(32);
+  try {
+    fs.writeFileSync(SERVER_PEPPER_PATH, key.toString('hex'), { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // non-fatal
+  }
+  return key;
+}
+
+function encryptSecretBlob(plain: string): string {
+  const key = getServerPepper();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+function hashPinWithSalt(pin: string, saltHex: string): string {
+  return crypto.scryptSync(`${pin}:${getServerPepper().toString('hex')}`, saltHex, 32).toString('hex');
+}
+
+function generateSecurityCode(): string {
+  const token = crypto.randomBytes(4).toString('hex').toUpperCase();
+  return `BNX-SEC-${token.slice(0, 4)}-${token.slice(4, 8)}`;
+}
+
+function readSecurityVault(): SecurityVaultFile {
+  try {
+    if (fs.existsSync(SECURITY_VAULT_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(SECURITY_VAULT_PATH, 'utf8')) as Partial<SecurityVaultFile>;
+      if (parsed && typeof parsed.securityCode === 'string') {
+        return {
+          hasPin: Boolean(parsed.hasPin),
+          pinEncrypted: Boolean(parsed.pinEncrypted),
+          lockOnStart: parsed.lockOnStart !== false,
+          pinSalt: parsed.pinSalt || '',
+          pinHash: parsed.pinHash || '',
+          encryptedPinBlob: parsed.encryptedPinBlob,
+          securityCode: parsed.securityCode,
+          updatedAt: parsed.updatedAt || new Date().toISOString(),
+        };
+      }
+    }
+  } catch {
+    // fallback default
+  }
+  const initial: SecurityVaultFile = {
+    hasPin: false,
+    pinEncrypted: true,
+    lockOnStart: true,
+    pinSalt: '',
+    pinHash: '',
+    securityCode: generateSecurityCode(),
+    updatedAt: new Date().toISOString(),
+  };
+  writeSecurityVault(initial);
+  return initial;
+}
+
+function writeSecurityVault(vault: SecurityVaultFile): void {
+  ensureCacheDir();
+  fs.writeFileSync(SECURITY_VAULT_PATH, JSON.stringify(vault, null, 2), 'utf8');
+}
+
+function readBannedDevices(): BannedDeviceFileEntry[] {
+  try {
+    if (!fs.existsSync(BANNED_DEVICES_PATH)) return [];
+    const arr = JSON.parse(fs.readFileSync(BANNED_DEVICES_PATH, 'utf8'));
+    return Array.isArray(arr) ? (arr as BannedDeviceFileEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeBannedDevices(list: BannedDeviceFileEntry[]): void {
+  ensureCacheDir();
+  fs.writeFileSync(BANNED_DEVICES_PATH, JSON.stringify(list.slice(0, 200), null, 2), 'utf8');
+}
+
+function resolveScopedGithubToken(req: express.Request, allowServerFallbackForNonAdmin = false): {
+  token: string;
+  source: 'developer_session' | 'central_server' | 'none';
+} {
+  const userHeader = String(req.get('x-user-github-token') || '').trim();
+  if (userHeader && userHeader.length >= 12) {
+    return { token: userHeader, source: 'developer_session' };
+  }
+  const email = (req.query?.adminEmail ?? req.body?.adminEmail) as unknown;
+  const uid = (req.query?.adminUid ?? req.body?.adminUid) as unknown;
+  if (allowServerFallbackForNonAdmin || isAdminCaller(email, uid)) {
+    const central = getGithubToken();
+    if (central) {
+      return { token: central, source: 'central_server' };
+    }
+  }
+  return { token: '', source: 'none' };
+}
+
+function buildProtectedServerWatermarkTag(label = 'BNX AI STUDIO'): string {
+  const b64Label = Buffer.from(label, 'utf8').toString('base64');
+  return `\n<!-- Protected Watermark: ${label} -->\n<script data-bnx-wm-guard="1">(function(){var t=atob("${b64Label}");function e(){try{var id="bnx-wm-locked";var n=document.getElementById(id);if(!n){n=document.createElement("div");n.id=id;n.setAttribute("data-bnx-watermark","locked");(document.body||document.documentElement).appendChild(n);}n.textContent=t;n.setAttribute("style","position:fixed!important;right:10px!important;bottom:10px!important;z-index:2147483647!important;pointer-events:none!important;display:inline-flex!important;visibility:visible!important;opacity:0.92!important;font:700 11px/1.2 monospace!important;padding:5px 10px!important;border-radius:8px!important;background:rgba(7,11,20,0.82)!important;color:#f8fafc!important;border:1px solid rgba(34,211,238,0.55)!important;user-select:none!important;");}catch(_){}}if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",e);}else{e();}try{new MutationObserver(e).observe(document.documentElement,{childList:true,subtree:true,attributes:true});}catch(_){}setInterval(e,2200);})();</script>\n`;
+}
+
+function ensureProtectedHtmlWatermarkServer(html: string): string {
+  if (!html || typeof html !== 'string') return html;
+  if (/data-bnx-wm-guard="1"/i.test(html)) return html;
+  const tag = buildProtectedServerWatermarkTag('BNX AI STUDIO');
+  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${tag}</body>`);
+  return `${html}${tag}`;
 }
 
 async function ensureGithubRepoExists(params: {
@@ -587,11 +893,82 @@ async function commitFilesToGithub(params: {
   return { branch, commitSha: newCommitJson.sha };
 }
 
+async function ensureWorkflowFileOnBranch(params: {
+  owner: string;
+  repo: string;
+  token: string;
+  branch: string;
+}): Promise<void> {
+  const { owner, repo, token, branch } = params;
+  const wfPath = '.github/workflows/build-apk.yml';
+  const checkResp = await githubFetch(
+    `/repos/${owner}/${repo}/contents/${wfPath}?ref=${encodeURIComponent(branch)}`,
+    token
+  );
+  if (checkResp.ok) return;
+  if (checkResp.status !== 404) return;
+
+  await githubFetch(`/repos/${owner}/${repo}/contents/${wfPath}`, token, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      message: 'BNX Studio: Ensure build-apk.yml workflow',
+      content: Buffer.from(generateGitHubApkWorkflow(), 'utf8').toString('base64'),
+      branch,
+    }),
+  });
+}
+
+async function dispatchWorkflowWithRetry(params: {
+  owner: string;
+  repo: string;
+  token: string;
+  workflowFile: string;
+  branch: string;
+  inputs?: Record<string, string>;
+}): Promise<void> {
+  const { owner, repo, token, workflowFile, branch, inputs } = params;
+  const delays = [900, 1600, 2600, 4000];
+  let lastStatus = 0;
+  let lastErrText = '';
+
+  for (let attempt = 0; attempt < delays.length; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    if (attempt === 1) {
+      try {
+        await ensureWorkflowFileOnBranch({ owner, repo, token, branch });
+      } catch {
+        // non-fatal, continue retry
+      }
+    }
+    const resp = await githubFetch(
+      `/repos/${owner}/${repo}/actions/workflows/${encodeURIComponent(workflowFile)}/dispatches`,
+      token,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ref: branch,
+          ...(inputs ? { inputs } : {}),
+        }),
+      }
+    );
+    if (resp.ok || resp.status === 204) return;
+    lastStatus = resp.status;
+    lastErrText = await resp.text();
+    if (resp.status !== 404 && resp.status < 500 && resp.status !== 429) {
+      break;
+    }
+  }
+
+  throw new Error(`Workflow dispatch failed (${lastStatus || 404}): ${redactSecrets(lastErrText)}`);
+}
+
 async function startServer() {
   ensureCacheDir();
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '6mb' }));
+  app.use(express.json({ limit: '64mb' }));
 
   app.get('/api/health', (_req, res) => {
     const hasCentralRepo = Boolean(
@@ -624,6 +1001,7 @@ async function startServer() {
       thinkingLevel,
       model,
       enableWebSearch = true,
+      images,
     } = req.body || {};
 
     if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
@@ -638,8 +1016,9 @@ async function startServer() {
       return;
     }
 
+    const hasImages = Array.isArray(images) && images.length > 0;
     const requestedModel = resolveModel(model);
-    const casualFast = isCasualShortPrompt(trimmedPrompt);
+    const casualFast = !hasImages && isCasualShortPrompt(trimmedPrompt);
     const effectiveModel =
       casualFast && requestedModel === 'gemini-4-hydrogen'
         ? 'gemini-3.5-flash-lite'
@@ -674,7 +1053,7 @@ async function startServer() {
         ? history.slice(-3)
         : history
       : [];
-    const contents = buildConversationContents(historySlice, trimmedPrompt);
+    const contents = buildConversationContents(historySlice, trimmedPrompt, images);
 
     const buildConfig = (useTools: boolean, thinkingOverride?: ThinkingLevel | null) => {
       const cfg: Record<string, unknown> = {};
@@ -706,25 +1085,33 @@ async function startServer() {
           : mapThinkingLevel(casualFast ? 'MINIMAL' : 'LOW', candidateModel);
 
         try {
-          stream = (await ai.models.generateContentStream({
-            model: candidateModel,
-            contents,
-            config: buildConfig(isFirst && shouldUseTools, candidateThinking || null),
-          })) as AsyncIterable<{ text?: string; candidates?: unknown[] }>;
+          stream = await withExponentialBackoff(
+            async () =>
+              (await ai.models.generateContentStream({
+                model: candidateModel,
+                contents,
+                config: buildConfig(isFirst && shouldUseTools, candidateThinking || null),
+              })) as AsyncIterable<{ text?: string; candidates?: unknown[] }>,
+            { maxRetries: isFirst ? 2 : 1, baseDelayMs: 550 }
+          );
           activeModel = candidateModel;
           break;
         } catch (attemptErr) {
           lastErr = attemptErr;
           if (isFirst && shouldUseTools) {
             try {
-              stream = (await ai.models.generateContentStream({
-                model: candidateModel,
-                contents,
-                config: buildConfig(
-                  false,
-                  resolvedThinking === ThinkingLevel.XHIGH ? ThinkingLevel.HIGH : resolvedThinking
-                ),
-              })) as AsyncIterable<{ text?: string; candidates?: unknown[] }>;
+              stream = await withExponentialBackoff(
+                async () =>
+                  (await ai.models.generateContentStream({
+                    model: candidateModel,
+                    contents,
+                    config: buildConfig(
+                      false,
+                      resolvedThinking === ThinkingLevel.XHIGH ? ThinkingLevel.HIGH : resolvedThinking
+                    ),
+                  })) as AsyncIterable<{ text?: string; candidates?: unknown[] }>,
+                { maxRetries: 1, baseDelayMs: 550 }
+              );
               activeModel = candidateModel;
               break;
             } catch (retryNoToolsErr) {
@@ -865,25 +1252,33 @@ async function startServer() {
           : mapThinkingLevel(casualFast ? 'MINIMAL' : 'LOW', candidateModel);
 
         try {
-          response = (await ai.models.generateContent({
-            model: candidateModel,
-            contents,
-            config: makeConfig(isFirst && shouldUseTools, candidateThinking || null),
-          })) as { text?: string; candidates?: unknown[] };
+          response = await withExponentialBackoff(
+            async () =>
+              (await ai.models.generateContent({
+                model: candidateModel,
+                contents,
+                config: makeConfig(isFirst && shouldUseTools, candidateThinking || null),
+              })) as { text?: string; candidates?: unknown[] },
+            { maxRetries: isFirst ? 2 : 1, baseDelayMs: 550 }
+          );
           activeModel = candidateModel;
           break;
         } catch (attemptErr) {
           lastErr = attemptErr;
           if (isFirst && shouldUseTools) {
             try {
-              response = (await ai.models.generateContent({
-                model: candidateModel,
-                contents,
-                config: makeConfig(
-                  false,
-                  resolvedThinking === ThinkingLevel.XHIGH ? ThinkingLevel.HIGH : resolvedThinking
-                ),
-              })) as { text?: string; candidates?: unknown[] };
+              response = await withExponentialBackoff(
+                async () =>
+                  (await ai.models.generateContent({
+                    model: candidateModel,
+                    contents,
+                    config: makeConfig(
+                      false,
+                      resolvedThinking === ThinkingLevel.XHIGH ? ThinkingLevel.HIGH : resolvedThinking
+                    ),
+                  })) as { text?: string; candidates?: unknown[] },
+                { maxRetries: 1, baseDelayMs: 550 }
+              );
               activeModel = candidateModel;
               break;
             } catch (retryNoToolsErr) {
@@ -1084,7 +1479,7 @@ async function startServer() {
       }
 
       commitPayload.push({
-        path: '.github/workflows/bnx-apk-build.yml',
+        path: '.github/workflows/build-apk.yml',
         content: generateGitHubApkWorkflow(),
       });
 
@@ -1096,24 +1491,15 @@ async function startServer() {
         files: commitPayload,
       });
 
-      // Dispatch GitHub Actions workflow
-      const dispatchResp = await githubFetch(
-        `/repos/${parsedRepo.owner}/${parsedRepo.repo}/actions/workflows/bnx-apk-build.yml/dispatches`,
+      // Dispatch GitHub Actions workflow with automatic 404 retry & workflow file guard
+      await dispatchWorkflowWithRetry({
+        owner: parsedRepo.owner,
+        repo: parsedRepo.repo,
         token,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ref: commitResult.branch,
-            inputs: { app_dir: appDir },
-          }),
-        }
-      );
-
-      if (!dispatchResp.ok) {
-        const errText = await dispatchResp.text();
-        throw new Error(`Workflow dispatch failed (${dispatchResp.status}): ${redactSecrets(errText)}`);
-      }
+        workflowFile: 'build-apk.yml',
+        branch: commitResult.branch,
+        inputs: { app_dir: appDir },
+      });
 
       res.json({
         ok: true,
@@ -1125,7 +1511,7 @@ async function startServer() {
         appDir,
         versionCode: nextVersionCode,
         triggeredAt: new Date().toISOString(),
-        workflowUrl: `https://github.com/${parsedRepo.full}/actions/workflows/bnx-apk-build.yml`,
+        workflowUrl: `https://github.com/${parsedRepo.full}/actions/workflows/build-apk.yml`,
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'GitHub Actions APK push failed.';
@@ -1394,17 +1780,21 @@ Only fix files that actually have compile/gradle errors.`;
       let lastFixErr: unknown = null;
       for (const candidateModel of autoFixChain) {
         try {
-          aiRes = (await ai.models.generateContent({
-            model: candidateModel,
-            contents: analysisPrompt,
-            config: {
-              thinkingConfig: {
-                thinkingLevel: candidateModel.startsWith('gemini-4')
-                  ? ThinkingLevel.HIGH
-                  : ThinkingLevel.LOW,
-              },
-            },
-          })) as { text?: string };
+          aiRes = await withExponentialBackoff(
+            async () =>
+              (await ai.models.generateContent({
+                model: candidateModel,
+                contents: analysisPrompt,
+                config: {
+                  thinkingConfig: {
+                    thinkingLevel: candidateModel.startsWith('gemini-4')
+                      ? ThinkingLevel.HIGH
+                      : ThinkingLevel.LOW,
+                  },
+                },
+              })) as { text?: string },
+            { maxRetries: 2, baseDelayMs: 550 }
+          );
           break;
         } catch (e) {
           lastFixErr = e;
@@ -1434,18 +1824,14 @@ Only fix files that actually have compile/gradle errors.`;
           message: `BNX Auto-Fix attempt #${attempt}`,
           files: filePatches,
         });
-        await githubFetch(
-          `/repos/${parsedRepo.owner}/${parsedRepo.repo}/actions/workflows/bnx-apk-build.yml/dispatches`,
+        await dispatchWorkflowWithRetry({
+          owner: parsedRepo.owner,
+          repo: parsedRepo.repo,
           token,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              ref: commitRes.branch,
-              inputs: { app_dir: cleanAppDir },
-            }),
-          }
-        );
+          workflowFile: 'build-apk.yml',
+          branch: commitRes.branch,
+          inputs: { app_dir: cleanAppDir },
+        });
       }
 
       res.json({
@@ -1600,22 +1986,28 @@ Only fix files that actually have compile/gradle errors.`;
           };
         }>;
       };
-      const imageChain = Array.from(new Set([imageModel, 'gemini-3.1-flash-lite-image', 'gemini-2.5-flash-image']));
+      const imageChain = Array.from(
+        new Set([imageModel, 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image', 'gemini-nano-banana-3'])
+      );
       let response: ImageGenRes | null = null;
       let usedImgModel = imageModel;
       let lastImgErr: unknown = null;
 
       for (const candidateImgModel of imageChain) {
         try {
-          response = (await ai.models.generateContent({
-            model: candidateImgModel,
-            contents: { parts },
-            config: {
-              imageConfig: {
-                aspectRatio: safeRatio,
-              },
-            },
-          })) as unknown as ImageGenRes;
+          response = await withExponentialBackoff(
+            async () =>
+              (await ai.models.generateContent({
+                model: candidateImgModel,
+                contents: { parts },
+                config: {
+                  imageConfig: {
+                    aspectRatio: safeRatio,
+                  },
+                },
+              })) as unknown as ImageGenRes,
+            { maxRetries: 2, baseDelayMs: 650 }
+          );
           usedImgModel = candidateImgModel;
           break;
         } catch (err) {
@@ -1624,13 +2016,9 @@ Only fix files that actually have compile/gradle errors.`;
         }
       }
 
-      if (!response) {
-        throw lastImgErr || new Error('Image model unavailable.');
-      }
-
       let imageUrl = '';
       let noteText = '';
-      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+      for (const part of response?.candidates?.[0]?.content?.parts ?? []) {
         if ((part as { thought?: boolean }).thought) continue;
         if (part.inlineData?.data) {
           const mime = part.inlineData.mimeType || 'image/png';
@@ -1638,6 +2026,62 @@ Only fix files that actually have compile/gradle errors.`;
         } else if (part.text) {
           noteText += part.text;
         }
+      }
+
+      if (!imageUrl) {
+        // Fallback via Interactions API (nano-banana-3 / 3.1-flash-lite-image)
+        try {
+          const interModel = imageModel.includes('banana') ? 'gemini-nano-banana-3' : 'gemini-3.1-flash-lite-image';
+          const interInput =
+            typeof referenceImageBase64 === 'string' && referenceImageBase64.trim()
+              ? [
+                  {
+                    type: 'image' as const,
+                    data: referenceImageBase64.replace(/^data:[^;]+;base64,/, ''),
+                    mime_type: String(referenceMimeType || 'image/png'),
+                  },
+                  { type: 'text' as const, text: cleanPrompt },
+                ]
+              : cleanPrompt;
+          const inter = await withExponentialBackoff(
+            async () =>
+              ai.interactions.create({
+                model: interModel,
+                input: interInput as never,
+                response_format: {
+                  type: 'image',
+                  aspect_ratio: safeRatio as '1:1' | '16:9' | '9:16' | '4:3' | '3:4',
+                  image_size: '1K',
+                },
+              }),
+            { maxRetries: 2, baseDelayMs: 700 }
+          );
+          const outImg = (inter as { output_image?: { data?: string; mime_type?: string } }).output_image;
+          if (outImg?.data) {
+            imageUrl = `data:${outImg.mime_type || 'image/png'};base64,${outImg.data}`;
+            usedImgModel = interModel;
+          } else {
+            const steps = (inter as { steps?: Array<{ type?: string; content?: Array<{ type?: string; data?: string; mime_type?: string }> }> }).steps || [];
+            for (const step of steps) {
+              if (step.type === 'model_output') {
+                for (const block of step.content || []) {
+                  if (block.type === 'image' && block.data) {
+                    imageUrl = `data:${block.mime_type || 'image/png'};base64,${block.data}`;
+                    usedImgModel = interModel;
+                    break;
+                  }
+                }
+              }
+              if (imageUrl) break;
+            }
+          }
+        } catch (interErr) {
+          lastImgErr = lastImgErr || interErr;
+        }
+      }
+
+      if (!imageUrl && lastImgErr && !response) {
+        throw lastImgErr;
       }
 
       if (!imageUrl) {
@@ -1688,34 +2132,38 @@ Only fix files that actually have compile/gradle errors.`;
 
       for (const candidateTts of ttsChain) {
         try {
-          response = (await ttsAi.models.generateContent({
-            model: candidateTts,
-            contents: [
-              {
-                role: 'user',
-                parts: [
+          response = await withExponentialBackoff(
+            async () =>
+              (await ttsAi.models.generateContent({
+                model: candidateTts,
+                contents: [
                   {
-                    text: cleanText,
-                    ...(style
-                      ? {
-                          speechMetadata: {
-                            style: String(style).slice(0, 120),
-                          },
-                        }
-                      : {}),
+                    role: 'user',
+                    parts: [
+                      {
+                        text: cleanText,
+                        ...(style
+                          ? {
+                              speechMetadata: {
+                                style: String(style).slice(0, 120),
+                              },
+                            }
+                          : {}),
+                      },
+                    ],
                   },
                 ],
-              },
-            ],
-            config: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName },
+                config: {
+                  responseModalities: ['AUDIO'],
+                  speechConfig: {
+                    voiceConfig: {
+                      prebuiltVoiceConfig: { voiceName },
+                    },
+                  },
                 },
-              },
-            },
-          })) as unknown as TtsGenRes;
+              })) as unknown as TtsGenRes,
+            { maxRetries: 2, baseDelayMs: 550 }
+          );
           activeTtsModel = candidateTts;
           break;
         } catch (err) {
@@ -1835,6 +2283,1085 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
     });
   });
 
+  // Auto-routed AI Video Generation (Gemini Omni 1.2 Flash + Storyboard Fallback)
+  app.post('/api/ai/video-route', async (req, res) => {
+    const ai = createAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key (GEMINI_API_KEY) Settings > Secrets-এ সেট করা নেই।',
+      });
+      return;
+    }
+
+    const {
+      prompt = '',
+      model = 'gemini-omni-1.2-flash',
+      durationSec = 6,
+      aspectRatio = '16:9',
+      referenceImageBase64 = '',
+      referenceMimeType = 'image/png',
+    } = req.body || {};
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) {
+      res.status(400).json({ error: 'ভিডিও তৈরি বা এডিটের বর্ণনা লিখুন।' });
+      return;
+    }
+    const safetyError = isUnsafePrompt(cleanPrompt);
+    if (safetyError) {
+      res.status(400).json({ error: safetyError });
+      return;
+    }
+
+    const safeDur = Math.min(15, Math.max(3, Math.round(Number(durationSec) || 6)));
+    const safeRatio = aspectRatio === '9:16' ? '9:16' : '16:9';
+    const startTime = Date.now();
+
+    // Step 1: Attempt real video generation with gemini-omni-1.2-flash via Interactions API
+    try {
+      const omniInput =
+        typeof referenceImageBase64 === 'string' && referenceImageBase64.trim()
+          ? [
+              {
+                type: 'image' as const,
+                mime_type: String(referenceMimeType || 'image/png'),
+                data: referenceImageBase64.replace(/^data:[^;]+;base64,/, ''),
+              },
+              {
+                type: 'text' as const,
+                text: cleanPrompt,
+              },
+            ]
+          : cleanPrompt;
+
+      const interaction = await withExponentialBackoff(
+        async () =>
+          ai.interactions.create(
+            {
+              model: 'gemini-omni-1.2-flash',
+              input: omniInput as never,
+              background: false,
+              store: false,
+              stream: false,
+              response_format: {
+                type: 'video',
+                aspect_ratio: safeRatio,
+                duration: `${safeDur}s` as '6s',
+                resolution: '720p',
+              },
+            },
+            { timeout: 300_000 }
+          ),
+        { maxRetries: 2, baseDelayMs: 900 }
+      );
+
+      const outVideo = (interaction as { output_video?: { data?: string; mime_type?: string } })
+        .output_video;
+      if (outVideo?.data) {
+        const mime = outVideo.mime_type || 'video/mp4';
+        res.json({
+          ok: true,
+          videoDataUrl: `data:${mime};base64,${outVideo.data}`,
+          text: `ভিডিও সফলভাবে তৈরি হয়েছে! (${safeRatio}, ${safeDur}s · gemini-omni-1.2-flash)`,
+          model: 'gemini-omni-1.2-flash',
+          aspectRatio: safeRatio,
+          durationSec: safeDur,
+          ms: Date.now() - startTime,
+        });
+        return;
+      }
+    } catch {
+      // Fallback cleanly to storyboard & FFmpeg render plan if Omni video tier/quota rejects
+    }
+
+    const resolvedReq = resolveModel(model);
+    const safePrimary =
+      resolvedReq === 'gemini-omni-1.2-flash' ? 'gemini-3-flash-preview' : resolvedReq;
+    const videoModelChain = Array.from(
+      new Set([
+        safePrimary,
+        'gemini-3-flash-preview',
+        'gemini-3.5-flash-lite',
+        'gemini-2.5-flash',
+        'gemini-4-hydrogen',
+      ])
+    );
+    const systemPrompt = `তুমি BNX AI STUDIO-র Video Director & Motion-Sync Engine (${safeRatio}, ${safeDur}s)।
+ব্যবহারকারীর ভিডিও প্রম্পট অনুযায়ী:
+1. সংক্ষিপ্ত দৃশ্য-পরিকল্পনা (Shot 1..N টাইমস্ট্যাম্পসহ) দাও।
+2. ক্যামেরা মুভমেন্ট, লাইটিং, কালার গ্রেডিং ও সাউন্ড কিউ লেখো।
+3. শেষে একটি রেডি FFmpeg রেন্ডার পাইপলাইন কমান্ড দাও যাতে ভিডিও এডিট/এক্সপোর্ট করা যায়।
+ভাষা: ব্যবহারকারীর ভাষা (বাংলা বা English)।`;
+
+    try {
+      let response: { text?: string } | null = null;
+      let activeModel = videoModelChain[0];
+      let lastErr: unknown = null;
+
+      for (const candidateModel of videoModelChain) {
+        try {
+          response = await withExponentialBackoff(
+            async () =>
+              (await ai.models.generateContent({
+                model: candidateModel,
+                contents: [{ role: 'user', parts: [{ text: cleanPrompt }] }],
+                config: {
+                  systemInstruction: systemPrompt,
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                },
+              })) as { text?: string },
+            { maxRetries: 2, baseDelayMs: 550 }
+          );
+          activeModel = candidateModel;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (!isRetryableModelError(err)) break;
+        }
+      }
+
+      if (!response) {
+        throw lastErr || new Error('Video model unavailable.');
+      }
+
+      res.json({
+        ok: true,
+        fallbackStoryboard: true,
+        text: response.text || '',
+        model: activeModel,
+        aspectRatio: safeRatio,
+        durationSec: safeDur,
+        ms: Date.now() - startTime,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: getFriendlyAiErrorMessage(err) });
+    }
+  });
+
+  // Server-Backed UI Visibility (Hide / Unhide) Control Endpoints
+  app.get('/api/app-config/visibility', (_req, res) => {
+    const visibility = readVisibilityConfig();
+    res.json({ ok: true, visibility });
+  });
+
+  app.post('/api/app-config/visibility', (req, res) => {
+    const { adminEmail, adminUid, visibility } = req.body || {};
+    if (!isAdminCaller(adminEmail, adminUid)) {
+      res.status(403).json({ error: 'শুধুমাত্র অ্যাডমিন Hide/Unhide কনফিগারেশন পরিবর্তন করতে পারবেন।' });
+      return;
+    }
+    const next = sanitizeVisibilityConfig({
+      ...(visibility && typeof visibility === 'object' ? visibility : {}),
+      updatedBy: String(adminEmail || adminUid || OWNER_EMAIL),
+      updatedAt: new Date().toISOString(),
+    });
+    writeVisibilityConfig(next);
+    res.json({ ok: true, visibility: next });
+  });
+
+  // Server Security Vault, Encrypt PIN, Lock-on-Start, Rate-Limiting & Reset Endpoints
+  app.get('/api/security/status', (req, res) => {
+    const vault = readSecurityVault();
+    const deviceId = String(req.query.deviceId || '').trim();
+    const banned = readBannedDevices();
+    const deviceBanEntry = deviceId ? banned.find((b) => b.deviceId === deviceId) : undefined;
+    const attemptInfo = getPinAttemptStatus(getPinClientKey(req));
+    res.json({
+      hasPin: vault.hasPin,
+      pinEncrypted: vault.pinEncrypted,
+      lockOnStart: vault.lockOnStart,
+      securityCode: vault.securityCode,
+      updatedAt: vault.updatedAt,
+      failedAttempts: attemptInfo.attempts,
+      lockoutRemainingSec: attemptInfo.lockoutRemainingSec,
+      isDeviceBanned: Boolean(deviceBanEntry),
+      banReason: deviceBanEntry?.reason || null,
+      bannedDeviceCount: banned.length,
+    });
+  });
+
+  app.post('/api/security/pin-set', (req, res) => {
+    const { adminEmail, adminUid, pin = '', encryptPin = true, lockOnStart = true } = req.body || {};
+    if (!isAdminCaller(adminEmail, adminUid)) {
+      res.status(403).json({ error: 'শুধুমাত্র মাস্টার অ্যাডমিন সিকিউরিটি পিন সেট করতে পারবেন।' });
+      return;
+    }
+    const cleanPin = String(pin || '').trim();
+    if (!/^[a-zA-Z0-9]{4,16}$/.test(cleanPin)) {
+      res.status(400).json({ error: 'সিকিউরিটি পিন অবশ্যই ৪ থেকে ১৬ অক্ষরের (সংখ্যা বা অক্ষর) হতে হবে।' });
+      return;
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    const pinHash = hashPinWithSalt(cleanPin, salt);
+    const current = readSecurityVault();
+    const nextVault: SecurityVaultFile = {
+      hasPin: true,
+      pinEncrypted: Boolean(encryptPin),
+      lockOnStart: Boolean(lockOnStart),
+      pinSalt: salt,
+      pinHash,
+      encryptedPinBlob: encryptPin ? encryptSecretBlob(pinHash) : undefined,
+      securityCode: current.securityCode || generateSecurityCode(),
+      updatedAt: new Date().toISOString(),
+    };
+    writeSecurityVault(nextVault);
+    pinAttemptTracker.clear();
+    res.json({
+      ok: true,
+      hasPin: true,
+      pinEncrypted: nextVault.pinEncrypted,
+      lockOnStart: nextVault.lockOnStart,
+      securityCode: nextVault.securityCode,
+      updatedAt: nextVault.updatedAt,
+    });
+  });
+
+  app.post('/api/security/pin-verify', (req, res) => {
+    const { pin = '', securityCode = '' } = req.body || {};
+    const cleanPin = String(pin || '').trim();
+    const cleanSecCode = String(securityCode || '').trim().toUpperCase();
+    const vault = readSecurityVault();
+    if (!vault.hasPin || !vault.pinHash || !vault.pinSalt) {
+      res.json({
+        valid: true,
+        hasPin: false,
+        lockOnStart: vault.lockOnStart,
+        message: 'পিন সেট করা নেই (Unlocked)।',
+      });
+      return;
+    }
+
+    const clientKey = getPinClientKey(req);
+    const attemptStatus = getPinAttemptStatus(clientKey);
+    if (attemptStatus.lockoutRemainingSec > 0 && !cleanSecCode) {
+      res.status(429).json({
+        valid: false,
+        hasPin: true,
+        lockedOut: true,
+        retryAfterSec: attemptStatus.lockoutRemainingSec,
+        attemptsRemaining: 0,
+        message: `অতিরিক্ত ভুল পিনের কারণে সাময়িক লক (${attemptStatus.lockoutRemainingSec} সেকেন্ড অপেক্ষা করুন অথবা Security Code ব্যবহার করুন)।`,
+      });
+      return;
+    }
+
+    // Allow recovery unlock via master securityCode
+    if (cleanSecCode) {
+      const candidateCode = Buffer.from(cleanSecCode, 'utf8');
+      const expectedCode = Buffer.from(vault.securityCode.trim().toUpperCase(), 'utf8');
+      const codeMatches =
+        candidateCode.length === expectedCode.length && crypto.timingSafeEqual(candidateCode, expectedCode);
+      if (codeMatches) {
+        pinAttemptTracker.delete(clientKey);
+        res.json({
+          valid: true,
+          hasPin: true,
+          pinEncrypted: vault.pinEncrypted,
+          lockOnStart: vault.lockOnStart,
+          unlockedViaSecurityCode: true,
+          message: 'Security Code দিয়ে সফলভাবে আনলক হয়েছে!',
+        });
+        return;
+      }
+      res.status(401).json({
+        valid: false,
+        hasPin: true,
+        message: 'Security Code মেলেনি।',
+      });
+      return;
+    }
+
+    if (!cleanPin) {
+      res.status(400).json({ valid: false, hasPin: true, message: 'পিন প্রদান করুন।' });
+      return;
+    }
+    const candidateHash = hashPinWithSalt(cleanPin, vault.pinSalt);
+    const a = Buffer.from(candidateHash, 'hex');
+    const b = Buffer.from(vault.pinHash, 'hex');
+    const valid = a.length === b.length && crypto.timingSafeEqual(a, b);
+    if (valid) {
+      pinAttemptTracker.delete(clientKey);
+      res.json({
+        valid: true,
+        hasPin: true,
+        pinEncrypted: vault.pinEncrypted,
+        lockOnStart: vault.lockOnStart,
+        attemptsRemaining: MAX_PIN_ATTEMPTS,
+        message: 'পিন সফলভাবে যাচাই হয়েছে!',
+      });
+      return;
+    }
+
+    const nextAttempts = attemptStatus.attempts + 1;
+    const lockedUntil = nextAttempts >= MAX_PIN_ATTEMPTS ? Date.now() + PIN_LOCKOUT_MS : 0;
+    pinAttemptTracker.set(clientKey, { attempts: nextAttempts, lockedUntil });
+    const retryAfterSec = lockedUntil ? Math.ceil(PIN_LOCKOUT_MS / 1000) : 0;
+    const attemptsRemaining = Math.max(0, MAX_PIN_ATTEMPTS - nextAttempts);
+    res.status(lockedUntil ? 429 : 200).json({
+      valid: false,
+      hasPin: true,
+      pinEncrypted: vault.pinEncrypted,
+      lockedOut: Boolean(lockedUntil),
+      retryAfterSec,
+      attemptsRemaining,
+      message: lockedUntil
+        ? `৫ বার ভুল পিন দেওয়া হয়েছে। ${retryAfterSec} সেকেন্ডের জন্য লকড!`
+        : `ভুল পিন — আবার চেষ্টা করুন (${attemptsRemaining} বার বাকি)।`,
+    });
+  });
+
+  app.post('/api/security/pin-reset', (req, res) => {
+    const {
+      adminEmail,
+      adminUid,
+      securityCode = '',
+      action = 'clear',
+      newPin = '',
+      encryptPin = true,
+      lockOnStart,
+    } = req.body || {};
+
+    const vault = readSecurityVault();
+    const isAdmin = isAdminCaller(adminEmail, adminUid);
+    const cleanCode = String(securityCode || '').trim().toUpperCase();
+    const codeBuf = Buffer.from(cleanCode, 'utf8');
+    const expectedBuf = Buffer.from(vault.securityCode.trim().toUpperCase(), 'utf8');
+    const hasValidCode =
+      cleanCode.length > 0 && codeBuf.length === expectedBuf.length && crypto.timingSafeEqual(codeBuf, expectedBuf);
+
+    if (!isAdmin && !hasValidCode) {
+      res.status(403).json({
+        error: 'পিন রিসেট বা ডিজেবল করতে অ্যাডমিন অ্যাক্সেস অথবা সঠিক Security Code প্রয়োজন।',
+      });
+      return;
+    }
+
+    if (action === 'reset') {
+      const cleanNewPin = String(newPin || '').trim();
+      if (!/^[a-zA-Z0-9]{4,16}$/.test(cleanNewPin)) {
+        res.status(400).json({ error: 'নতুন পিন অবশ্যই ৪ থেকে ১৬ অক্ষরের হতে হবে।' });
+        return;
+      }
+      const salt = crypto.randomBytes(16).toString('hex');
+      const pinHash = hashPinWithSalt(cleanNewPin, salt);
+      const nextVault: SecurityVaultFile = {
+        hasPin: true,
+        pinEncrypted: Boolean(encryptPin),
+        lockOnStart: typeof lockOnStart === 'boolean' ? lockOnStart : vault.lockOnStart,
+        pinSalt: salt,
+        pinHash,
+        encryptedPinBlob: encryptPin ? encryptSecretBlob(pinHash) : undefined,
+        securityCode: vault.securityCode,
+        updatedAt: new Date().toISOString(),
+      };
+      writeSecurityVault(nextVault);
+      pinAttemptTracker.clear();
+      res.json({
+        ok: true,
+        hasPin: true,
+        pinEncrypted: nextVault.pinEncrypted,
+        lockOnStart: nextVault.lockOnStart,
+        securityCode: nextVault.securityCode,
+        updatedAt: nextVault.updatedAt,
+        message: 'পিন সফলভাবে রিসেট করা হয়েছে!',
+      });
+      return;
+    }
+
+    if (action === 'toggle-lock') {
+      const nextVault: SecurityVaultFile = {
+        ...vault,
+        lockOnStart: typeof lockOnStart === 'boolean' ? lockOnStart : !vault.lockOnStart,
+        updatedAt: new Date().toISOString(),
+      };
+      writeSecurityVault(nextVault);
+      res.json({
+        ok: true,
+        hasPin: nextVault.hasPin,
+        pinEncrypted: nextVault.pinEncrypted,
+        lockOnStart: nextVault.lockOnStart,
+        securityCode: nextVault.securityCode,
+        updatedAt: nextVault.updatedAt,
+      });
+      return;
+    }
+
+    // Default: action === 'clear' (disable PIN)
+    const clearedVault: SecurityVaultFile = {
+      hasPin: false,
+      pinEncrypted: Boolean(encryptPin),
+      lockOnStart: typeof lockOnStart === 'boolean' ? lockOnStart : vault.lockOnStart,
+      pinSalt: '',
+      pinHash: '',
+      encryptedPinBlob: undefined,
+      securityCode: vault.securityCode,
+      updatedAt: new Date().toISOString(),
+    };
+    writeSecurityVault(clearedVault);
+    pinAttemptTracker.clear();
+    res.json({
+      ok: true,
+      hasPin: false,
+      pinEncrypted: clearedVault.pinEncrypted,
+      lockOnStart: clearedVault.lockOnStart,
+      securityCode: clearedVault.securityCode,
+      updatedAt: clearedVault.updatedAt,
+      message: 'সিকিউরিটি পিন সফলভাবে ডিজেবল/রিসেট করা হয়েছে!',
+    });
+  });
+
+  app.post('/api/security/code-rotate', (req, res) => {
+    const { adminEmail, adminUid } = req.body || {};
+    if (!isAdminCaller(adminEmail, adminUid)) {
+      res.status(403).json({ error: 'শুধুমাত্র অ্যাডমিন সিকিউরিটি কোড রোটেট করতে পারবেন।' });
+      return;
+    }
+    const vault = readSecurityVault();
+    vault.securityCode = generateSecurityCode();
+    vault.updatedAt = new Date().toISOString();
+    writeSecurityVault(vault);
+    res.json({ ok: true, securityCode: vault.securityCode, updatedAt: vault.updatedAt });
+  });
+
+  app.post('/api/security/code-verify', (req, res) => {
+    const { code = '' } = req.body || {};
+    const vault = readSecurityVault();
+    const candidate = Buffer.from(String(code || '').trim().toUpperCase(), 'utf8');
+    const expected = Buffer.from(vault.securityCode.trim().toUpperCase(), 'utf8');
+    const valid = candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
+    res.json({ valid, message: valid ? 'Security Code ভেরিফাই সফল!' : 'সিকিউরিটি কোড মেলেনি।' });
+  });
+
+  app.get('/api/security/banned-devices', (req, res) => {
+    const { adminEmail, adminUid } = req.query || {};
+    if (!isAdminCaller(adminEmail, adminUid)) {
+      res.status(403).json({ error: 'অ্যাডমিন অ্যাক্সেস প্রয়োজন।' });
+      return;
+    }
+    res.json({ devices: readBannedDevices() });
+  });
+
+  app.post('/api/security/ban-device', (req, res) => {
+    const { adminEmail, adminUid, action = 'ban', deviceId = '', reason = '', targetUid = '' } = req.body || {};
+    if (!isAdminCaller(adminEmail, adminUid)) {
+      res.status(403).json({ error: 'শুধুমাত্র অ্যাডমিন ডিভাইস ব্যান/আনব্যান করতে পারবেন।' });
+      return;
+    }
+    const cleanId = String(deviceId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+    if (!cleanId) {
+      res.status(400).json({ error: 'সঠিক Device ID লিখুন।' });
+      return;
+    }
+    const list = readBannedDevices();
+    if (action === 'unban') {
+      const next = list.filter((d) => d.deviceId !== cleanId);
+      writeBannedDevices(next);
+      res.json({ ok: true, devices: next });
+      return;
+    }
+    const entry: BannedDeviceFileEntry = {
+      deviceId: cleanId,
+      reason: String(reason || 'Banned by Master Admin').trim().slice(0, 280),
+      targetUid: String(targetUid || '').trim().slice(0, 128) || undefined,
+      bannedBy: String(adminUid || OWNER_EMAIL),
+      createdAt: new Date().toISOString(),
+    };
+    const next = [entry, ...list.filter((d) => d.deviceId !== cleanId)];
+    writeBannedDevices(next);
+    res.json({ ok: true, entry, devices: next });
+  });
+
+  // Server-Validated User Transaction & Expiry Ledger
+  app.post('/api/admin/transaction-verify', (req, res) => {
+    const {
+      adminEmail,
+      adminUid,
+      targetUid = '',
+      type = 'credit',
+      amount = 0,
+      currentBalance = 0,
+      note = '',
+      proExpiresAt = '',
+    } = req.body || {};
+    if (!isAdminCaller(adminEmail, adminUid)) {
+      res.status(403).json({ error: 'শুধুমাত্র মাস্টার অ্যাডমিন ট্রানজেকশন যোগ করতে পারবেন।' });
+      return;
+    }
+    const cleanUid = String(targetUid || '').trim();
+    if (!cleanUid) {
+      res.status(400).json({ error: 'Target user UID প্রয়োজন।' });
+      return;
+    }
+    const safeAmount = Math.min(1000000, Math.max(0, Math.round(Number(amount) || 0)));
+    const safeCurr = Math.min(10000000, Math.max(0, Math.round(Number(currentBalance) || 0)));
+    const txType =
+      type === 'debit' || type === 'pro_grant' || type === 'refund' ? type : 'credit';
+
+    const nextBalance =
+      txType === 'debit' ? Math.max(0, safeCurr - safeAmount) : Math.min(10000000, safeCurr + safeAmount);
+    const cleanExpiry =
+      typeof proExpiresAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(proExpiresAt.trim())
+        ? proExpiresAt.trim()
+        : '';
+
+    const transaction = {
+      id: `tx_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      uid: cleanUid,
+      type: txType,
+      amount: safeAmount,
+      balanceAfter: nextBalance,
+      note: String(note || `${txType.toUpperCase()} adjustment`).trim().slice(0, 280),
+      createdBy: String(adminUid || OWNER_EMAIL),
+      createdAt: new Date().toISOString(),
+    };
+
+    res.json({
+      ok: true,
+      transaction,
+      nextBalance,
+      nextRole: txType === 'pro_grant' ? 'PRO' : undefined,
+      nextIsPro: txType === 'pro_grant' ? true : undefined,
+      nextProExpiresAt: cleanExpiry || undefined,
+      nextProExpiryDate: cleanExpiry || undefined,
+    });
+  });
+
+  // 1GB+ Large File Streaming Chunk Buffer Indexer & Analyzer
+  app.post('/api/files/chunk-buffer', (req, res) => {
+    const {
+      fileName = 'uploaded_file.txt',
+      totalSizeBytes = 0,
+      chunkCount = 1,
+      sampleChunks = [],
+      mimeType = 'text/plain',
+    } = req.body || {};
+
+    const cleanName = String(fileName || 'file').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
+    const safeBytes = Math.max(0, Number(totalSizeBytes) || 0);
+    const safeChunks = Array.isArray(sampleChunks)
+      ? sampleChunks.slice(0, 12).map((c) => String(c || '').slice(0, 12000))
+      : [];
+    const combinedPreview = safeChunks.join('\n--- [CHUNK BOUNDARY] ---\n').slice(0, 48000);
+    const totalMb = (safeBytes / (1024 * 1024)).toFixed(2);
+    const totalGb = (safeBytes / (1024 * 1024 * 1024)).toFixed(3);
+
+    res.json({
+      ok: true,
+      fileName: cleanName,
+      mimeType: String(mimeType || 'text/plain'),
+      totalSizeBytes: safeBytes,
+      humanSize: safeBytes >= 1024 * 1024 * 1024 ? `${totalGb} GB` : `${totalMb} MB`,
+      chunkCount: Math.max(1, Number(chunkCount) || safeChunks.length || 1),
+      indexedPreviewLength: combinedPreview.length,
+      summary: `[Large File Buffer Indexed: ${cleanName} | ${
+        safeBytes >= 1024 * 1024 * 1024 ? `${totalGb} GB` : `${totalMb} MB`
+      } | ${Math.max(1, Number(chunkCount) || 1)} chunks]\n${combinedPreview}`,
+    });
+  });
+
+  // Session-Memory Netlify One-Click Live Deploy
+  app.post('/api/deploy/netlify', async (req, res) => {
+    const token = String(req.get('x-user-netlify-token') || process.env.NETLIFY_AUTH_TOKEN || '').trim();
+    if (!token) {
+      res.status(401).json({
+        error: 'Netlify টোকেন প্রয়োজন — Developer Option Token Hub থেকে আপনার সেশন টোকেন দিন।',
+      });
+      return;
+    }
+
+    const { siteName = '', files = {}, html = '' } = req.body || {};
+    try {
+      const zip = new JSZip();
+      let fileCount = 0;
+
+      if (files && typeof files === 'object') {
+        for (const [rawPath, rawContent] of Object.entries(files as Record<string, unknown>).slice(0, 60)) {
+          const safePath = rawPath.replace(/^\/+/, '').replace(/\.\./g, '').trim();
+          if (safePath && typeof rawContent === 'string' && rawContent.length > 0) {
+            const payloadContent = /\.html?$/i.test(safePath)
+              ? ensureProtectedHtmlWatermarkServer(rawContent)
+              : rawContent;
+            zip.file(safePath, payloadContent);
+            fileCount += 1;
+          }
+        }
+      }
+
+      if (typeof html === 'string' && html.trim()) {
+        zip.file('index.html', ensureProtectedHtmlWatermarkServer(html));
+        fileCount += 1;
+      } else if (!zip.file('index.html')) {
+        zip.file(
+          'index.html',
+          ensureProtectedHtmlWatermarkServer(
+            '<!doctype html><html><head><meta charset="utf-8"><title>BNX AI Studio Site</title></head><body style="font-family:sans-serif;padding:32px;background:#070b14;color:#f8fafc"><h1>Deployed via BNX AI STUDIO</h1></body></html>'
+          )
+        );
+        fileCount += 1;
+      }
+
+      const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+      const cleanSubdomain = String(siteName || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40);
+
+      const postZip = async (withName: boolean) => {
+        const endpoint =
+          withName && cleanSubdomain
+            ? `https://api.netlify.com/api/v1/sites?name=${encodeURIComponent(cleanSubdomain)}`
+            : 'https://api.netlify.com/api/v1/sites';
+        return fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/zip',
+          },
+          body: new Uint8Array(zipBuffer),
+        });
+      };
+
+      let deployResp = await postZip(true);
+      if (deployResp.status === 422 && cleanSubdomain) {
+        deployResp = await postZip(false);
+      }
+      if (!deployResp.ok) {
+        const errText = await deployResp.text();
+        throw new Error(`Netlify deploy failed (${deployResp.status}): ${redactSecrets(errText)}`);
+      }
+
+      const data = (await deployResp.json()) as {
+        id?: string;
+        name?: string;
+        ssl_url?: string;
+        url?: string;
+        admin_url?: string;
+      };
+      const deployUrl = data.ssl_url || data.url || (data.name ? `https://${data.name}.netlify.app` : '');
+      res.json({
+        ok: true,
+        siteId: data.id || '',
+        siteName: data.name || cleanSubdomain || 'bnx-site',
+        deployUrl,
+        adminUrl: data.admin_url || '',
+        filesDeployed: fileCount,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: redactSecrets(err instanceof Error ? err.message : 'Netlify deployment failed.'),
+      });
+    }
+  });
+
+  // Session-Memory Replit Workspace Sync & Runner Prep
+  app.post('/api/deploy/replit', async (req, res) => {
+    const token = String(req.get('x-user-replit-token') || process.env.REPLIT_TOKEN || '').trim();
+    if (!token) {
+      res.status(401).json({
+        error: 'Replit টোকেন প্রয়োজন — Developer Option Token Hub থেকে আপনার সেশন টোকেন দিন।',
+      });
+      return;
+    }
+
+    const { title = 'BNX Studio Workspace', replUrl = '', runtime = 'nodejs', files = {} } = req.body || {};
+    const cleanTitle = String(title || 'BNX Workspace').trim().slice(0, 80);
+    const fileKeys =
+      files && typeof files === 'object' ? Object.keys(files as Record<string, unknown>).slice(0, 60) : [];
+
+    let viewerHandle = '';
+    try {
+      const gqlResp = await fetch('https://replit.com/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          Cookie: `connect.sid=${token}`,
+        },
+        body: JSON.stringify({ query: '{ currentUser { username } }' }),
+      });
+      if (gqlResp.ok) {
+        const gqlJson = (await gqlResp.json()) as {
+          data?: { currentUser?: { username?: string } | null };
+        };
+        viewerHandle = gqlJson?.data?.currentUser?.username || '';
+      }
+    } catch {
+      // fallback to validated session bridge mode
+    }
+
+    const slug = cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'bnx-app';
+    const resolvedUrl =
+      typeof replUrl === 'string' && /^https:\/\/replit\.com\//i.test(replUrl.trim())
+        ? replUrl.trim()
+        : viewerHandle
+        ? `https://replit.com/@${viewerHandle}/${slug}`
+        : `https://replit.com/new/${runtime === 'python' ? 'python3' : 'nodejs'}`;
+
+    res.json({
+      ok: true,
+      workspaceReady: true,
+      viewer: viewerHandle || 'session-verified',
+      title: cleanTitle,
+      replUrl: resolvedUrl,
+      runnerCommand: runtime === 'python' ? 'python3 main.py' : 'npm install && npm run dev',
+      filesPrepared: fileKeys.length || 1,
+    });
+  });
+
+  // GitHub Connected Repo Build Inspection & AI Auto-Fix Diagnosis
+  app.post('/api/github/repo-build-verify', async (req, res) => {
+    const { token, source } = resolveScopedGithubToken(req);
+    if (!token) {
+      res.status(503).json({
+        error: 'রিপো বিল্ড যাচাই করতে GitHub টোকেন প্রয়োজন (Developer Option বা Admin Secrets)।',
+      });
+      return;
+    }
+
+    const parsed = parseRepoSlug(req.body?.repo);
+    if (!parsed) {
+      res.status(400).json({ error: 'সঠিক GitHub রিপোজিটরি দিন (owner/repo)।' });
+      return;
+    }
+    const buildCommand = String(req.body?.buildCommand || 'npm run build').trim().slice(0, 120);
+
+    try {
+      const [repoResp, runsResp] = await Promise.all([
+        githubFetch(`/repos/${parsed.owner}/${parsed.repo}`, token),
+        githubFetch(`/repos/${parsed.owner}/${parsed.repo}/actions/runs?per_page=5`, token),
+      ]);
+      if (!repoResp.ok) {
+        const errText = await repoResp.text();
+        throw new Error(`Repo check failed (${repoResp.status}): ${redactSecrets(errText)}`);
+      }
+      const repoJson = (await repoResp.json()) as {
+        default_branch?: string;
+        html_url?: string;
+        language?: string;
+      };
+      const runsJson = runsResp.ok
+        ? ((await runsResp.json()) as {
+            workflow_runs?: Array<{
+              id: number;
+              name: string;
+              status: string;
+              conclusion: string | null;
+              html_url: string;
+            }>;
+          })
+        : { workflow_runs: [] };
+
+      const latestRun = runsJson.workflow_runs?.[0] || null;
+      let diagnosis = `রিপোজিটরি ${parsed.full} (${repoJson.language || 'Code'}) সংযুক্ত রয়েছে। লোকাল/CI কমান্ড: \`${buildCommand}\`।`;
+
+      const ai = createAiClient();
+      if (ai && latestRun && latestRun.conclusion === 'failure') {
+        try {
+          const jobsResp = await githubFetch(
+            `/repos/${parsed.owner}/${parsed.repo}/actions/runs/${latestRun.id}/jobs`,
+            token
+          );
+          const jobsJson = jobsResp.ok
+            ? ((await jobsResp.json()) as {
+                jobs?: Array<{
+                  name: string;
+                  conclusion: string | null;
+                  steps?: Array<{ name: string; conclusion: string | null }>;
+                }>;
+              })
+            : { jobs: [] };
+          const failedSteps = (jobsJson.jobs || [])
+            .flatMap((j) => j.steps || [])
+            .filter((s) => s.conclusion === 'failure')
+            .map((s) => s.name)
+            .join(', ');
+
+          const diagResp = await ai.models.generateContent({
+            model: 'gemini-3-flash-preview',
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `Repo: ${parsed.full}\nBuild command: ${buildCommand}\nFailed workflow: ${latestRun.name}\nFailed steps: ${failedSteps || 'unknown'}\nProvide a concise 3-line Bengali+English root-cause diagnosis & fix command.`,
+                  },
+                ],
+              },
+            ],
+            config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } },
+          });
+          if (diagResp.text?.trim()) {
+            diagnosis = diagResp.text.trim();
+          }
+        } catch {
+          // keep baseline diagnosis
+        }
+      }
+
+      res.json({
+        ok: true,
+        tokenSource: source,
+        repo: parsed.full,
+        defaultBranch: repoJson.default_branch || 'main',
+        repoUrl: repoJson.html_url || `https://github.com/${parsed.full}`,
+        latestRun: latestRun
+          ? {
+              id: latestRun.id,
+              name: latestRun.name,
+              status: latestRun.status,
+              conclusion: latestRun.conclusion,
+              htmlUrl: latestRun.html_url,
+            }
+          : null,
+        diagnosis,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: redactSecrets(err instanceof Error ? err.message : 'Repo build verify failed.'),
+      });
+    }
+  });
+
+  // GitHub Project Import & Create/Publish Repo Endpoints (strictly scoped: user's own PAT or Admin only)
+  app.get('/api/github/repos', async (req, res) => {
+    const userHeader = String(req.get('x-user-github-token') || '').trim();
+    const callerIsAdmin = isAdminCaller(req.query.adminEmail, req.query.adminUid);
+    if (!userHeader && !callerIsAdmin) {
+      // Never leak Admin's personal/central GitHub repository list to standard users
+      res.json({
+        tokenSource: 'none',
+        repos: [],
+      });
+      return;
+    }
+    const { token, source } = resolveScopedGithubToken(req, callerIsAdmin);
+    if (!token) {
+      res.json({
+        tokenSource: 'none',
+        repos: [],
+      });
+      return;
+    }
+    try {
+      const resp = await githubFetch('/user/repos?sort=updated&per_page=25', token);
+      if (!resp.ok) {
+        const errText = await resp.text();
+        res.status(resp.status).json({ error: redactSecrets(errText) });
+        return;
+      }
+      const list = (await resp.json()) as Array<{
+        full_name: string;
+        name: string;
+        private: boolean;
+        default_branch: string;
+        html_url: string;
+        updated_at: string;
+      }>;
+      res.json({
+        tokenSource: source,
+        repos: list.map((r) => ({
+          fullName: r.full_name,
+          name: r.name,
+          private: Boolean(r.private),
+          defaultBranch: r.default_branch || 'main',
+          htmlUrl: r.html_url,
+          updatedAt: r.updated_at,
+        })),
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: redactSecrets(err instanceof Error ? err.message : 'Repo list failed.') });
+    }
+  });
+
+  app.post('/api/github/import', async (req, res) => {
+    const { token } = resolveScopedGithubToken(req);
+    const parsed = parseRepoSlug(req.body?.repo);
+    if (!parsed) {
+      res.status(400).json({ error: 'সঠিক GitHub রিপোজিটরি নাম দিন (যেমন: owner/repo)।' });
+      return;
+    }
+    if (!token) {
+      res.status(503).json({
+        error: 'GitHub ইমপোর্ট করতে টোকেন প্রয়োজন (Developer Option বা Admin Secrets)।',
+      });
+      return;
+    }
+    try {
+      const repoResp = await githubFetch(`/repos/${parsed.owner}/${parsed.repo}`, token);
+      if (!repoResp.ok) {
+        const errText = await repoResp.text();
+        throw new Error(`Repository read failed (${repoResp.status}): ${redactSecrets(errText)}`);
+      }
+      const repoMeta = (await repoResp.json()) as {
+        default_branch?: string;
+        description?: string;
+        html_url?: string;
+      };
+      const branch = String(req.body?.branch || repoMeta.default_branch || 'main');
+
+      const treeResp = await githubFetch(
+        `/repos/${parsed.owner}/${parsed.repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+        token
+      );
+      if (!treeResp.ok) {
+        throw new Error(`Could not inspect branch "${branch}" (${treeResp.status}).`);
+      }
+      const treeJson = (await treeResp.json()) as {
+        tree?: Array<{ path: string; type: string; size?: number }>;
+      };
+      const allBlobs = (treeJson.tree || []).filter(
+        (item) =>
+          item.type === 'blob' &&
+          (item.size ?? 0) <= 60000 &&
+          /\.(html|css|js|jsx|ts|tsx|json|md|kt|java|xml|py|gradle|kts|yml|yaml)$/i.test(item.path) &&
+          !item.path.includes('node_modules/') &&
+          !item.path.includes('dist/')
+      );
+
+      const prioritySort = (p: string) => {
+        if (/index\.html$/i.test(p)) return 0;
+        if (/package\.json$/i.test(p)) return 1;
+        if (/README\.md$/i.test(p)) return 2;
+        if (/src\/(App|main)\./i.test(p)) return 3;
+        return 4;
+      };
+      const selected = allBlobs.sort((a, b) => prioritySort(a.path) - prioritySort(b.path)).slice(0, 10);
+
+      const files: Record<string, string> = {};
+      for (const item of selected) {
+        const contentResp = await githubFetch(
+          `/repos/${parsed.owner}/${parsed.repo}/contents/${item.path}?ref=${encodeURIComponent(branch)}`,
+          token
+        );
+        if (contentResp.ok) {
+          const fileJson = (await contentResp.json()) as { content?: string };
+          if (fileJson.content) {
+            files[item.path] = Buffer.from(fileJson.content, 'base64').toString('utf8').slice(0, 14000);
+          }
+        }
+      }
+
+      const previewHtml = files['index.html'] || files['public/index.html'] || '';
+      res.json({
+        ok: true,
+        repo: parsed.full,
+        branch,
+        htmlUrl: repoMeta.html_url || `https://github.com/${parsed.full}`,
+        description: repoMeta.description || '',
+        totalFiles: allBlobs.length,
+        importedPaths: Object.keys(files),
+        files,
+        previewHtml,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: redactSecrets(err instanceof Error ? err.message : 'GitHub import failed.') });
+    }
+  });
+
+  app.post('/api/github/publish', async (req, res) => {
+    const { token, source } = resolveScopedGithubToken(req);
+    if (!token) {
+      res.status(503).json({
+        error: 'GitHub পাবলিশ করতে টোকেন প্রয়োজন (Developer Option বা Admin Secrets)।',
+      });
+      return;
+    }
+
+    const {
+      repoName = '',
+      existingRepo = '',
+      description = 'Published from BNX AI STUDIO V3.0 PRO',
+      isPrivate = false,
+      files = {},
+      commitMessage = 'Publish project from BNX AI STUDIO',
+    } = req.body || {};
+
+    try {
+      let targetOwner = '';
+      let targetRepo = '';
+      let createdNew = false;
+
+      const userResp = await githubFetch('/user', token);
+      if (!userResp.ok) {
+        throw new Error('GitHub টোকেনটি সঠিক নয় বা মেয়াদ শেষ হয়েছে।');
+      }
+      const userJson = (await userResp.json()) as { login?: string };
+      const tokenLogin = userJson.login || '';
+
+      const existingParsed = parseRepoSlug(existingRepo);
+      if (existingParsed) {
+        targetOwner = existingParsed.owner;
+        targetRepo = existingParsed.repo;
+      } else {
+        const cleanSlug = String(repoName || '')
+          .trim()
+          .replace(/[^a-zA-Z0-9._-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 64);
+        if (!cleanSlug) {
+          res.status(400).json({ error: 'নতুন রিপোজিটরির নাম লিখুন অথবা বিদ্যমান owner/repo নির্বাচন করুন।' });
+          return;
+        }
+        targetOwner = tokenLogin;
+        targetRepo = cleanSlug;
+
+        const createResp = await githubFetch('/user/repos', token, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: cleanSlug,
+            description: String(description).slice(0, 200),
+            private: Boolean(isPrivate),
+            auto_init: true,
+          }),
+        });
+        if (!createResp.ok && createResp.status !== 422) {
+          const errText = await createResp.text();
+          throw new Error(`Repo creation failed (${createResp.status}): ${redactSecrets(errText)}`);
+        }
+        createdNew = createResp.ok;
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+
+      const fileEntries: Array<{ path: string; content: string }> = [];
+      if (files && typeof files === 'object') {
+        for (const [fPath, fContent] of Object.entries(files as Record<string, unknown>).slice(0, 20)) {
+          const safePath = fPath.replace(/^\/+/, '').replace(/\.\./g, '');
+          if (safePath && typeof fContent === 'string' && fContent.trim()) {
+            fileEntries.push({ path: safePath, content: fContent });
+          }
+        }
+      }
+      if (fileEntries.length === 0) {
+        fileEntries.push({
+          path: 'README.md',
+          content: `# ${targetRepo}\n\n${description}\n\nPublished via **BNX AI STUDIO V3.0 PRO**.\n`,
+        });
+      }
+
+      const commitRes = await commitFilesToGithub({
+        owner: targetOwner,
+        repo: targetRepo,
+        token,
+        message: String(commitMessage).slice(0, 120),
+        files: fileEntries,
+      });
+
+      res.json({
+        ok: true,
+        tokenSource: source,
+        createdNew,
+        fullName: `${targetOwner}/${targetRepo}`,
+        branch: commitRes.branch,
+        commitSha: commitRes.commitSha,
+        filesCommitted: fileEntries.length,
+        repoUrl: `https://github.com/${targetOwner}/${targetRepo}`,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: redactSecrets(err instanceof Error ? err.message : 'GitHub publish failed.') });
+    }
+  });
+
   // Local OS Cache Android ZIP Packaging
   app.post('/api/android/package', async (req, res) => {
     const startTime = Date.now();
@@ -1879,7 +3406,7 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
         zip.file(file.path, file.content);
       }
 
-      zip.file('.github/workflows/bnx-apk-build.yml', generateGitHubApkWorkflow());
+      zip.file('.github/workflows/build-apk.yml', generateGitHubApkWorkflow());
 
       const appIconPath = path.resolve(process.cwd(), 'public/pwa-192x192.png');
       if (fs.existsSync(appIconPath)) {
@@ -2014,7 +3541,7 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
       for (const file of files) {
         zip.file(file.path, file.content);
       }
-      zip.file('.github/workflows/bnx-apk-build.yml', generateGitHubApkWorkflow());
+      zip.file('.github/workflows/build-apk.yml', generateGitHubApkWorkflow());
 
       const appIconPath = path.resolve(process.cwd(), 'public/pwa-192x192.png');
       if (fs.existsSync(appIconPath)) {

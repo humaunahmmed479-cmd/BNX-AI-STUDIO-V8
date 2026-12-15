@@ -3,24 +3,35 @@ import {
   AlertTriangle,
   ArrowLeft,
   Bell,
+  Bot,
   Copy,
   Cpu,
   Crown,
+  FolderGit2,
   Globe,
   ImagePlus,
+  KeyRound,
   Layers,
   Link2,
+  Lock,
   LogOut,
+  Mail,
   Mic,
   Palette,
   Play,
+  Plus,
   Shield,
   Sparkles,
+  Terminal,
   Trash2,
+  UploadCloud,
   Volume2,
 } from 'lucide-react';
 import type {
+  AutomationPermissionsState,
   BgThemeId,
+  SavedMacro,
+  StudioVisibilityConfig,
   ThemeMode,
   ThinkAnimation,
   UserRecord,
@@ -30,18 +41,32 @@ import type {
 import {
   BAR_ACCENTS,
   BG_THEMES,
+  DEFAULT_VISIBILITY_CONFIG,
   MODEL_CATALOG,
   THEMES,
   THINK_STYLES,
   autoCorrectModelId,
   validateSafeHttpsUrl,
 } from '../lib/storage';
+import {
+  executeAppAutomation,
+  getNativeAutomationBridge,
+  readNativePermissionStatus,
+  validateSafeAutomationCommand,
+} from '../lib/automation';
 import { ProcessingCoreOrb } from './ProcessingCoreOrb';
+import { SupportHeadsetIcon } from './BrandIcons';
 
 interface SettingsSheetProps {
   user: UserRecord;
   isAdmin: boolean;
   isPro: boolean;
+  isProActive: boolean;
+  developerToken: string;
+  hasSecurityPin: boolean;
+  lockOnStart?: boolean;
+  visibility?: StudioVisibilityConfig;
+  deviceId: string;
   theme: ThemeMode;
   bgTheme: BgThemeId;
   bgUrl: string;
@@ -62,6 +87,8 @@ interface SettingsSheetProps {
   enableWebSearch: boolean;
   notificationPermission: string;
   micPermission: string;
+  automationPermissions: AutomationPermissionsState;
+  macros: SavedMacro[];
   onClose: () => void;
   onSetTheme: (theme: ThemeMode) => void;
   onSetBgTheme: (bgTheme: BgThemeId) => void;
@@ -82,11 +109,21 @@ interface SettingsSheetProps {
   onToggleWebSearch: () => void;
   onToggleAmbientShift: () => void;
   onToggleOverlay: () => void;
+  onUpdateAutomationPermissions: (next: AutomationPermissionsState) => void;
+  onAddMacro: (macro: Omit<SavedMacro, 'id' | 'createdAt'>) => void;
+  onDeleteMacro: (macroId: string) => void;
   onRequestNotifications: () => void;
   onRequestMic: () => void;
+  onRefreshSecurityStatus?: () => Promise<void>;
+  onLockApp?: () => void;
   onClearAllMemory: () => void;
   onOpenPro: () => void;
   onOpenAdmin: () => void;
+  onOpenSupportHub: () => void;
+  onOpenDeveloperOption: () => void;
+  onOpenGithubImport: () => void;
+  onOpenGithubPublish: () => void;
+  onOpenMailbox: () => void;
   onLogout: () => void;
   onToast: (msg: string) => void;
 }
@@ -95,6 +132,12 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   user,
   isAdmin,
   isPro,
+  isProActive,
+  developerToken,
+  hasSecurityPin,
+  lockOnStart = true,
+  visibility = DEFAULT_VISIBILITY_CONFIG,
+  deviceId,
   theme,
   bgTheme,
   bgUrl,
@@ -115,6 +158,8 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   enableWebSearch,
   notificationPermission,
   micPermission,
+  automationPermissions,
+  macros,
   onClose,
   onSetTheme,
   onSetBgTheme,
@@ -135,11 +180,21 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   onToggleWebSearch,
   onToggleAmbientShift,
   onToggleOverlay,
+  onUpdateAutomationPermissions,
+  onAddMacro,
+  onDeleteMacro,
   onRequestNotifications,
   onRequestMic,
+  onRefreshSecurityStatus,
+  onLockApp,
   onClearAllMemory,
   onOpenPro,
   onOpenAdmin,
+  onOpenSupportHub,
+  onOpenDeveloperOption,
+  onOpenGithubImport,
+  onOpenGithubPublish,
+  onOpenMailbox,
   onLogout,
   onToast,
 }) => {
@@ -148,7 +203,21 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   const [voiceUrlInput, setVoiceUrlInput] = useState(customVoiceUrl);
   const [confirmClearMemory, setConfirmClearMemory] = useState(false);
   const [serverHasGeminiKey, setServerHasGeminiKey] = useState<boolean | null>(null);
+  const [pinTestInput, setPinTestInput] = useState('');
+  const [pinChecking, setPinChecking] = useState(false);
+  const [pinResultState, setPinResultState] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [showPinRecovery, setShowPinRecovery] = useState(false);
+  const [recoveryCodeInput, setRecoveryCodeInput] = useState('');
+  const [recoveryNewPinInput, setRecoveryNewPinInput] = useState('');
+  const [macroName, setMacroName] = useState('');
+  const [macroApp, setMacroApp] = useState('Termux');
+  const [macroCmd, setMacroCmd] = useState('');
   const photoUploadRef = useRef<HTMLInputElement | null>(null);
+
+  const canRunAutomation =
+    isAdmin || (Boolean(user.features?.developer) && Boolean(user.features?.aiCommand));
+  const liveAutoPerms = readNativePermissionStatus(automationPermissions);
+  const hasNativeBridge = Boolean(getNativeAutomationBridge());
 
   useEffect(() => {
     fetch('/api/health')
@@ -214,11 +283,25 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             <div className="font-display text-base font-bold">{user.displayName}</div>
             <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{user.email}</div>
             <div className="mt-1.5 font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
-              {isAdmin ? 'MASTER ADMIN' : isPro ? 'PRO VIP' : 'FREE TIER'} · Quota {user.dailyCount}/{user.dailyLimit} · Balance {user.balance ?? 500}
+              {isAdmin ? 'MASTER ADMIN' : isProActive ? 'PRO VIP' : 'FREE TIER'} · Quota {user.dailyCount}/{user.dailyLimit} · Balance {user.balance ?? 500}
+            </div>
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-2 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+              <span>Device: {deviceId}</span>
+              {user.proExpiresAt && (
+                <span
+                  className={`rounded-md px-2 py-0.5 font-bold ${
+                    isProActive
+                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-rose-500/15 text-rose-500'
+                  }`}
+                >
+                  {isProActive ? `PRO Valid Until ${user.proExpiresAt}` : `PRO Expired (${user.proExpiresAt})`}
+                </span>
+              )}
             </div>
 
             <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
-              {!isPro && (
+              {(isAdmin || visibility.showProUpgrade) && (!isPro || !isProActive) && (
                 <button
                   type="button"
                   onClick={onOpenPro}
@@ -248,6 +331,271 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Unhidden Pro Workspace: Support Hub, Developer Option, GitHub Sync & Mailbox */}
+          {(isAdmin ||
+            visibility.showSupportHub ||
+            visibility.showDeveloperOption ||
+            visibility.showMailbox ||
+            hasSecurityPin) && (
+            <div className="space-y-2.5 rounded-2xl border border-cyan-500/30 bg-white p-4 shadow-sm dark:bg-slate-900/85">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-sm font-bold">
+                Support Hub, Developer Option &amp; GitHub Sync
+              </h3>
+              <span className="rounded-lg bg-cyan-500/15 px-2 py-0.5 text-[10px] font-bold text-cyan-600 dark:text-cyan-400">
+                V3.0 PRO
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={onOpenSupportHub}
+                className="flex items-center justify-between gap-3 rounded-xl border border-cyan-500/35 bg-gradient-to-r from-cyan-500/10 to-indigo-500/10 p-3 text-left transition hover:border-cyan-400"
+              >
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-tr from-cyan-500/20 to-indigo-600/25 border border-cyan-400/35 shadow">
+                    <SupportHeadsetIcon className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold">Support Hub</div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      Telegram, YouTube, TikTok &amp; Ticket
+                    </div>
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenDeveloperOption}
+                className="flex items-center justify-between gap-3 rounded-xl border border-indigo-500/35 bg-indigo-500/10 p-3 text-left transition hover:border-indigo-400"
+              >
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow">
+                    <Terminal className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold">Developer Option</div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {isAdmin || user.features?.developer
+                        ? developerToken
+                          ? 'Session Token Active'
+                          : 'Unlocked · Attach Token'
+                        : 'Locked · Request Access'}
+                    </div>
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenGithubImport}
+                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-left transition hover:border-cyan-500 dark:border-slate-800 dark:bg-slate-950/50"
+              >
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white dark:bg-slate-800">
+                    <FolderGit2 className="h-4 w-4 text-cyan-400" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold">Import from GitHub</div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      রিপোজিটরি কোড চ্যাটে আনুন
+                    </div>
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenGithubPublish}
+                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-left transition hover:border-emerald-500 dark:border-slate-800 dark:bg-slate-950/50"
+              >
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
+                    <UploadCloud className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold">Publish to New GitHub Repo</div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      প্রজেক্ট সরাসরি গিটহাবে পাঠান
+                    </div>
+                  </div>
+                </div>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenMailbox}
+              className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-xs font-bold transition hover:border-cyan-500 dark:border-slate-800 dark:bg-slate-950/50"
+            >
+              <span className="flex items-center gap-2">
+                <Mail className="h-4 w-4 text-cyan-500" />
+                Two-Way Mailbox, Voice Reply &amp; Studio AI Bot
+              </span>
+              <span className="inline-flex items-center gap-1 font-mono text-[10px] text-indigo-500">
+                <Bot className="h-3.5 w-3.5" /> Open
+              </span>
+            </button>
+
+            {hasSecurityPin && (
+              <div className="space-y-2.5 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-amber-600 dark:text-amber-300">
+                    <KeyRound className="h-3.5 w-3.5" />
+                    Security PIN Verification ({lockOnStart ? 'Startup Lock ON' : 'Manual Lock'})
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {onLockApp && (
+                      <button
+                        type="button"
+                        onClick={onLockApp}
+                        className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-amber-500"
+                      >
+                        <Lock className="h-3 w-3" /> Lock Now
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowPinRecovery((v) => !v)}
+                      className="rounded-lg border border-amber-500/40 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300"
+                    >
+                      {showPinRecovery ? 'Hide Reset' : 'Reset via Code'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={pinTestInput}
+                    onChange={(e) => {
+                      setPinTestInput(e.target.value);
+                      setPinResultState(null);
+                    }}
+                    placeholder="সিকিউরিটি পিন যাচাই করুন…"
+                    className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-900"
+                  />
+                  <button
+                    type="button"
+                    disabled={pinChecking || !pinTestInput.trim()}
+                    onClick={() => {
+                      setPinChecking(true);
+                      fetch('/api/security/pin-verify', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ pin: pinTestInput.trim() }),
+                      })
+                        .then((r) => r.json())
+                        .then((d) => {
+                          const ok = Boolean(d.valid);
+                          const msg = d.message || (ok ? 'Verified' : 'Invalid PIN');
+                          setPinResultState({ ok, msg });
+                          onToast(msg);
+                        })
+                        .catch(() =>
+                          setPinResultState({ ok: false, msg: 'যাচাই করা যায়নি।' })
+                        )
+                        .finally(() => setPinChecking(false));
+                    }}
+                    className="min-h-[34px] rounded-xl bg-amber-600 px-3 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    {pinChecking ? 'Checking…' : 'Verify PIN'}
+                  </button>
+                </div>
+
+                {showPinRecovery && (
+                  <div className="space-y-2 rounded-xl border border-slate-200 bg-white/80 p-2.5 dark:border-slate-700 dark:bg-slate-900/80">
+                    <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      Master Security Code দিয়ে পিন রিসেট বা বন্ধ করুন
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        value={recoveryCodeInput}
+                        onChange={(e) => setRecoveryCodeInput(e.target.value)}
+                        placeholder="BNX-SEC-XXXX-XXXX"
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs uppercase dark:border-slate-700 dark:bg-slate-950"
+                      />
+                      <input
+                        type="password"
+                        value={recoveryNewPinInput}
+                        onChange={(e) => setRecoveryNewPinInput(e.target.value)}
+                        placeholder="নতুন পিন (খালি = Disable)"
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={pinChecking || !recoveryCodeInput.trim()}
+                      onClick={() => {
+                        const cleanNew = recoveryNewPinInput.trim();
+                        if (cleanNew && !/^[a-zA-Z0-9]{4,16}$/.test(cleanNew)) {
+                          setPinResultState({
+                            ok: false,
+                            msg: 'নতুন পিন অবশ্যই ৪–১৬ অক্ষরের হতে হবে।',
+                          });
+                          return;
+                        }
+                        setPinChecking(true);
+                        fetch('/api/security/pin-reset', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({
+                            securityCode: recoveryCodeInput.trim().toUpperCase(),
+                            action: cleanNew ? 'reset' : 'clear',
+                            newPin: cleanNew,
+                            encryptPin: true,
+                          }),
+                        })
+                          .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+                          .then(async ({ ok, d }) => {
+                            if (!ok) {
+                              setPinResultState({
+                                ok: false,
+                                msg: d.error || 'Security Code সঠিক নয়।',
+                              });
+                              return;
+                            }
+                            setRecoveryCodeInput('');
+                            setRecoveryNewPinInput('');
+                            setShowPinRecovery(false);
+                            setPinResultState({
+                              ok: true,
+                              msg: d.message || 'PIN আপডেট হয়েছে!',
+                            });
+                            if (onRefreshSecurityStatus) await onRefreshSecurityStatus();
+                            onToast(d.message || 'PIN রিসেট সম্পন্ন!');
+                          })
+                          .catch(() =>
+                            setPinResultState({ ok: false, msg: 'সার্ভারে সংযোগ করা যায়নি।' })
+                          )
+                          .finally(() => setPinChecking(false));
+                      }}
+                      className="min-h-[32px] w-full rounded-lg bg-indigo-600 text-xs font-bold text-white disabled:opacity-50"
+                    >
+                      {recoveryNewPinInput.trim() ? 'Reset PIN with Code' : 'Disable PIN with Code'}
+                    </button>
+                  </div>
+                )}
+
+                {pinResultState && (
+                  <p
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold ${
+                      pinResultState.ok
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                    }`}
+                  >
+                    {pinResultState.msg}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+          )}
 
           {/* Voice Speaker (Male / Female / Customize URL), Language & Web Search */}
           <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/85">
@@ -579,13 +927,80 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             </div>
           </div>
 
-          {/* Android App Permissions & Display Over Other Apps */}
-          <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/85">
-            <div>
-              <h3 className="font-display text-sm font-bold">Android Permissions &amp; Display Over Apps</h3>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                অ্যাপে Display Over Other Apps, ভয়েস মাইক এবং অ্যালার্ট নোটিফিকেশন পারমিশন পরিচালনা করুন।
-              </p>
+          {/* Android App Permissions, AccessibilityService & Display Over Other Apps */}
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/85">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display text-sm font-bold">
+                    Android Automation, Accessibility &amp; Display Over Apps
+                  </h3>
+                  <span
+                    className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-bold ${
+                      hasNativeBridge
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                        : 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                    }`}
+                  >
+                    {hasNativeBridge ? 'Native Android Bridge' : 'Web Sandbox + Quick Orb'}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  {hasNativeBridge
+                    ? 'নেটিভ অ্যান্ড্রয়েড Accessibility Service এবং System Overlay সংযুক্ত আছে।'
+                    : 'ওয়েব ব্রাউজারে সিস্টেম-লেভেল Accessibility সীমাবদ্ধ — এর পরিবর্তে Quick Floating AI Orb ও Call Overlay সক্রিয় থাকে।'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const bridge = getNativeAutomationBridge();
+                  if (bridge?.openAccessibilitySettings) {
+                    bridge.openAccessibilitySettings();
+                    if (!liveAutoPerms.overlay && bridge.requestOverlaySettings) {
+                      bridge.requestOverlaySettings();
+                    }
+                    onToast('Android Accessibility ও Overlay সেটিংস ওপেন করা হয়েছে');
+                  } else {
+                    const nextGranted = !liveAutoPerms.accessibility;
+                    onUpdateAutomationPermissions({
+                      accessibility: nextGranted,
+                      overlay: nextGranted || overlayEnabled,
+                      intentLauncher: true,
+                    });
+                    if (nextGranted && !overlayEnabled) onToggleOverlay();
+                    onToast(
+                      nextGranted
+                        ? 'Automation & Web Overlay সক্রিয় করা হয়েছে ✓'
+                        : 'Automation পারমিশন নিষ্ক্রিয় করা হয়েছে'
+                    );
+                  }
+                }}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-indigo-600 px-3.5 text-xs font-bold text-white shadow"
+              >
+                <Shield className="h-3.5 w-3.5" />
+                Grant Automation &amp; Accessibility Permissions
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {[
+                { label: 'AccessibilityService', ok: liveAutoPerms.accessibility },
+                { label: 'Display Over Apps', ok: liveAutoPerms.overlay || overlayEnabled },
+                { label: 'Intent Launcher', ok: liveAutoPerms.intentLauncher },
+              ].map((perm) => (
+                <div
+                  key={perm.label}
+                  className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs font-bold ${
+                    perm.ok
+                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  <span>{perm.label}</span>
+                  <span>{perm.ok ? 'Granted' : 'Not Granted'}</span>
+                </div>
+              ))}
             </div>
 
             <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
@@ -594,13 +1009,21 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 <div>
                   <div className="text-xs font-bold">Display Over Other Apps (Floating AI Orb)</div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {overlayEnabled ? 'Overlay Bubble Active' : 'যেকোনো স্ক্রিন থেকে দ্রুত AI অ্যাক্সেস'}
+                    {overlayEnabled
+                      ? hasNativeBridge
+                        ? 'Native Overlay & Floating Orb Active'
+                        : 'Quick Floating AI Orb Active (Web)'
+                      : 'যেকোনো ট্যাব বা স্ক্রিন থেকে দ্রুত AI ও কল অ্যাক্সেস'}
                   </div>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={onToggleOverlay}
+                onClick={() => {
+                  const bridge = getNativeAutomationBridge();
+                  if (bridge?.requestOverlaySettings) bridge.requestOverlaySettings();
+                  onToggleOverlay();
+                }}
                 className={`min-h-[34px] rounded-xl px-3 text-xs font-bold ${
                   overlayEnabled
                     ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
@@ -656,6 +1079,121 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 {micPermission === 'granted' ? 'Granted' : 'Request Mic'}
               </button>
             </div>
+          </div>
+
+          {/* Macro & Script Automation Runner */}
+          <div className="space-y-3 rounded-2xl border border-indigo-500/30 bg-white p-4 shadow-sm dark:bg-slate-900/85">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-sm font-bold">
+                  Macro &amp; Script Automation Runner
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  নিরাপদ কমান্ড ও রেডিমেড ম্যাক্রো সেভ করে এক ক্লিকে YouTube, Termux বা Code Editor-এ চালান।
+                </p>
+              </div>
+              <span
+                className={`rounded-lg px-2 py-0.5 text-[10px] font-bold ${
+                  canRunAutomation
+                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                }`}
+              >
+                {canRunAutomation ? 'Dual-Layer Unlocked' : 'Needs Admin: Developer + AI Command'}
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              {macros.map((m) => (
+                <div
+                  key={m.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 text-xs font-bold">
+                      <span>{m.name}</span>
+                      <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] text-indigo-600 dark:text-indigo-300">
+                        {m.targetApp}
+                      </span>
+                    </div>
+                    <div className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      {m.command}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!canRunAutomation) {
+                          onToast('ডুয়াল-লেয়ার পারমিশন (Developer + AI Command ON) প্রয়োজন।');
+                          return;
+                        }
+                        void executeAppAutomation(m.targetApp, m.command).then((r) =>
+                          onToast(r.message)
+                        );
+                      }}
+                      className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-cyan-600 px-2.5 text-[11px] font-bold text-white"
+                    >
+                      <Play className="h-3 w-3" /> Run
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteMacro(m.id)}
+                      className="inline-flex min-h-[30px] items-center rounded-lg border border-rose-500/35 px-2 text-rose-500"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 border-t border-slate-200 pt-2.5 sm:grid-cols-4 dark:border-slate-800">
+              <input
+                value={macroName}
+                onChange={(e) => setMacroName(e.target.value)}
+                placeholder="Macro নাম…"
+                className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+              <select
+                value={macroApp}
+                onChange={(e) => setMacroApp(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+              >
+                <option value="Termux">Termux</option>
+                <option value="YouTube">YouTube</option>
+                <option value="Code Editor">Code Editor</option>
+                <option value="Browser">Browser</option>
+              </select>
+              <input
+                value={macroCmd}
+                onChange={(e) => setMacroCmd(e.target.value)}
+                placeholder="Command বা Search Query…"
+                className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs sm:col-span-2 dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const check = validateSafeAutomationCommand(macroCmd);
+                if (!check.safe) {
+                  onToast(check.reason || 'অবৈধ কমান্ড');
+                  return;
+                }
+                onAddMacro({
+                  name: macroName.trim() || `${macroApp} Macro`,
+                  targetApp: macroApp,
+                  command: macroCmd.trim(),
+                  autoRun: true,
+                });
+                setMacroName('');
+                setMacroCmd('');
+                onToast('নতুন ম্যাক্রো সেভ হয়েছে ✓');
+              }}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 text-xs font-bold text-white"
+            >
+              <Plus className="h-3.5 w-3.5" /> Save New Macro
+            </button>
           </div>
 
           {/* Themes & Custom Background */}

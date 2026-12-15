@@ -20,6 +20,7 @@
         "watermarkText": { "type": "string", "maxLength": 64 },
         "watermarkOpacity": { "type": "number" },
         "watermarkLock": { "type": "boolean" },
+        "uiVisibility": { "type": "object" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 }
       },
@@ -47,22 +48,31 @@
     },
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Per-user PII-isolated profile, quota, balance, and per-user feature permissions.",
+      "description": "Per-user PII-isolated profile, quota, balance, PRO expiry date, device fingerprint, and feature permissions.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "email": { "type": "string", "minLength": 3, "maxLength": 180 },
         "role": { "type": "string", "enum": ["USER", "PRO", "ADMIN"], "maxLength": 16 },
+        "isPro": { "type": "boolean" },
         "banned": { "type": "boolean" },
+        "isBanned": { "type": "boolean" },
         "dailyLimit": { "type": "number" },
         "dailyCount": { "type": "number" },
         "lastDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "balance": { "type": "number" },
+        "proExpiresAt": { "type": "string", "maxLength": 24 },
+        "proExpiryDate": { "type": "string", "maxLength": 24 },
+        "deviceId": { "type": "string", "maxLength": 128 },
         "featPhoto": { "type": "boolean" },
         "featVideo": { "type": "boolean" },
         "featCoding": { "type": "boolean" },
         "featApkBuild": { "type": "boolean" },
+        "featDeveloper": { "type": "boolean" },
+        "featAiCommand": { "type": "boolean" },
+        "featAiApp": { "type": "boolean" },
+        "featDisplayOver": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -78,6 +88,21 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserTransaction": {
+      "title": "UserTransaction",
+      "description": "Admin-audited credit/debit/PRO grant transaction ledger entry per user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["credit", "debit", "pro_grant", "refund"], "maxLength": 16 },
+        "amount": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "note": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "type", "amount", "balanceAfter", "note", "createdBy", "createdAt"]
     },
     "SavedProject": {
       "title": "SavedProject",
@@ -101,6 +126,8 @@
         "embeddedHtml": { "type": "string", "maxLength": 50000 },
         "lastInstallUrl": { "type": "string", "maxLength": 512 },
         "lastBuiltAt": { "type": "string", "maxLength": 80 },
+        "liveDeployUrl": { "type": "string", "maxLength": 512 },
+        "deployProvider": { "type": "string", "enum": ["github", "netlify", "replit"], "maxLength": 16 },
         "files": { "type": "object" },
         "chatContext": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -123,7 +150,7 @@
     },
     "SecurityAlert": {
       "title": "SecurityAlert",
-      "description": "VIP request or audit alert submitted by signed-in user and managed by Admin.",
+      "description": "VIP, Developer access, or audit alert submitted by signed-in user and managed by Admin.",
       "type": "object",
       "properties": {
         "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -164,6 +191,47 @@
         "resolved",
         "createdAt"
       ]
+    },
+    "MailReply": {
+      "title": "MailReply",
+      "description": "Two-way threaded reply message inside a mailbox thread.",
+      "type": "object",
+      "properties": {
+        "mailId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorRole": { "type": "string", "enum": ["USER", "ADMIN"], "maxLength": 16 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["mailId", "authorUid", "authorName", "authorRole", "text", "createdAt"]
+    },
+    "BannedDevice": {
+      "title": "BannedDevice",
+      "description": "Banned device fingerprint IDs blocked from studio access.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "bannedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "reason", "bannedBy", "createdAt"]
+    },
+    "SecurityVault": {
+      "title": "SecurityVault",
+      "description": "Admin-only security metadata (hashed/encrypted PIN state & rotated code metadata; never plaintext PINs).",
+      "type": "object",
+      "properties": {
+        "hasPin": { "type": "boolean" },
+        "pinEncrypted": { "type": "boolean" },
+        "pinHash": { "type": "string", "maxLength": 256 },
+        "securityCode": { "type": "string", "maxLength": 64 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hasPin", "pinEncrypted", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -177,11 +245,15 @@
     },
     "/users/{uid}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Per-user PII-isolated profile, balance, quota, and feature access controls."
+      "description": "Per-user PII-isolated profile, balance, expiry date, device ID, and feature access controls."
     },
     "/users/{uid}/projects/{projectId}": {
       "schema": { "$ref": "#/entities/SavedProject" },
       "description": "User-owned categorized saved projects (apps, html, photo)."
+    },
+    "/users/{uid}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/UserTransaction" },
+      "description": "Immutable per-user transaction history managed strictly by Master Admin."
     },
     "/proCodes/{codeId}": {
       "schema": { "$ref": "#/entities/ProCode" },
@@ -189,11 +261,23 @@
     },
     "/alerts/{alertId}": {
       "schema": { "$ref": "#/entities/SecurityAlert" },
-      "description": "User-submitted VIP/security alerts reviewed and resolved by Admin."
+      "description": "User-submitted VIP/developer/security alerts reviewed and resolved by Admin."
     },
     "/mails/{mailId}": {
       "schema": { "$ref": "#/entities/StudioMail" },
       "description": "Two-way Admin <-> User mailbox for reports, direct messages, and all-user broadcasts."
+    },
+    "/mails/{mailId}/replies/{replyId}": {
+      "schema": { "$ref": "#/entities/MailReply" },
+      "description": "Two-way conversation replies nested under each mailbox thread."
+    },
+    "/bannedDevices/{deviceId}": {
+      "schema": { "$ref": "#/entities/BannedDevice" },
+      "description": "Device ban list enforced on startup and protected actions."
+    },
+    "/securityVault/{vaultId}": {
+      "schema": { "$ref": "#/entities/SecurityVault" },
+      "description": "Admin-only security PIN hash & rotated security code vault."
     }
   }
 }

@@ -14,7 +14,9 @@ import {
   FileText,
   FolderArchive,
   FolderDown,
+  Gamepad2,
   GitBranch,
+  Globe,
   HardDrive,
   Image as ImageIcon,
   Loader2,
@@ -22,9 +24,12 @@ import {
   Package,
   Play,
   RefreshCw,
+  Rocket,
   RotateCcw,
   Smartphone,
+  Terminal,
   Trash2,
+  Video,
   Wrench,
 } from 'lucide-react';
 import type {
@@ -44,6 +49,8 @@ interface ProjectsViewProps {
   adminUid?: string;
   userUid?: string;
   canApkBuild?: boolean;
+  netlifyToken?: string;
+  replitToken?: string;
   watermark: WatermarkSettings;
   apkCfg: ApkConfig;
   githubRepo: string;
@@ -56,6 +63,8 @@ interface ProjectsViewProps {
   onLoadProjectToBuilder: (project: SavedProject) => void;
   onRenameProject: (id: string, nextTitle: string) => void;
   onSaveBuiltApkProject?: (project: SavedProject) => void;
+  onStartPipelinePrompt?: (prompt: string) => void;
+  onUpdateProjectDeploy?: (id: string, liveDeployUrl: string, provider: 'netlify' | 'replit') => void;
   onDeleteProject: (id: string) => void;
   onClearProjects: () => void;
   onToast: (msg: string) => void;
@@ -126,6 +135,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   adminUid,
   userUid,
   canApkBuild = true,
+  netlifyToken = '',
+  replitToken = '',
   watermark,
   apkCfg,
   githubRepo,
@@ -138,12 +149,15 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   onLoadProjectToBuilder,
   onRenameProject,
   onSaveBuiltApkProject,
+  onStartPipelinePrompt,
+  onUpdateProjectDeploy,
   onDeleteProject,
   onClearProjects,
   onToast,
   onCopy,
   onPreviewHtml,
 }) => {
+  const [deployingProjectId, setDeployingProjectId] = useState<string | null>(null);
   const [building, setBuilding] = useState(false);
   const [progress, setProgress] = useState(0);
   const [steps, setSteps] = useState<BuildStepState[]>([]);
@@ -586,6 +600,62 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     );
   };
 
+  const handleDeployProjectLive = async (
+    proj: SavedProject,
+    provider: 'netlify' | 'replit'
+  ) => {
+    if (deployingProjectId) return;
+    setDeployingProjectId(proj.id);
+    try {
+      const htmlMatch = /```html\r?\n([\s\S]*?)```/i.exec(proj.res || '');
+      const rawHtml = proj.embeddedHtml || htmlMatch?.[1] || '';
+      if (provider === 'netlify') {
+        const res = await fetch('/api/deploy/netlify', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(netlifyToken.trim() ? { 'X-User-Netlify-Token': netlifyToken.trim() } : {}),
+          },
+          body: JSON.stringify({
+            siteName: proj.title || 'bnx-app',
+            files: proj.files || {},
+            html: rawHtml,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        onUpdateProjectDeploy?.(proj.id, data.deployUrl, 'netlify');
+        if (inspectProject?.id === proj.id) {
+          setInspectProject({ ...proj, liveDeployUrl: data.deployUrl, deployProvider: 'netlify' });
+        }
+        onToast(`Netlify লাইভ হয়েছে: ${data.deployUrl}`);
+      } else {
+        const res = await fetch('/api/deploy/replit', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(replitToken.trim() ? { 'X-User-Replit-Token': replitToken.trim() } : {}),
+          },
+          body: JSON.stringify({
+            title: proj.title || 'BNX Studio Workspace',
+            files: proj.files || (rawHtml ? { 'index.html': rawHtml } : {}),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        onUpdateProjectDeploy?.(proj.id, data.replUrl, 'replit');
+        if (inspectProject?.id === proj.id) {
+          setInspectProject({ ...proj, liveDeployUrl: data.replUrl, deployProvider: 'replit' });
+        }
+        onToast(`Replit Workspace প্রস্তুত: ${data.runnerCommand}`);
+      }
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : `${provider} deployment failed.`);
+    } finally {
+      setDeployingProjectId(null);
+    }
+  };
+
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-4">
       {/* Header Banner */}
@@ -595,7 +665,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             BNX Projects, Apps &amp; APK Factory
           </div>
           <p className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-            সেভ করা সব Apps, HTML ও Photo প্রজেক্ট এখান থেকে রিবিল্ড, রিনেম, GitHub সিঙ্ক ও ডিভাইসে সেভ করুন।
+            সেভ করা সব Apps, HTML ও Photo প্রজেক্ট এখান থেকে রিবিল্ড, Netlify/Replit লাইভ ডিপ্লয়, GitHub সিঙ্ক ও ডিভাইসে সেভ করুন।
           </p>
         </div>
         <a
@@ -607,6 +677,55 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           Android Source (.zip)
         </a>
       </div>
+
+      {/* Heavy Build Starter Pipelines (CLI Batch Game & GitHub Actions Social Video App) */}
+      {onStartPipelinePrompt && (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <button
+            type="button"
+            onClick={() =>
+              onStartPipelinePrompt(
+                'Build a complete 2D / Mid-Size 3D WebGL Game (CLI Batch Mode) in a single self-contained HTML5 + Canvas/Three.js architecture with touch + keyboard controls, score HUD, sound effects, pause/restart, and zero external broken assets. Wrap with ready APK WebView export.'
+              )
+            }
+            className="flex items-start gap-3 rounded-2xl border border-indigo-500/30 bg-white/90 p-3.5 text-left shadow-sm transition hover:border-indigo-400 dark:border-indigo-500/25 dark:bg-slate-900/85"
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-500">
+              <Gamepad2 className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="font-display text-xs font-bold text-slate-900 dark:text-white">
+                2D / Mid-Size 3D Game (CLI Batch Mode)
+              </div>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                Canvas2D / Three.js ও টাচ কন্ট্রোলসহ সম্পূর্ণ ইন্টারঅ্যাক্টিভ গেম ও APK সোর্স তৈরি শুরু করুন।
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              onStartPipelinePrompt(
+                'Build a TikTok-Style Vertical Short Video Social App (GitHub Actions Pipeline + Android APK Ready) with vertical swipe feed, auto-play controls, double-tap like animation, comment drawer, share sheet, and Firebase/Cloudinary-ready media feed layout.'
+              )
+            }
+            className="flex items-start gap-3 rounded-2xl border border-fuchsia-500/30 bg-white/90 p-3.5 text-left shadow-sm transition hover:border-fuchsia-400 dark:border-fuchsia-500/25 dark:bg-slate-900/85"
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-fuchsia-500/15 text-fuchsia-500">
+              <Video className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="font-display text-xs font-bold text-slate-900 dark:text-white">
+                TikTok-Style Social Video App (GitHub Actions Pipeline)
+              </div>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                ভার্টিকাল ভিডিও ফিড, লাইক-কমেন্ট-শেয়ার এবং Cloud APK বিল্ড পাইপলাইনসহ পূর্ণ অ্যাপ তৈরি করুন।
+              </p>
+            </div>
+          </button>
+        </div>
+      )}
 
       {/* Categorized Saved Projects Grid (Apps / HTML / Photo + Three-dot Menu) */}
       <div className="rounded-2xl border border-slate-200 bg-white/90 p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/85 sm:p-5">
@@ -858,11 +977,22 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                       {item.res}
                     </div>
 
-                    {(item.githubRepo || item.appDir) && (
+                    {(item.githubRepo || item.appDir || item.liveDeployUrl) && (
                       <div
                         onClick={(e) => e.stopPropagation()}
                         className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400"
                       >
+                        {item.liveDeployUrl && (
+                          <a
+                            href={item.liveDeployUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-md border border-teal-500/35 bg-teal-500/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-teal-600 hover:underline dark:text-teal-300"
+                          >
+                            <Globe className="h-3 w-3" />
+                            {item.deployProvider === 'replit' ? 'Replit Live' : 'Netlify Live'}
+                          </a>
+                        )}
                         {item.githubRepo && (
                           <a
                             href={`https://github.com/${item.githubRepo}`}
@@ -902,6 +1032,17 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                       >
                         <Eye className="h-3 w-3 text-cyan-500" />
                         Preview
+                      </button>
+                    )}
+                    {(item.embeddedHtml || item.files) && (
+                      <button
+                        type="button"
+                        disabled={deployingProjectId === item.id}
+                        onClick={() => void handleDeployProjectLive(item, 'netlify')}
+                        className="inline-flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-lg border border-teal-500/40 bg-teal-500/10 px-2.5 text-[11px] font-bold text-teal-700 hover:bg-teal-500/20 disabled:opacity-50 dark:text-teal-300"
+                      >
+                        <Rocket className="h-3 w-3" />
+                        {deployingProjectId === item.id ? 'Deploying…' : 'Netlify'}
                       </button>
                     )}
                     {item.lastInstallUrl && (
@@ -1515,6 +1656,39 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   <Cloud className="h-3.5 w-3.5" />
                   Rebuild APK from Source
                 </button>
+              )}
+              {inspectProject.liveDeployUrl && (
+                <a
+                  href={inspectProject.liveDeployUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-teal-600 px-3.5 text-xs font-bold text-white"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open Live Site
+                </a>
+              )}
+              {(inspectProject.embeddedHtml || inspectProject.files) && (
+                <>
+                  <button
+                    type="button"
+                    disabled={deployingProjectId === inspectProject.id}
+                    onClick={() => void handleDeployProjectLive(inspectProject, 'netlify')}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-teal-500/40 bg-teal-500/10 px-3 text-xs font-bold text-teal-700 dark:text-teal-300"
+                  >
+                    <Rocket className="h-3.5 w-3.5" />
+                    Deploy Netlify
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deployingProjectId === inspectProject.id}
+                    onClick={() => void handleDeployProjectLive(inspectProject, 'replit')}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-orange-500/40 bg-orange-500/10 px-3 text-xs font-bold text-orange-700 dark:text-orange-300"
+                  >
+                    <Terminal className="h-3.5 w-3.5" />
+                    Run Replit
+                  </button>
+                </>
               )}
               <button
                 type="button"

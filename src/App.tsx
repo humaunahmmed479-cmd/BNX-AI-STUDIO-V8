@@ -3,28 +3,45 @@ import {
   Camera,
   FileUp,
   FolderKanban,
+  Github,
   Globe,
   Image as ImageIcon,
+  Lock,
+  LogOut,
   Mail,
   Mic,
+  MicOff,
   Music,
+  Phone,
   Plus,
   Send,
+  Settings,
   Shield,
+  ShieldAlert,
+  Square,
+  Terminal,
+  UploadCloud,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import type {
+  AutomationPermissionsState,
   ChatTurn,
   GroundingSource,
+  ImageAttachment,
+  MailReplyItem,
   MusicHistoryItem,
+  SavedMacro,
   SavedProject,
+  SecurityStatusInfo,
   SessionUser,
   SpeedMode,
   StudioMailItem,
   StudioProfile,
   StudioState,
+  StudioVisibilityConfig,
+  TransactionRecord,
   TurnApkBuildState,
   UserFeatureAccess,
   UserRecord,
@@ -36,16 +53,29 @@ import {
   BUILTIN_PROFILES,
   DEFAULT_FEATURE_ACCESS,
   DEFAULT_PROJECT_NOTES,
+  DEFAULT_VISIBILITY_CONFIG,
   OWNER_EMAIL,
+  OWNER_IDENTITY_PROFILE,
   SPEED_CONFIG,
+  SUPPORT_LINKS,
   UNIFIED_STUDIO_SYSTEM_PROMPT,
+  getOrCreateDeviceId,
   inferBuildTrack,
   inferProjectCategory,
+  isOwnerIdentityPrompt,
+  isProActiveForUser,
+  isVideoGenPrompt,
   loadStudioState,
   resolveTaskModel,
   saveStudioState,
   todayStr,
 } from './lib/storage';
+import {
+  detectDualModeRequest,
+  executeAppAutomation,
+  readNativePermissionStatus,
+  validateSafeAutomationCommand,
+} from './lib/automation';
 import {
   bundleHtmlArtifacts,
   extractArtifactsFromMarkdown,
@@ -53,7 +83,12 @@ import {
 } from './lib/artifacts';
 import { sha256Hex } from './lib/crypto';
 import {
+  addMailReplyToFirestore,
+  adminAddTransactionToFirestore,
+  adminBanDeviceInFirestore,
   adminListAllUsers,
+  adminListBannedDevices,
+  adminUnbanDeviceInFirestore,
   adminUpdateUserAccess,
   auth,
   deleteUserProjectFromFirestore,
@@ -61,17 +96,21 @@ import {
   incrementUserDailyUsage,
   listAccessibleMails,
   listUserSavedProjects,
+  listUserTransactions,
   markMailReadInFirestore,
   resolveMailInFirestore,
   saveGlobalAppConfig,
   saveUserProjectToFirestore,
+  sendFirebasePasswordReset,
   signInWithGooglePopup,
   signOutFirebase,
   submitAlertToFirestore,
   submitMailToFirestore,
   subscribeAccessibleMails,
+  subscribeBannedDevice,
   subscribeFirebaseAuth,
   subscribeGlobalAppConfig,
+  subscribeUserProfile,
 } from './lib/firebase';
 import { SplashScreen } from './components/SplashScreen';
 import { LoginScreen } from './components/LoginScreen';
@@ -83,10 +122,21 @@ import { PillNavbar } from './components/PillNavbar';
 import { SettingsSheet } from './components/SettingsSheet';
 import { AdminConsoleSheet } from './components/AdminConsoleSheet';
 import { MusicHistoryModal } from './components/MusicHistoryModal';
-import { VipProModal } from './components/VipProModal';
+import { VipProModal, type ProPaymentPayload } from './components/VipProModal';
 import { HtmlPreviewModal } from './components/HtmlPreviewModal';
 import { ReportInboxModal } from './components/ReportInboxModal';
+import { SupportHubModal } from './components/SupportHubModal';
+import { GithubFlowModal } from './components/GithubFlowModal';
+import { DeveloperControllerModal } from './components/DeveloperControllerModal';
+import { CallSessionOverlay } from './components/CallSessionOverlay';
+import { PinLockOverlay } from './components/PinLockOverlay';
 import { ProcessingCoreOrb } from './components/ProcessingCoreOrb';
+import {
+  SupportHeadsetIcon,
+  TelegramVectorIcon,
+  TikTokVectorIcon,
+  YouTubeVectorIcon,
+} from './components/BrandIcons';
 
 interface GeminiAuroraPalette {
   name: string;
@@ -141,8 +191,23 @@ function isApkBuildPrompt(text: string): boolean {
 }
 
 function isDirectImagePrompt(text: string): boolean {
-  return /^(?:generate|create|make|draw|paint|design)\s+(?:an?\s+)?(?:image|photo|picture|poster|logo|artwork)\b|^(?:একটি\s+)?(?:ছবি|ফটো|পোস্টার|লোগো)\s*(?:তৈরি|আঁক|বানা)/i.test(
-    text.trim()
+  const clean = text.trim();
+  if (
+    !clean ||
+    isVideoGenPrompt(clean) ||
+    isApkBuildPrompt(clean) ||
+    /\b(html|css|js|ts|tsx|code|website|web\s*app|react|script|python|java|kotlin)\b|কোড|ওয়েবসাইট|ওয়েব/i.test(
+      clean
+    )
+  ) {
+    return false;
+  }
+  return (
+    /\b(generate|create|make|draw|paint|design|render|illustrate)\s+(?:me\s+)?(?:an?\s+|some\s+)?(?:ai\s+|hd\s+|4k\s+|realistic\s+)?(?:image|photo|picture|pic|poster|logo|avatar|wallpaper|illustration|portrait|artwork)\b/i.test(
+      clean
+    ) ||
+    /\b(?:image|photo|picture|pic|poster|logo|artwork)\s+of\b/i.test(clean) ||
+    /(?:একটি|একটা)?\s*(?:ছবি|ফটো|পোস্টার|লোগো|আর্ট)\s*(?:তৈরি|আঁক|বানা|দাও|কর)/i.test(clean)
   );
 }
 
@@ -236,6 +301,7 @@ function getBnxNative(): BnxNativeBridge | undefined {
 }
 
 export default function App() {
+  const deviceId = useMemo(() => getOrCreateDeviceId(), []);
   const [state, setState] = useState<StudioState>(() => loadStudioState());
   const [splashDone, setSplashDone] = useState(false);
   const [prompt, setPrompt] = useState('');
@@ -247,17 +313,37 @@ export default function App() {
   const [adminOpen, setAdminOpen] = useState(false);
   const [musicOpen, setMusicOpen] = useState(false);
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [inboxInitialTab, setInboxInitialTab] = useState<'inbox' | 'bot' | 'report'>('inbox');
+  const [supportHubOpen, setSupportHubOpen] = useState(false);
+  const [developerModalOpen, setDeveloperModalOpen] = useState(false);
+  const [githubModalMode, setGithubModalMode] = useState<'import' | 'publish' | null>(null);
+  const [developerGithubToken, setDeveloperGithubToken] = useState('');
+  const [developerNetlifyToken, setDeveloperNetlifyToken] = useState('');
+  const [developerReplitToken, setDeveloperReplitToken] = useState('');
   const [vipModalPendingSpeed, setVipModalPendingSpeed] = useState<SpeedMode | null>(null);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
   const [stagedHtml, setStagedHtml] = useState('');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [paletteIdx, setPaletteIdx] = useState(0);
   const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null);
+  const [speakerMuted, setSpeakerMuted] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [interimSpeech, setInterimSpeech] = useState('');
+  const [callModeOpen, setCallModeOpen] = useState(false);
+  const [orbMenuOpen, setOrbMenuOpen] = useState(false);
+  const [pinLocked, setPinLocked] = useState(false);
   const [githubReady, setGithubReady] = useState(false);
+  const [centralGithubRepo, setCentralGithubRepo] = useState('');
   const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
   const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
   const [activeResumedProject, setActiveResumedProject] = useState<SavedProject | null>(null);
+  const [deviceBanInfo, setDeviceBanInfo] = useState<{ banned: boolean; reason: string } | null>(null);
+  const [securityStatus, setSecurityStatus] = useState<SecurityStatusInfo>({
+    hasPin: false,
+    pinEncrypted: true,
+    lockOnStart: true,
+    securityCode: '',
+  });
 
   const [notifPerm, setNotifPerm] = useState<string>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
@@ -272,6 +358,15 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const apkPollTimersRef = useRef<Record<string, number>>({});
   const customVoiceAudioRef = useRef<HTMLAudioElement | null>(null);
+  const speechRecRef = useRef<{ abort: () => void; stop: () => void } | null>(null);
+  const micWantedRef = useRef(false);
+  const micRestartTimerRef = useRef<number | null>(null);
+  const ttsKeepAliveRef = useRef<number | null>(null);
+  const ttsSpeakDelayRef = useRef<number | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
+  const rafPendingRef = useRef(false);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -305,8 +400,20 @@ export default function App() {
   );
 
   const handleStopSpeak = useCallback(() => {
+    if (ttsSpeakDelayRef.current) {
+      window.clearTimeout(ttsSpeakDelayRef.current);
+      ttsSpeakDelayRef.current = null;
+    }
+    if (ttsKeepAliveRef.current) {
+      window.clearInterval(ttsKeepAliveRef.current);
+      ttsKeepAliveRef.current = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
     }
     if (customVoiceAudioRef.current) {
       customVoiceAudioRef.current.pause();
@@ -316,8 +423,11 @@ export default function App() {
   }, []);
 
   const handleSpeakText = useCallback(
-    (turnId: string, text: string) => {
+    (turnId: string, text: string, forceSpeak = false) => {
       handleStopSpeak();
+      if (speakerMuted && !forceSpeak) {
+        return;
+      }
       if (state.voiceGender === 'custom' && state.customVoiceUrl) {
         try {
           const audio = new Audio(state.customVoiceUrl);
@@ -335,22 +445,74 @@ export default function App() {
         showToast('এই ব্রাউজারে Text-to-Speech (TTS) সাপোর্ট নেই।');
         return;
       }
-      const cleaned = text.replace(/```[\s\S]*?```/g, ' কোড ব্লক। ').replace(/[#*`]/g, '').trim();
+      const cleaned = text
+        .replace(/```[\s\S]*?```/g, ' কোড ব্লক। ')
+        .replace(/[#*`_>[\]()]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
       if (!cleaned) return;
-      const utter = new SpeechSynthesisUtterance(cleaned.slice(0, 1800));
+
       const isBengali = /[\u0980-\u09FF]/.test(cleaned);
-      utter.lang = isBengali ? 'bn-BD' : state.voiceLanguage || 'en-US';
-      const baseGenderPitch = state.voiceGender === 'male' ? 0.86 : 1.06;
+      const targetLang = isBengali ? 'bn-BD' : state.voiceLanguage || 'en-US';
+      const utter = new SpeechSynthesisUtterance(cleaned.slice(0, 2400));
+      utter.lang = targetLang;
+      const baseGenderPitch = state.voiceGender === 'male' ? 0.88 : 1.06;
       utter.pitch = Math.min(2, Math.max(0.5, baseGenderPitch * (state.voicePitch || 1)));
       utter.rate = Math.min(2, Math.max(0.5, state.voiceRate || 1));
-      utter.onend = () => setSpeakingTurnId(null);
-      utter.onerror = () => setSpeakingTurnId(null);
+
+      try {
+        const voices = window.speechSynthesis.getVoices();
+        if (voices.length > 0) {
+          const langPrefix = targetLang.slice(0, 2).toLowerCase();
+          const matchingLangVoices = voices.filter((v) =>
+            v.lang.toLowerCase().startsWith(langPrefix)
+          );
+          const pool = matchingLangVoices.length > 0 ? matchingLangVoices : voices;
+          const genderHint =
+            state.voiceGender === 'male'
+              ? /male|david|mark|alex|daniel|rishi|pradeep|bashkar/i
+              : /female|zira|samantha|victoria|karen|tanisha|heera|kalpana/i;
+          const chosen = pool.find((v) => genderHint.test(v.name)) || pool[0];
+          if (chosen) utter.voice = chosen;
+        }
+      } catch {
+        // default browser voice
+      }
+
+      const cleanupTts = () => {
+        if (ttsKeepAliveRef.current) {
+          window.clearInterval(ttsKeepAliveRef.current);
+          ttsKeepAliveRef.current = null;
+        }
+        setSpeakingTurnId(null);
+      };
+      utter.onend = cleanupTts;
+      utter.onerror = cleanupTts;
       setSpeakingTurnId(turnId);
-      window.speechSynthesis.speak(utter);
+
+      // Small delay prevents Chrome cancel()+speak() race from silently dropping utterances
+      ttsSpeakDelayRef.current = window.setTimeout(() => {
+        ttsSpeakDelayRef.current = null;
+        try {
+          window.speechSynthesis.speak(utter);
+          ttsKeepAliveRef.current = window.setInterval(() => {
+            if (window.speechSynthesis.speaking) {
+              window.speechSynthesis.pause();
+              window.speechSynthesis.resume();
+            } else if (ttsKeepAliveRef.current) {
+              window.clearInterval(ttsKeepAliveRef.current);
+              ttsKeepAliveRef.current = null;
+            }
+          }, 10000);
+        } catch {
+          cleanupTts();
+        }
+      }, 35);
     },
     [
       handleStopSpeak,
       showToast,
+      speakerMuted,
       state.customVoiceUrl,
       state.voiceGender,
       state.voiceLanguage,
@@ -359,12 +521,37 @@ export default function App() {
     ]
   );
 
+  // Debounced persistence: never serialize full StudioState synchronously during active SSE token streaming
   useEffect(() => {
-    saveStudioState(state);
-  }, [state]);
+    if (busy) return;
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      saveStudioState(latestStateRef.current);
+    }, 650);
+    return () => {
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [state, busy]);
 
   useEffect(() => {
-    const id = window.setTimeout(() => setSplashDone(true), 1000);
+    const flushState = () => saveStudioState(latestStateRef.current);
+    window.addEventListener('beforeunload', flushState);
+    const onVisChange = () => {
+      if (document.visibilityState === 'hidden') flushState();
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      window.removeEventListener('beforeunload', flushState);
+      document.removeEventListener('visibilitychange', onVisChange);
+      flushState();
+    };
+  }, []);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => setSplashDone(true), 700);
     return () => window.clearTimeout(id);
   }, []);
 
@@ -388,18 +575,88 @@ export default function App() {
     }
   }, []);
 
+  const refreshSecurityStatus = useCallback(async () => {
+    try {
+      const r = await fetch(`/api/security/status?deviceId=${encodeURIComponent(deviceId)}`);
+      if (!r.ok) return;
+      const d = await r.json();
+      const hasPin = Boolean(d.hasPin);
+      const lockOnStart = d.lockOnStart !== false;
+      setSecurityStatus({
+        hasPin,
+        pinEncrypted: Boolean(d.pinEncrypted),
+        lockOnStart,
+        failedAttempts: typeof d.failedAttempts === 'number' ? d.failedAttempts : 0,
+        lockoutRemainingSec: typeof d.lockoutRemainingSec === 'number' ? d.lockoutRemainingSec : 0,
+        securityCode: String(d.securityCode || ''),
+        updatedAt: d.updatedAt,
+      });
+      let alreadyUnlocked = false;
+      try {
+        alreadyUnlocked = sessionStorage.getItem('bnx_pin_unlocked') === '1';
+      } catch {
+        // ignore
+      }
+      if (hasPin && lockOnStart && !alreadyUnlocked) {
+        setPinLocked(true);
+      } else if (!hasPin) {
+        setPinLocked(false);
+      }
+      if (d.isDeviceBanned) {
+        setDeviceBanInfo({
+          banned: true,
+          reason: d.banReason || 'এই ডিভাইসটি অ্যাডমিন কর্তৃক নিষিদ্ধ করা হয়েছে।',
+        });
+      }
+    } catch {
+      // non-fatal
+    }
+  }, [deviceId]);
+
   useEffect(() => {
+    void refreshSecurityStatus();
+    fetch('/api/app-config/visibility')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.visibility && typeof data.visibility === 'object') {
+          setState((prev) => ({
+            ...prev,
+            uiVisibility: {
+              ...DEFAULT_VISIBILITY_CONFIG,
+              ...prev.uiVisibility,
+              ...data.visibility,
+            },
+          }));
+        }
+      })
+      .catch(() => {});
     fetch('/api/github/config')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data) setGithubReady(Boolean(data.hasToken && data.ready));
+        if (data) {
+          setGithubReady(Boolean(data.hasToken && data.ready));
+          if (typeof data.centralRepo === 'string' && data.centralRepo.trim()) {
+            setCentralGithubRepo(data.centralRepo.trim());
+          }
+        }
       })
       .catch(() => {});
     const timersMap = apkPollTimersRef.current;
     return () => {
       Object.values(timersMap).forEach((tid) => window.clearInterval(tid));
+      micWantedRef.current = false;
+      if (micRestartTimerRef.current) window.clearTimeout(micRestartTimerRef.current);
+      if (speechRecRef.current) {
+        try {
+          speechRecRef.current.abort();
+        } catch {
+          // ignore
+        }
+      }
+      if (ttsSpeakDelayRef.current) window.clearTimeout(ttsSpeakDelayRef.current);
+      if (ttsKeepAliveRef.current) window.clearInterval(ttsKeepAliveRef.current);
     };
-  }, []);
+  }, [refreshSecurityStatus]);
 
   useEffect(() => {
     const applyTheme = () => {
@@ -449,8 +706,18 @@ export default function App() {
     Boolean(currentUserRecord) &&
     (ADMIN_UIDS.includes(currentUserRecord!.uid) ||
       currentUserRecord!.email.toLowerCase() === OWNER_EMAIL.toLowerCase());
-  const isPro = currentUserRecord?.role === 'PRO' || isAdmin;
-  const userFeatures = currentUserRecord?.features || DEFAULT_FEATURE_ACCESS;
+  const isPro = isProActiveForUser(currentUserRecord) || isAdmin;
+  const userFeatures: UserFeatureAccess = {
+    ...DEFAULT_FEATURE_ACCESS,
+    ...(currentUserRecord?.features || {}),
+    ...(isAdmin
+      ? { developer: true, aiCommand: true, aiApp: true, displayOver: true }
+      : {}),
+  };
+  const currentUserBanned =
+    Boolean(currentUserRecord?.banned) ||
+    Boolean(deviceBanInfo?.banned) ||
+    (!isAdmin && state.bannedDevices.some((b) => b.deviceId === deviceId));
 
   const unreadInboxCount = useMemo(() => {
     if (!currentUserRecord) return 0;
@@ -538,7 +805,7 @@ export default function App() {
         syncLoggedInUser({ uid: fbUser.uid, email: emailLower, displayName }, state.remember);
         void (async () => {
           try {
-            const prof = await ensureUserProfileDoc(fbUser, todayStr(), state.freeDailyLimit);
+            const prof = await ensureUserProfileDoc(fbUser, todayStr(), state.freeDailyLimit, deviceId);
             if (prof) {
               setState((prev) => ({
                 ...prev,
@@ -547,9 +814,11 @@ export default function App() {
                   : [...prev.users, prof],
               }));
             }
-            const [cloudProjects, cloudMails] = await Promise.all([
+            const [cloudProjects, cloudMails, cloudTxs, cloudBannedDevs] = await Promise.all([
               listUserSavedProjects(fbUser.uid),
               listAccessibleMails(fbUser.uid, isAdm),
+              listUserTransactions(fbUser.uid),
+              isAdm ? adminListBannedDevices() : Promise.resolve([]),
             ]);
             setState((prev) => {
               const seenProj = new Set(prev.history.map((h) => h.id));
@@ -562,10 +831,15 @@ export default function App() {
               for (const cm of cloudMails) {
                 mailMap.set(cm.id, cm);
               }
+              const txMap = new Map(prev.transactions.map((t) => [t.id, t]));
+              for (const ct of cloudTxs) txMap.set(ct.id, ct);
+
               return {
                 ...prev,
                 history: mergedHistory,
                 mails: Array.from(mailMap.values()).slice(0, 80),
+                transactions: Array.from(txMap.values()).slice(0, 120),
+                bannedDevices: isAdm && cloudBannedDevs.length > 0 ? cloudBannedDevs : prev.bannedDevices,
               };
             });
           } catch {
@@ -577,7 +851,28 @@ export default function App() {
       }
     });
     return unsub;
-  }, [syncLoggedInUser]);
+  }, [deviceId, syncLoggedInUser]);
+
+  useEffect(() => {
+    if (!firebaseAuthReady || !firebaseUid) return;
+    const unsub = subscribeBannedDevice(deviceId, (banned, reason) => {
+      setDeviceBanInfo(banned ? { banned: true, reason: reason || 'Device banned' } : null);
+    });
+    return unsub;
+  }, [deviceId, firebaseAuthReady, firebaseUid]);
+
+  useEffect(() => {
+    if (!firebaseAuthReady || !firebaseUid) return;
+    const unsub = subscribeUserProfile(firebaseUid, todayStr(), state.freeDailyLimit, (prof) => {
+      setState((prev) => ({
+        ...prev,
+        users: prev.users.some((u) => u.uid === prof.uid)
+          ? prev.users.map((u) => (u.uid === prof.uid ? { ...u, ...prof } : u))
+          : [...prev.users, prof],
+      }));
+    });
+    return unsub;
+  }, [firebaseAuthReady, firebaseUid, state.freeDailyLimit]);
 
   useEffect(() => {
     if (!firebaseAuthReady || !firebaseUid) return;
@@ -614,6 +909,14 @@ export default function App() {
                 ? cfg.watermarkLock
                 : prev.watermark.lockTamper,
           },
+          uiVisibility:
+            cfg.uiVisibility && typeof cfg.uiVisibility === 'object'
+              ? {
+                  ...DEFAULT_VISIBILITY_CONFIG,
+                  ...prev.uiVisibility,
+                  ...cfg.uiVisibility,
+                }
+              : prev.uiVisibility,
         }));
       },
       () => {
@@ -668,6 +971,7 @@ export default function App() {
       const nextAnn = override?.announcement ?? state.announcement;
       const nextTasks = override?.taskModels ?? state.taskModels;
       const nextWm = override?.watermark ?? state.watermark;
+      const nextVis = override?.uiVisibility ?? state.uiVisibility;
       try {
         await saveGlobalAppConfig({
           selectedModel: nextSelectedModel,
@@ -685,6 +989,7 @@ export default function App() {
           watermarkText: nextWm.text,
           watermarkOpacity: nextWm.opacity,
           watermarkLock: nextWm.lockTamper,
+          uiVisibility: nextVis,
         });
         showToast('অ্যাডমিন কনফিগ Firebase-এ সেভ হয়েছে');
       } catch (err: unknown) {
@@ -704,6 +1009,7 @@ export default function App() {
       state.selectedModel,
       state.speed,
       state.taskModels,
+      state.uiVisibility,
       state.watermark,
     ]
   );
@@ -732,9 +1038,13 @@ export default function App() {
       targetUid: string,
       patch: {
         role?: 'USER' | 'PRO';
+        isPro?: boolean;
         banned?: boolean;
+        isBanned?: boolean;
         dailyLimit?: number;
         balance?: number;
+        proExpiresAt?: string;
+        proExpiryDate?: string;
         features?: Partial<UserFeatureAccess>;
       }
     ) => {
@@ -751,6 +1061,136 @@ export default function App() {
       }
     },
     [state.freeDailyLimit]
+  );
+
+  const handleAddUserTransaction = useCallback(
+    async (params: {
+      uid: string;
+      type: TransactionRecord['type'];
+      amount: number;
+      note: string;
+      proExpiresAt?: string;
+    }) => {
+      if (!currentUserRecord) return;
+      const targetUser = state.users.find((u) => u.uid === params.uid);
+      const currBal = targetUser?.balance ?? 500;
+      const res = await fetch('/api/admin/transaction-verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          adminEmail: currentUserRecord.email,
+          adminUid: currentUserRecord.uid,
+          targetUid: params.uid,
+          type: params.type,
+          amount: params.amount,
+          currentBalance: currBal,
+          note: params.note,
+          proExpiresAt: params.proExpiresAt || '',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'ট্রানজেকশন ব্যর্থ হয়েছে');
+        return;
+      }
+      const tx: TransactionRecord = data.transaction;
+      const expiryStr = String(data.nextProExpiryDate || data.nextProExpiresAt || '').trim();
+      const grantsPro =
+        Boolean(data.nextIsPro) ||
+        data.nextRole === 'PRO' ||
+        Boolean(expiryStr && expiryStr >= todayStr());
+      const upgradedLimit = grantsPro ? Math.max(targetUser?.dailyLimit || 100, 500) : targetUser?.dailyLimit;
+      setState((prev) => ({
+        ...prev,
+        transactions: [tx, ...prev.transactions].slice(0, 150),
+        users: prev.users.map((u) =>
+          u.uid === params.uid
+            ? {
+                ...u,
+                balance: data.nextBalance,
+                role: grantsPro && u.role !== 'ADMIN' ? 'PRO' : u.role,
+                isPro: grantsPro ? true : u.isPro,
+                dailyLimit: grantsPro ? Math.max(u.dailyLimit || 100, 500) : u.dailyLimit,
+                proExpiresAt: expiryStr || u.proExpiresAt,
+                proExpiryDate: expiryStr || u.proExpiryDate,
+              }
+            : u
+        ),
+      }));
+      if (auth.currentUser) {
+        void adminAddTransactionToFirestore(params.uid, tx).catch(() => {});
+        void adminUpdateUserAccess(params.uid, {
+          balance: data.nextBalance,
+          ...(grantsPro ? { role: 'PRO', isPro: true, dailyLimit: upgradedLimit } : {}),
+          ...(expiryStr ? { proExpiresAt: expiryStr, proExpiryDate: expiryStr } : {}),
+        }).catch(() => {});
+      }
+      showToast(`ট্রানজেকশন রেকর্ড হয়েছে (নতুন ব্যালেন্স: ${data.nextBalance})`);
+    },
+    [currentUserRecord, showToast, state.users]
+  );
+
+  const handleBanDevice = useCallback(
+    async (targetDeviceId: string, reason: string, targetUid?: string) => {
+      if (!currentUserRecord) return;
+      const res = await fetch('/api/security/ban-device', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          adminEmail: currentUserRecord.email,
+          adminUid: currentUserRecord.uid,
+          action: 'ban',
+          deviceId: targetDeviceId,
+          reason,
+          targetUid: targetUid || '',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'ডিভাইস ব্যান ব্যর্থ হয়েছে');
+        return;
+      }
+      const entry = data.entry;
+      setState((prev) => ({
+        ...prev,
+        bannedDevices: data.devices || [entry, ...prev.bannedDevices],
+      }));
+      if (auth.currentUser && entry) {
+        void adminBanDeviceInFirestore(entry).catch(() => {});
+      }
+      showToast(`Device ${targetDeviceId} নিষিদ্ধ করা হয়েছে`);
+    },
+    [currentUserRecord, showToast]
+  );
+
+  const handleUnbanDevice = useCallback(
+    async (targetDeviceId: string) => {
+      if (!currentUserRecord) return;
+      const res = await fetch('/api/security/ban-device', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          adminEmail: currentUserRecord.email,
+          adminUid: currentUserRecord.uid,
+          action: 'unban',
+          deviceId: targetDeviceId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'আনব্যান ব্যর্থ হয়েছে');
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        bannedDevices: data.devices || prev.bannedDevices.filter((d) => d.deviceId !== targetDeviceId),
+      }));
+      if (auth.currentUser) {
+        void adminUnbanDeviceInFirestore(targetDeviceId).catch(() => {});
+      }
+      showToast(`Device ${targetDeviceId} আনব্যান হয়েছে`);
+    },
+    [currentUserRecord, showToast]
   );
 
   const handleSendUserReport = async (subject: string, body: string) => {
@@ -853,6 +1293,77 @@ export default function App() {
     }
   };
 
+  const handleReplyMail = useCallback(
+    async (mailId: string, text: string) => {
+      if (!currentUserRecord || !text.trim()) return;
+      const reply: MailReplyItem = {
+        id: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        mailId,
+        authorUid: currentUserRecord.uid,
+        authorName: isAdmin ? 'Master Admin' : currentUserRecord.displayName,
+        authorRole: isAdmin ? 'ADMIN' : 'USER',
+        text: text.trim(),
+        createdAt: new Date().toLocaleString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        mails: prev.mails.map((m) =>
+          m.id === mailId
+            ? {
+                ...m,
+                replies: [...(m.replies || []), reply],
+              }
+            : m
+        ),
+      }));
+      if (auth.currentUser) {
+        await addMailReplyToFirestore(mailId, reply).catch(() => {});
+      }
+      showToast('রিপ্লাই পাঠানো হয়েছে');
+    },
+    [currentUserRecord, isAdmin, showToast]
+  );
+
+  const handleRequestDeveloperAccess = useCallback(async () => {
+    if (!currentUserRecord) return;
+    const details = `${currentUserRecord.displayName} (${currentUserRecord.email} | UID: ${currentUserRecord.uid} | Device: ${deviceId}) requested Developer Option access.`;
+    const mail: StudioMailItem = {
+      id: `devreq_${Date.now()}`,
+      type: 'report',
+      authorUid: currentUserRecord.uid,
+      authorEmail: currentUserRecord.email,
+      authorName: currentUserRecord.displayName,
+      recipientUid: 'ADMIN',
+      recipientEmail: OWNER_EMAIL,
+      subject: 'Developer Access Request',
+      body: details,
+      readByUids: [currentUserRecord.uid],
+      resolved: false,
+      createdAt: new Date().toLocaleString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      mails: [mail, ...prev.mails],
+      alerts: [
+        {
+          id: `al_dev_${Date.now()}`,
+          action: 'Developer Option Request',
+          details,
+          time: new Date().toLocaleString(),
+          resolved: false,
+        },
+        ...prev.alerts,
+      ],
+    }));
+    if (auth.currentUser) {
+      await Promise.all([
+        submitMailToFirestore(mail).catch(() => {}),
+        submitAlertToFirestore('Developer Option Request', details).catch(() => {}),
+      ]);
+    }
+    showToast('Developer Access অনুরোধ মাস্টার অ্যাডমিনের কাছে পাঠানো হয়েছে');
+  }, [currentUserRecord, deviceId, showToast]);
+
   const handleAuthSubmit = async (
     mode: 'login' | 'register',
     email: string,
@@ -890,8 +1401,8 @@ export default function App() {
     syncLoggedInUser({ uid, email, displayName }, state.remember);
   };
 
-  const handleForgotPassword = async () => {
-    return 'Google Sign-In বা লোকাল পাসওয়ার্ড ব্যবহার করে লগইন করুন।';
+  const handleForgotPassword = async (email: string) => {
+    return sendFirebasePasswordReset(email);
   };
 
   const handleRequestNotifications = async () => {
@@ -1312,6 +1823,9 @@ export default function App() {
         if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
 
         setGithubReady(true);
+        if (typeof data.repo === 'string' && data.repo.trim()) {
+          setCentralGithubRepo(data.repo.trim());
+        }
         updateTurnApkBuild(turn.id, (prev) => ({
           ...(prev || { appName: meta.appName, packageId: meta.packageId }),
           status: 'building',
@@ -1431,14 +1945,14 @@ export default function App() {
     ]
   );
 
-  const handleSend = async (overridePrompt?: string) => {
+  const handleSend = async (overridePrompt?: string, overrideImages?: ImageAttachment[]) => {
     if (busy || !currentUserRecord) return;
-    if (currentUserRecord.banned) {
-      showToast('আপনার অ্যাকাউন্টটি স্থগিত করা হয়েছে।');
+    if (currentUserBanned && !isAdmin) {
+      showToast('আপনার অ্যাকাউন্ট বা ডিভাইসটি স্থগিত করা হয়েছে।');
       return;
     }
     if (state.maintenanceMode && !isAdmin) {
-      showToast('রক্ষণাবেক্ষণ চলছে। কিছুক্ষণ পরে চেষ্টা করুন।');
+      showToast('অ্যাপটি সাময়িকভাবে বন্ধ/রক্ষণাবেক্ষণে রয়েছে।');
       return;
     }
     if (currentUserRecord.dailyCount >= currentUserRecord.dailyLimit) {
@@ -1449,9 +1963,44 @@ export default function App() {
     const text = (overridePrompt ?? prompt).trim();
     if (!text) return;
 
+    // 1. Auto-route Owner / Creator / Admin Identity Q&A (zero API cost, zero exposed secrets)
+    if (isOwnerIdentityPrompt(text)) {
+      const turnId = `t_${Date.now()}`;
+      if (!overridePrompt) {
+        setPrompt('');
+        if (textareaRef.current) textareaRef.current.style.height = 'auto';
+      }
+      setState((prev) => ({
+        ...prev,
+        view: 'chat',
+        turns: [
+          ...prev.turns,
+          {
+            id: turnId,
+            prompt: text,
+            response: OWNER_IDENTITY_PROFILE,
+            model: 'bnx-identity-guard',
+            profileName: 'BNX Official Identity',
+            thinkingLevel: 'LOW',
+            streaming: false,
+            ms: 12,
+            failed: false,
+          },
+        ],
+      }));
+      if (state.ttsEnabled) {
+        handleSpeakText(turnId, OWNER_IDENTITY_PROFILE);
+      }
+      return;
+    }
+
     // Enforce per-user feature permissions
     if (isDirectImagePrompt(text) && !userFeatures.photo && !isAdmin) {
       showToast('অ্যাডমিন আপনার অ্যাকাউন্টের ফটো জেনারেশন বন্ধ রেখেছেন।');
+      return;
+    }
+    if (isVideoGenPrompt(text) && !userFeatures.video && !isAdmin) {
+      showToast('অ্যাডমিন আপনার অ্যাকাউন্টের ভিডিও জেনারেশন বন্ধ রেখেছেন।');
       return;
     }
     if (isApkBuildPrompt(text) && !userFeatures.apkBuild && !isAdmin) {
@@ -1469,8 +2018,194 @@ export default function App() {
       return;
     }
 
-    // Direct Image Generation from Chat
-    if (isDirectImagePrompt(text)) {
+    // 1.5 Dual-Mode A/B Detection & Admin Dual-Layer App/Command Automation
+    const dualDetect = detectDualModeRequest(text);
+    if (dualDetect.detected && dualDetect.mode === 'B') {
+      const turnId = `t_auto_${Date.now()}`;
+      if (!overridePrompt) {
+        setPrompt('');
+        if (textareaRef.current) textareaRef.current.style.height = 'auto';
+      }
+
+      const canAutomateApps =
+        isAdmin || (userFeatures.developer && userFeatures.aiCommand && userFeatures.aiApp);
+      const safety = validateSafeAutomationCommand(dualDetect.command);
+
+      if (!canAutomateApps) {
+        setState((prev) => ({
+          ...prev,
+          view: 'chat',
+          turns: [
+            ...prev.turns,
+            {
+              id: turnId,
+              prompt: text,
+              response:
+                '⚠️ **Dual-Layer Permission Required:** **AI Command** এবং **AI App Control** চালু না থাকায় স্বয়ংক্রিয় অ্যাপ লঞ্চ ব্লক করা হয়েছে। মাস্টার অ্যাডমিনের কাছ থেকে Developer + AI Command + AI App পারমিশন নিন।',
+              model: 'bnx-automation-guard',
+              profileName: 'Automation Guard',
+              thinkingLevel: 'LOW',
+              streaming: false,
+              ms: 10,
+              failed: false,
+              automationAction: {
+                mode: 'B',
+                targetApp: dualDetect.targetApp,
+                command: dualDetect.command,
+                status: 'blocked',
+                reason: 'Master Admin-এর Dual-Layer Permission (AI Command + AI App) চালু নেই।',
+              },
+            },
+          ],
+        }));
+        showToast('অটোমেশন চালাতে Admin AI Command & App পারমিশন প্রয়োজন।');
+        return;
+      }
+
+      if (!safety.safe) {
+        setState((prev) => ({
+          ...prev,
+          view: 'chat',
+          turns: [
+            ...prev.turns,
+            {
+              id: turnId,
+              prompt: text,
+              response: `🛡️ **Security Filter Blocked:** ${safety.reason || 'ক্ষতিকর কমান্ড অনুমোদিত নয়।'}`,
+              model: 'bnx-safety-filter',
+              profileName: 'Security Guard',
+              thinkingLevel: 'LOW',
+              streaming: false,
+              ms: 8,
+              failed: false,
+              automationAction: {
+                mode: 'B',
+                targetApp: dualDetect.targetApp,
+                command: dualDetect.command,
+                status: 'blocked',
+                reason: safety.reason || 'Destructive command blocked by safety filter.',
+              },
+            },
+          ],
+        }));
+        showToast('সিকিউরিটি ফিল্টারে বিপজ্জনক কমান্ড ব্লক হয়েছে।');
+        return;
+      }
+
+      const execRes = await executeAppAutomation(dualDetect.targetApp, dualDetect.command);
+      setState((prev) => ({
+        ...prev,
+        view: 'chat',
+        turns: [
+          ...prev.turns,
+          {
+            id: turnId,
+            prompt: text,
+            response: `✅ **Mode B Automation (${dualDetect.targetApp}):**\n\n\`${dualDetect.command}\`\n\n${execRes.message}`,
+            model: 'bnx-automation-bridge',
+            profileName: 'Universal Automation',
+            thinkingLevel: 'LOW',
+            streaming: false,
+            ms: 18,
+            failed: false,
+            automationAction: {
+              mode: 'B',
+              targetApp: dualDetect.targetApp,
+              command: dualDetect.command,
+              status: execRes.ok ? 'executed' : 'ready',
+            },
+          },
+        ],
+      }));
+      showToast(execRes.message);
+      return;
+    }
+
+    // 2. Auto-routed AI Video Generation / Storyboard & Motion-Sync
+    if (isVideoGenPrompt(text)) {
+      const turnId = `t_${Date.now()}`;
+      const videoModel = state.taskModels.videoAudio || 'gemini-omni-1.2-flash';
+      if (!overridePrompt) {
+        setPrompt('');
+        if (textareaRef.current) textareaRef.current.style.height = 'auto';
+      }
+      setBusy(true);
+      setState((prev) => ({
+        ...prev,
+        view: 'chat',
+        turns: [
+          ...prev.turns,
+          {
+            id: turnId,
+            prompt: text,
+            response: '',
+            model: videoModel,
+            profileName: 'Video Director AI',
+            thinkingLevel: 'LOW',
+            streaming: true,
+            ms: 0,
+            failed: false,
+          },
+        ],
+      }));
+      const t0 = performance.now();
+      try {
+        const res = await fetch('/api/ai/video-route', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: text,
+            model: videoModel,
+            durationSec: 8,
+            aspectRatio: '16:9',
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        const ms = data.ms || Math.round(performance.now() - t0);
+        setState((prev) => ({
+          ...prev,
+          turns: prev.turns.map((t) =>
+            t.id === turnId
+              ? {
+                  ...t,
+                  streaming: false,
+                  ms,
+                  model: data.model || videoModel,
+                  response:
+                    data.text ||
+                    'ভিডিও স্টোরিবোর্ড ও FFmpeg পাইপলাইন তৈরি হয়েছে — Media স্টুডিও থেকে এক্সপোর্ট করতে পারেন।',
+                }
+              : t
+          ),
+          users: prev.users.map((u) =>
+            u.uid === currentUserRecord.uid
+              ? {
+                  ...u,
+                  dailyCount: u.dailyCount + 1,
+                  balance: Math.max(0, (u.balance ?? 500) - 2),
+                  lastDate: todayStr(),
+                }
+              : u
+          ),
+        }));
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'ভিডিও পাইপলাইন তৈরি করা যায়নি।';
+        setState((prev) => ({
+          ...prev,
+          turns: prev.turns.map((t) =>
+            t.id === turnId ? { ...t, streaming: false, failed: true, response: msg } : t
+          ),
+        }));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    // 3. Direct Image Generation from Chat (skip when sending multimodal images/screen frames)
+    const hasCustomImages = Array.isArray(overrideImages) && overrideImages.length > 0;
+    if (!hasCustomImages && isDirectImagePrompt(text)) {
       const turnId = `t_${Date.now()}`;
       const imageModel = state.taskModels.image || 'gemini-3.1-flash-lite-image';
       if (!overridePrompt) {
@@ -1622,7 +2357,10 @@ export default function App() {
           thinkingLevel: isShortCasual ? 'LOW' : resolvedThinking,
           speed: state.speed,
           model: activeModel,
-          enableWebSearch: isShortCasual ? false : state.enableWebSearch,
+          enableWebSearch: isShortCasual || hasCustomImages ? false : state.enableWebSearch,
+          images: hasCustomImages
+            ? overrideImages.map((img) => ({ mimeType: img.mimeType, base64: img.base64 }))
+            : undefined,
         }),
       });
 
@@ -1636,6 +2374,15 @@ export default function App() {
 
       const decoder = new TextDecoder();
       let buffer = '';
+
+      const flushStreamText = () => {
+        rafPendingRef.current = false;
+        const snapshot = accumulated;
+        setState((prev) => ({
+          ...prev,
+          turns: prev.turns.map((t) => (t.id === turnId ? { ...t, response: snapshot } : t)),
+        }));
+      };
 
       while (true) {
         const { value, done } = await reader.read();
@@ -1652,12 +2399,10 @@ export default function App() {
             if (payload.error) throw new Error(payload.error);
             if (payload.text) {
               accumulated += payload.text;
-              setState((prev) => ({
-                ...prev,
-                turns: prev.turns.map((t) =>
-                  t.id === turnId ? { ...t, response: accumulated } : t
-                ),
-              }));
+              if (!rafPendingRef.current) {
+                rafPendingRef.current = true;
+                requestAnimationFrame(flushStreamText);
+              }
             }
             if (Array.isArray(payload.sources) && payload.sources.length > 0) {
               collectedSources = payload.sources;
@@ -1673,6 +2418,9 @@ export default function App() {
             }
           }
         }
+      }
+      if (accumulated) {
+        flushStreamText();
       }
 
       if (!accumulated.trim()) {
@@ -1717,7 +2465,7 @@ export default function App() {
         ).catch(() => {});
       }
 
-      if (state.ttsEnabled) {
+      if (state.ttsEnabled && !speakerMuted) {
         handleSpeakText(turnId, accumulated);
       }
 
@@ -1821,17 +2569,60 @@ export default function App() {
     showToast('Android APK Studio-তে লোড হয়েছে');
   };
 
-  const handleAttachFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAttachFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const content = String(reader.result || '').slice(0, 20000);
-      setPrompt((prev) => `${prev ? prev + '\n\n' : ''}[File: ${file.name}]\n${content}`);
-      showToast(`সংযুক্ত হয়েছে: ${file.name}`);
-    };
-    reader.readAsText(file);
+
+    const MAX_STREAM_BYTES = 2 * 1024 * 1024 * 1024; // 2GB streaming ceiling
+    if (file.size > MAX_STREAM_BYTES) {
+      showToast('ফাইল সাইজ ২ জিবি-র বেশি — অনুগ্রহ করে ছোট ফাইল বাছাই করুন।');
+      return;
+    }
+
+    const CHUNK_SIZE = 2 * 1024 * 1024; // 2MB chunks
+    try {
+      if (file.size <= 350 * 1024) {
+        const text = await file.text();
+        setPrompt((prev) => `${prev ? prev + '\n\n' : ''}[File: ${file.name}]\n${text.slice(0, 24000)}`);
+        showToast(`সংযুক্ত হয়েছে: ${file.name}`);
+        return;
+      }
+
+      const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+      showToast(`${file.name} (${totalChunks} chunks) স্ট্রিমিং বাফার পড়া হচ্ছে…`);
+      const sampleIndices = Array.from(
+        new Set([0, Math.floor(totalChunks / 2), Math.max(0, totalChunks - 1)])
+      );
+      const sampleChunks: string[] = [];
+      for (const idx of sampleIndices) {
+        const start = idx * CHUNK_SIZE;
+        const end = Math.min(file.size, start + Math.min(CHUNK_SIZE, 16000));
+        const sliceText = await file.slice(start, end).text();
+        sampleChunks.push(`[Chunk ${idx + 1}/${totalChunks}]\n${sliceText}`);
+      }
+
+      const res = await fetch('/api/files/chunk-buffer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          totalSizeBytes: file.size,
+          chunkCount: totalChunks,
+          sampleChunks,
+        }),
+      });
+      const data = await res.json();
+      const summary =
+        res.ok && data.summary
+          ? String(data.summary).slice(0, 24000)
+          : `[Large File: ${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB | ${totalChunks} chunks)]\n${sampleChunks.join('\n').slice(0, 20000)}`;
+      setPrompt((prev) => `${prev ? prev + '\n\n' : ''}${summary}`);
+      showToast(`১জিবি+ স্ট্রিমিং বাফার প্রস্তুত: ${file.name} (${data.humanSize || `${totalChunks} chunks`})`);
+    } catch {
+      showToast(`ফাইল বাফার পড়তে সমস্যা হয়েছে: ${file.name}`);
+    }
   };
 
   const handleAttachImageContext = (e: React.ChangeEvent<HTMLInputElement>, label: string) => {
@@ -1842,13 +2633,46 @@ export default function App() {
     showToast(`${label} যুক্ত হয়েছে: ${file.name}`);
   };
 
+  const stopVoiceInput = useCallback(() => {
+    micWantedRef.current = false;
+    if (micRestartTimerRef.current) {
+      window.clearTimeout(micRestartTimerRef.current);
+      micRestartTimerRef.current = null;
+    }
+    if (speechRecRef.current) {
+      try {
+        speechRecRef.current.stop();
+      } catch {
+        // ignore
+      }
+      speechRecRef.current = null;
+    }
+    setIsListening(false);
+    setInterimSpeech('');
+  }, []);
+
   const handleVoiceInput = async () => {
+    if (isListening || micWantedRef.current) {
+      stopVoiceInput();
+      showToast('মাইক্রোফোন বন্ধ করা হয়েছে');
+      return;
+    }
+
+    interface SpeechRecognitionResultItem {
+      isFinal?: boolean;
+      [idx: number]: { transcript?: string } | undefined;
+    }
     interface BrowserSpeechRecognition {
       lang: string;
-      onresult: ((ev: { results?: ArrayLike<ArrayLike<{ transcript?: string }>> }) => void) | null;
-      onerror: (() => void) | null;
+      continuous: boolean;
+      interimResults: boolean;
+      maxAlternatives: number;
+      onresult: ((ev: { resultIndex?: number; results?: ArrayLike<SpeechRecognitionResultItem> }) => void) | null;
+      onerror: ((ev: { error?: string }) => void) | null;
       onend: (() => void) | null;
       start: () => void;
+      stop: () => void;
+      abort: () => void;
     }
     type SpeechRecCtor = new () => BrowserSpeechRecognition;
     const win = window as unknown as {
@@ -1864,23 +2688,96 @@ export default function App() {
       const ok = await handleRequestMicAccess();
       if (!ok) return;
     }
-    const rec = new SR();
-    rec.lang = state.voiceLanguage || 'bn-BD';
+
+    micWantedRef.current = true;
     setIsListening(true);
-    rec.onresult = (ev) => {
-      const transcript = ev.results?.[0]?.[0]?.transcript || '';
-      if (transcript) {
-        setPrompt((prev) => `${prev} ${transcript}`.trim());
+    setInterimSpeech('');
+
+    const startInstance = () => {
+      if (!micWantedRef.current) return;
+      if (speechRecRef.current) {
+        try {
+          speechRecRef.current.abort();
+        } catch {
+          // ignore
+        }
+      }
+      const rec = new SR();
+      rec.lang = state.voiceLanguage || 'bn-BD';
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      speechRecRef.current = rec;
+
+      rec.onresult = (ev) => {
+        if (!ev.results) return;
+        let finalText = '';
+        let interim = '';
+        const startIdx = typeof ev.resultIndex === 'number' ? ev.resultIndex : 0;
+        for (let i = startIdx; i < ev.results.length; i++) {
+          const item = ev.results[i];
+          const chunk = item?.[0]?.transcript || '';
+          if (!chunk) continue;
+          if (item.isFinal) {
+            finalText += `${chunk} `;
+          } else {
+            interim += chunk;
+          }
+        }
+        if (finalText.trim()) {
+          setPrompt((prev) => `${prev ? `${prev} ` : ''}${finalText.trim()}`);
+        }
+        setInterimSpeech(interim.trim());
+      };
+
+      rec.onerror = (ev) => {
+        const errCode = ev?.error || '';
+        if (
+          errCode === 'not-allowed' ||
+          errCode === 'service-not-allowed' ||
+          errCode === 'audio-capture'
+        ) {
+          micWantedRef.current = false;
+          setIsListening(false);
+          setInterimSpeech('');
+          showToast(
+            errCode === 'audio-capture'
+              ? 'কোনো কার্যকর মাইক্রোফোন পাওয়া যায়নি।'
+              : 'মাইক্রোফোন পারমিশন ব্লক আছে — ব্রাউজার থেকে অনুমতি দিন।'
+          );
+        }
+        // For 'no-speech' / 'aborted' / 'network', let onend seamlessly restart while micWantedRef is true
+      };
+
+      rec.onend = () => {
+        setInterimSpeech('');
+        if (!micWantedRef.current) {
+          speechRecRef.current = null;
+          setIsListening(false);
+          return;
+        }
+        if (micRestartTimerRef.current) window.clearTimeout(micRestartTimerRef.current);
+        micRestartTimerRef.current = window.setTimeout(() => {
+          micRestartTimerRef.current = null;
+          if (micWantedRef.current) {
+            try {
+              startInstance();
+            } catch {
+              stopVoiceInput();
+            }
+          }
+        }, 260);
+      };
+
+      try {
+        rec.start();
+      } catch {
+        stopVoiceInput();
+        showToast('ভয়েস রিকগনিশন চালু করা যায়নি — আবার চেষ্টা করুন।');
       }
     };
-    rec.onerror = () => {
-      setIsListening(false);
-      showToast('ভয়েস শনাক্ত করা যায়নি — আবার চেষ্টা করুন।');
-    };
-    rec.onend = () => {
-      setIsListening(false);
-    };
-    rec.start();
+
+    startInstance();
   };
 
   const handleSelectSpeed = (speed: SpeedMode) => {
@@ -1940,7 +2837,7 @@ export default function App() {
   };
 
   const handleRequestVip = () => {
-    const details = `${currentUserRecord?.displayName} (${currentUserRecord?.email}) requested PRO VIP access.`;
+    const details = `${currentUserRecord?.displayName} (${currentUserRecord?.email} | UID: ${currentUserRecord?.uid}) requested PRO VIP access.`;
     setState((prev) => ({
       ...prev,
       alerts: [
@@ -1961,6 +2858,46 @@ export default function App() {
     showToast('VIP request sent to Master Admin Mailbox');
   };
 
+  const handleSubmitProPayment = async (payload: ProPaymentPayload) => {
+    if (!currentUserRecord) return;
+    const summary = `Plan: ${payload.planLabel} (${payload.price}) | Method: ${payload.method} | Sender: ${payload.senderAccount} | TrxID: ${payload.trxId} | User: ${currentUserRecord.email} (UID: ${currentUserRecord.uid})`;
+    const mail: StudioMailItem = {
+      id: `propay_${Date.now()}`,
+      type: 'report',
+      authorUid: currentUserRecord.uid,
+      authorEmail: currentUserRecord.email,
+      authorName: currentUserRecord.displayName,
+      recipientUid: 'ADMIN',
+      recipientEmail: OWNER_EMAIL,
+      subject: `PRO Payment TrxID: ${payload.planLabel} (${payload.method})`,
+      body: summary,
+      readByUids: [currentUserRecord.uid],
+      resolved: false,
+      createdAt: new Date().toLocaleString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      mails: [mail, ...prev.mails],
+      alerts: [
+        {
+          id: `vippay_${Date.now()}`,
+          action: 'PRO Payment TrxID Verification',
+          details: summary,
+          time: new Date().toLocaleString(),
+          resolved: false,
+        },
+        ...prev.alerts,
+      ],
+    }));
+    if (auth.currentUser) {
+      await Promise.all([
+        submitMailToFirestore(mail).catch(() => {}),
+        submitAlertToFirestore('PRO Payment TrxID Verification', summary).catch(() => {}),
+      ]);
+    }
+    showToast('আপনার TrxID মাস্টার অ্যাডমিনের কাছে পাঠানো হয়েছে!');
+  };
+
   const handleClearAllMemory = () => {
     handleStopSpeak();
     setState((prev) => ({
@@ -1975,16 +2912,40 @@ export default function App() {
 
   const handleLogout = () => {
     handleStopSpeak();
+    stopVoiceInput();
+    setCallModeOpen(false);
     setSettingsOpen(false);
     setAdminOpen(false);
     setMusicOpen(false);
     setInboxOpen(false);
+    try {
+      sessionStorage.removeItem('bnx_pin_unlocked');
+    } catch {
+      // ignore
+    }
     if (auth.currentUser) {
       void signOutFirebase().catch(() => {});
     }
     setFirebaseUid(null);
     setState((prev) => ({ ...prev, sessionUser: null, turns: [] }));
   };
+
+  const visibility: StudioVisibilityConfig = useMemo(
+    () => ({ ...DEFAULT_VISIBILITY_CONFIG, ...(state.uiVisibility || {}) }),
+    [state.uiVisibility]
+  );
+
+  useEffect(() => {
+    if (isAdmin) return;
+    const hiddenMap: Record<string, boolean> = {
+      projects: !visibility.showProjectsTab,
+      media: !visibility.showMediaTab,
+      code: !visibility.showCodeTab,
+    };
+    if (hiddenMap[state.view]) {
+      setState((prev) => ({ ...prev, view: 'chat' }));
+    }
+  }, [isAdmin, state.view, visibility.showCodeTab, visibility.showMediaTab, visibility.showProjectsTab]);
 
   const activePalette = state.ambientColorShift
     ? GEMINI_AURORA_PALETTES[paletteIdx]
@@ -2009,6 +2970,300 @@ export default function App() {
       />
     );
   }
+
+  // Device / User Ban Remote Lock Screen
+  if (!isAdmin && currentUserBanned) {
+    return (
+      <div className="fixed inset-0 flex items-center justify-center bg-[#070B14] p-5 text-slate-100">
+        <div className="w-full max-w-md space-y-4 rounded-3xl border border-rose-500/40 bg-slate-900 p-6 text-center shadow-2xl">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-400">
+            <ShieldAlert className="h-7 w-7" />
+          </div>
+          <div className="font-mono text-xs font-black tracking-widest text-rose-400 uppercase">
+            ACCOUNT / DEVICE BANNED
+          </div>
+          <h2 className="font-display text-lg font-extrabold text-white">
+            অ্যাকাউন্ট / ডিভাইস স্থগিত করা হয়েছে
+          </h2>
+          <p className="text-xs leading-relaxed text-slate-300">
+            {deviceBanInfo?.reason || 'আপনার অ্যাকাউন্ট অথবা ডিভাইসটি মাস্টার অ্যাডমিন কর্তৃক নিষিদ্ধ করা হয়েছে।'}
+          </p>
+          <div className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-[11px] text-slate-400">
+            UID: {currentUserRecord.uid} · Device: {deviceId}
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setSupportHubOpen(true)}
+              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-cyan-600 text-xs font-bold text-white"
+            >
+              <SupportHeadsetIcon className="h-4 w-4" /> Support Hub
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-700 text-xs font-bold text-slate-300"
+            >
+              <LogOut className="h-4 w-4" /> Sign Out
+            </button>
+          </div>
+        </div>
+        {supportHubOpen && (
+          <SupportHubModal
+            onClose={() => setSupportHubOpen(false)}
+            onSendReport={handleSendUserReport}
+            onOpenStudioBot={() => {
+              setSupportHubOpen(false);
+              setInboxInitialTab('bot');
+              setInboxOpen(true);
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // Maintenance / Remote App OFF Kill-Switch Lock Screen
+  if (!isAdmin && state.maintenanceMode) {
+    return (
+      <div className="fixed inset-0 flex items-center justify-center bg-[#070B14] p-5 text-slate-100">
+        <div className="w-full max-w-md space-y-4 rounded-3xl border border-amber-500/40 bg-slate-900 p-6 text-center shadow-2xl">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400">
+            <Lock className="h-7 w-7" />
+          </div>
+          <h2 className="font-display text-lg font-extrabold text-white">
+            BNX AI STUDIO রক্ষণাবেক্ষণ মোডে রয়েছে
+          </h2>
+          <p className="text-xs leading-relaxed text-slate-300">
+            {state.announcement || 'সিস্টেম আপডেট ও রক্ষণাবেক্ষণের জন্য অ্যাডমিন সাময়িকভাবে অ্যাপটি বন্ধ রেখেছেন। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।'}
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setSupportHubOpen(true)}
+              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-cyan-600 text-xs font-bold text-white"
+            >
+              <SupportHeadsetIcon className="h-4 w-4" /> Support Hub
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-700 text-xs font-bold text-slate-300"
+            >
+              <LogOut className="h-4 w-4" /> Sign Out
+            </button>
+          </div>
+        </div>
+        {supportHubOpen && (
+          <SupportHubModal
+            onClose={() => setSupportHubOpen(false)}
+            onSendReport={handleSendUserReport}
+            onOpenStudioBot={() => {
+              setSupportHubOpen(false);
+              setInboxInitialTab('bot');
+              setInboxOpen(true);
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  const latestTurnWithFiles = [...state.turns].reverse().find((t) => Boolean(t.response));
+  const activePublishFiles: Record<string, string> = (() => {
+    if (activeResumedProject?.files && Object.keys(activeResumedProject.files).length > 0) {
+      return activeResumedProject.files;
+    }
+    if (latestTurnWithFiles?.response) {
+      const extracted = extractProjectFilesMap(latestTurnWithFiles.response);
+      if (Object.keys(extracted).length > 0) return extracted;
+    }
+    if (stagedHtml.trim()) return { 'index.html': stagedHtml };
+    return {
+      'README.md': `# ${activeResumedProject?.title || 'BNX Studio Project'}\n\n${state.projectNotes}`,
+    };
+  })();
+
+  const handleDeployNetlifyFromApp = async (explicitHtml?: string) => {
+    if (!developerNetlifyToken.trim()) {
+      showToast('Netlify টোকেন দিন (Developer Option > Token Hub)');
+      return;
+    }
+    const htmlPayload =
+      typeof explicitHtml === 'string' && explicitHtml.trim()
+        ? explicitHtml
+        : activePublishFiles['index.html'] || stagedHtml || '';
+    try {
+      const res = await fetch('/api/deploy/netlify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-User-Netlify-Token': developerNetlifyToken.trim(),
+        },
+        body: JSON.stringify({
+          siteName: activeResumedProject?.title || 'bnx-studio-live',
+          files: activePublishFiles,
+          html: htmlPayload,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (activeResumedProject) {
+        const updated: SavedProject = {
+          ...activeResumedProject,
+          liveDeployUrl: data.deployUrl,
+          deployProvider: 'netlify',
+        };
+        saveProjectRecord(updated);
+        setActiveResumedProject(updated);
+      }
+      setState((prev) => ({
+        ...prev,
+        turns: [
+          ...prev.turns,
+          {
+            id: `netlify_${Date.now()}`,
+            prompt: 'Deploy to Netlify Live',
+            response: `🚀 **Netlify Live Deployment Complete!**\n\n- **Live URL:** [${data.deployUrl}](${data.deployUrl})\n- **Site:** \`${data.siteName}\` (${data.filesDeployed} files)`,
+            model: 'netlify-deploy',
+            profileName: 'Cloud Deploy',
+            thinkingLevel: 'LOW',
+            streaming: false,
+            ms: 0,
+            failed: false,
+          },
+        ],
+      }));
+      showToast(`Netlify লাইভ হয়েছে: ${data.deployUrl}`);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Netlify deployment failed');
+    }
+  };
+
+  const handleDeployReplitFromApp = async () => {
+    if (!developerReplitToken.trim()) {
+      showToast('Replit টোকেন দিন (Developer Option > Token Hub)');
+      return;
+    }
+    try {
+      const res = await fetch('/api/deploy/replit', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-User-Replit-Token': developerReplitToken.trim(),
+        },
+        body: JSON.stringify({
+          title: activeResumedProject?.title || 'BNX Studio Workspace',
+          files: activePublishFiles,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (activeResumedProject) {
+        const updated: SavedProject = {
+          ...activeResumedProject,
+          liveDeployUrl: data.replUrl,
+          deployProvider: 'replit',
+        };
+        saveProjectRecord(updated);
+        setActiveResumedProject(updated);
+      }
+      setState((prev) => ({
+        ...prev,
+        turns: [
+          ...prev.turns,
+          {
+            id: `replit_${Date.now()}`,
+            prompt: 'Sync & Run on Replit',
+            response: `⚡ **Replit Workspace Synced!**\n\n- **Workspace URL:** [${data.replUrl}](${data.replUrl})\n- **Runner Command:** \`${data.runnerCommand}\` (${data.filesPrepared} files ready)`,
+            model: 'replit-sync',
+            profileName: 'Replit Runner',
+            thinkingLevel: 'LOW',
+            streaming: false,
+            ms: 0,
+            failed: false,
+          },
+        ],
+      }));
+      showToast(`Replit রানার প্রস্তুত: ${data.runnerCommand}`);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Replit sync failed');
+    }
+  };
+
+  const handleVerifyRepoBuildFromModal = async (repoFullName: string, command: string) => {
+    try {
+      const res = await fetch('/api/github/repo-build-verify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(developerGithubToken.trim()
+            ? { 'X-User-Github-Token': developerGithubToken.trim() }
+            : {}),
+        },
+        body: JSON.stringify({ repo: repoFullName, buildCommand: command }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setDeveloperModalOpen(false);
+      setState((prev) => ({
+        ...prev,
+        view: 'chat',
+        turns: [
+          ...prev.turns,
+          {
+            id: `repoverify_${Date.now()}`,
+            prompt: `Verify & Auto-Fix Repo: ${data.repo} (${command})`,
+            response: `### Repo Build Diagnosis: ${data.repo}\n\n- **Branch:** \`${data.defaultBranch}\`\n- **Latest Run:** ${
+              data.latestRun
+                ? `[${data.latestRun.name} (${data.latestRun.conclusion || data.latestRun.status})](${data.latestRun.htmlUrl})`
+                : 'No workflow runs yet'
+            }\n\n${data.diagnosis}`,
+            model: 'github-auto-fix',
+            profileName: 'Repo Build Verifier',
+            thinkingLevel: 'LOW',
+            streaming: false,
+            ms: 0,
+            failed: false,
+          },
+        ],
+      }));
+      showToast(`রিপো বিল্ড যাচাই সম্পন্ন: ${data.repo}`);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Repo verify failed');
+    }
+  };
+
+  const handleRunAutomationTurn = async (turn: ChatTurn) => {
+    const act = turn.automationAction;
+    if (!act) return;
+    const canAutomate =
+      isAdmin || (userFeatures.developer && userFeatures.aiCommand && userFeatures.aiApp);
+    if (!canAutomate) {
+      showToast('Admin-এর AI Command & AI App পারমিশন চালু থাকা প্রয়োজন।');
+      return;
+    }
+    const exec = await executeAppAutomation(act.targetApp, act.command);
+    showToast(exec.message);
+  };
+
+  const handleSaveMacroTurn = (turn: ChatTurn) => {
+    const act = turn.automationAction;
+    if (!act) return;
+    const newMacro: SavedMacro = {
+      id: `mac_${Date.now()}`,
+      name: `${act.targetApp}: ${act.command.slice(0, 28)}`,
+      targetApp: act.targetApp,
+      command: act.command,
+      autoRun: false,
+      createdAt: new Date().toLocaleDateString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      macros: [newMacro, ...(prev.macros || [])].slice(0, 30),
+    }));
+    showToast(`Macro সেভ হয়েছে: ${newMacro.name}`);
+  };
 
   return (
     <div className="fixed inset-0 flex flex-col bg-slate-50 text-slate-900 transition-colors dark:bg-[#070B14] dark:text-slate-100">
@@ -2045,92 +3300,223 @@ export default function App() {
 
       {/* Top App Bar */}
       <header
-        className="relative z-20 flex items-center justify-between gap-2 border-b border-slate-200/80 bg-white/85 px-3 py-2 backdrop-blur-xl transition-colors duration-[1800ms] dark:border-slate-800/80 dark:text-white sm:px-4"
+        className="relative z-20 flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200/80 bg-white/85 px-2.5 py-2 backdrop-blur-xl transition-colors duration-[1800ms] dark:border-slate-800/80 dark:text-white sm:flex-nowrap sm:gap-2 sm:px-4"
         style={
           document.documentElement.classList.contains('dark')
             ? { backgroundColor: headerAccent }
             : undefined
         }
       >
-        <button
-          type="button"
-          onClick={() => {
-            if (busy) return showToast('বর্তমান উত্তর শেষ হওয়া পর্যন্ত অপেক্ষা করুন।');
-            setActiveResumedProject(null);
-            setState((prev) => ({ ...prev, turns: [], view: 'chat' }));
-          }}
-          title="নতুন চ্যাট"
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 text-slate-700 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200"
-        >
-          <Plus className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              if (busy) return showToast('বর্তমান উত্তর শেষ হওয়া পর্যন্ত অপেক্ষা করুন।');
+              setActiveResumedProject(null);
+              setState((prev) => ({ ...prev, turns: [], view: 'chat' }));
+            }}
+            title="নতুন চ্যাট"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 text-slate-700 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 sm:h-9 sm:w-9"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
 
-        <div className="flex min-w-0 flex-1 items-center justify-center gap-2">
-          <img
-            src="/app-icon.jpg"
-            alt="BNX"
-            className="h-6 w-6 rounded-lg border border-cyan-400/40 object-cover"
-          />
-          <span className="font-display truncate text-sm font-black tracking-wider bg-gradient-to-r from-cyan-500 via-indigo-500 to-pink-500 bg-clip-text text-transparent">
-            BNX AI STUDIO
-          </span>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <img
+              src="/app-icon.jpg"
+              alt="BNX"
+              className="h-6 w-6 rounded-lg border border-cyan-400/40 object-cover"
+            />
+            <span className="font-display truncate text-xs font-black tracking-wider bg-gradient-to-r from-cyan-500 via-indigo-500 to-pink-500 bg-clip-text text-transparent sm:text-sm">
+              BNX AI STUDIO
+            </span>
+          </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-1 sm:gap-1.5">
+          {/* Official Clickable Social Brand Vector Icons */}
+          {(isAdmin || visibility.showSocialLinks) && (
+            <>
+              <a
+                href={SUPPORT_LINKS.youtube}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="YouTube (@mdnirob2026)"
+                className="flex h-8 w-8 items-center justify-center rounded-xl border border-rose-500/35 bg-rose-500/10 transition hover:scale-105 hover:border-rose-400 sm:h-9 sm:w-9"
+              >
+                <YouTubeVectorIcon className="h-4 w-4" />
+              </a>
+
+              <a
+                href={SUPPORT_LINKS.tiktok}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="TikTok (@bnxknirob)"
+                className="flex h-8 w-8 items-center justify-center rounded-xl border border-fuchsia-500/35 bg-slate-900/90 transition hover:scale-105 hover:border-fuchsia-400 sm:h-9 sm:w-9"
+              >
+                <TikTokVectorIcon className="h-4 w-4" />
+              </a>
+
+              <a
+                href={SUPPORT_LINKS.telegram}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Telegram (@bnxknirob)"
+                className="flex h-8 w-8 items-center justify-center rounded-xl border border-sky-500/35 bg-sky-500/10 transition hover:scale-105 hover:border-sky-400 sm:h-9 sm:w-9"
+              >
+                <TelegramVectorIcon className="h-4 w-4" />
+              </a>
+            </>
+          )}
+
+          {/* Glowing Support Hub Headset Button */}
+          {(isAdmin || visibility.showSupportHub) && (
+            <button
+              type="button"
+              onClick={() => setSupportHubOpen(true)}
+              title="BNX Support & Creator Hub"
+              className="flex h-8 w-8 items-center justify-center rounded-xl border border-cyan-400/50 bg-slate-900/90 shadow-[0_0_16px_rgba(34,211,238,0.32)] transition hover:scale-105 hover:border-cyan-400 sm:h-9 sm:w-9"
+            >
+              <SupportHeadsetIcon className="h-4 w-4" />
+            </button>
+          )}
+
+          {/* Developer Option Button */}
+          {(isAdmin || visibility.showDeveloperOption) && (
+            <button
+              type="button"
+              onClick={() => setDeveloperModalOpen(true)}
+              title="Developer Option & Token Isolation"
+              className={`flex h-8 w-8 items-center justify-center rounded-xl border transition sm:h-9 sm:w-9 ${
+                userFeatures.developer || isAdmin
+                  ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-500 dark:text-indigo-400'
+                  : 'border-slate-200 bg-slate-100/80 text-slate-600 hover:border-indigo-400 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300'
+              }`}
+            >
+              <Terminal className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+            </button>
+          )}
+
           {/* Inbox & Admin Support with Unread Dot Indicator */}
-          <button
-            type="button"
-            onClick={() => setInboxOpen(true)}
-            title="Inbox & Report Admin"
-            className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 text-slate-700 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200"
-          >
-            <Mail className="h-4 w-4" />
-            {unreadInboxCount > 0 && (
-              <span
-                aria-label="Unread admin messages"
-                className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-[#FF3B30] shadow-[0_0_8px_#FF3B30] ring-2 ring-white dark:ring-slate-900"
-              />
-            )}
-          </button>
+          {(isAdmin || visibility.showMailbox) && (
+            <button
+              type="button"
+              onClick={() => {
+                setInboxInitialTab('inbox');
+                setInboxOpen(true);
+              }}
+              title="Two-Way Mailbox & Studio AI Bot"
+              className="relative flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 text-slate-700 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 sm:h-9 sm:w-9"
+            >
+              <Mail className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              {unreadInboxCount > 0 && (
+                <span
+                  aria-label="Unread admin messages"
+                  className="absolute top-1 right-1 h-2.5 w-2.5 rounded-full bg-[#FF3B30] shadow-[0_0_8px_#FF3B30] ring-2 ring-white dark:ring-slate-900"
+                />
+              )}
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() =>
-              setState((prev) => ({
-                ...prev,
-                ttsEnabled: !prev.ttsEnabled,
-              }))
-            }
-            title={state.ttsEnabled ? 'TTS চালু আছে' : 'TTS চালু করুন'}
-            className={`flex h-10 w-10 items-center justify-center rounded-xl border transition ${
-              state.ttsEnabled
-                ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-500'
-                : 'border-slate-200 bg-slate-100/80 text-slate-500 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300'
-            }`}
-          >
-            {state.ttsEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-          </button>
+          {/* Live Call & Screen Share Mode */}
+          {(isAdmin || visibility.showVoiceCallControls) && (
+            <button
+              type="button"
+              onClick={() => setCallModeOpen((prev) => !prev)}
+              title="Live Call & Screen Share"
+              className={`flex h-8 w-8 items-center justify-center rounded-xl border transition sm:h-9 sm:w-9 ${
+                callModeOpen
+                  ? 'border-emerald-500 bg-emerald-500/20 text-emerald-500 shadow-[0_0_12px_rgba(16,185,129,0.35)]'
+                  : 'border-slate-200 bg-slate-100/80 text-slate-600 hover:border-emerald-400 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300'
+              }`}
+            >
+              <Phone className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => setMusicOpen(true)}
-            title="Music History"
-            className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 text-pink-500 transition hover:border-pink-400 dark:border-slate-700 dark:bg-slate-800/80"
-          >
-            <Music className="h-4 w-4" />
-            {state.musicHistory.length > 0 && (
-              <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-pink-500" />
-            )}
-          </button>
+          {/* Speaker / TTS Quick Stop & Auto-Read Control */}
+          {(isAdmin || visibility.showVoiceCallControls) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (speakingTurnId) {
+                  handleStopSpeak();
+                  showToast('স্পিকার বন্ধ করা হয়েছে');
+                  return;
+                }
+                const nextMuted = !speakerMuted;
+                setSpeakerMuted(nextMuted);
+                setState((prev) => ({
+                  ...prev,
+                  ttsEnabled: !nextMuted,
+                }));
+                showToast(nextMuted ? 'স্পিকার মিউট করা হয়েছে' : 'অটো স্পিকার চালু করা হয়েছে');
+              }}
+              title={
+                speakingTurnId
+                  ? 'এখন কথা বলছে — থামাতে চাপুন'
+                  : state.ttsEnabled && !speakerMuted
+                    ? 'স্পিকার চালু আছে (মিউট করতে চাপুন)'
+                    : 'স্পিকার বন্ধ আছে (চালু করতে চাপুন)'
+              }
+              className={`flex h-8 w-8 items-center justify-center rounded-xl border transition sm:h-9 sm:w-9 ${
+                speakingTurnId
+                  ? 'border-sky-500 bg-sky-500/20 text-sky-400 animate-pulse'
+                  : state.ttsEnabled && !speakerMuted
+                    ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-500'
+                    : 'border-slate-200 bg-slate-100/80 text-slate-500 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300'
+              }`}
+            >
+              {speakingTurnId ? (
+                <Square className="h-3 w-3 fill-current sm:h-3.5 sm:w-3.5" />
+              ) : state.ttsEnabled && !speakerMuted ? (
+                <Volume2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              )}
+            </button>
+          )}
+
+          {securityStatus.hasPin && (
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  sessionStorage.removeItem('bnx_pin_unlocked');
+                } catch {
+                  // ignore
+                }
+                setPinLocked(true);
+              }}
+              title="Lock App (PIN)"
+              className="flex h-8 w-8 items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-500 transition hover:bg-amber-500/20 sm:h-9 sm:w-9"
+            >
+              <Lock className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+            </button>
+          )}
+
+          {(isAdmin || visibility.showMusicHistory) && (
+            <button
+              type="button"
+              onClick={() => setMusicOpen(true)}
+              title="Music History"
+              className="relative flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 text-pink-500 transition hover:border-pink-400 dark:border-slate-700 dark:bg-slate-800/80 sm:h-9 sm:w-9"
+            >
+              <Music className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              {state.musicHistory.length > 0 && (
+                <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-pink-500" />
+              )}
+            </button>
+          )}
 
           {isAdmin && (
             <button
               type="button"
               onClick={() => setAdminOpen(true)}
               title="Master Admin Console"
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 text-cyan-600 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800/80 dark:text-cyan-400"
+              className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 text-cyan-600 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800/80 dark:text-cyan-400 sm:h-9 sm:w-9"
             >
-              <Shield className="h-4 w-4" />
+              <Shield className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             </button>
           )}
 
@@ -2138,7 +3524,7 @@ export default function App() {
             type="button"
             onClick={() => setSettingsOpen(true)}
             title="Profile, Voice & Settings"
-            className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full border-2 border-cyan-400/70 p-0.5"
+            className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full border-2 border-cyan-400/70 p-0.5 sm:h-9 sm:w-9"
           >
             <img
               src="/app-icon.jpg"
@@ -2148,6 +3534,31 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      <CallSessionOverlay
+        open={callModeOpen}
+        isListening={isListening}
+        isSpeaking={Boolean(speakingTurnId)}
+        speakerMuted={speakerMuted}
+        interimSpeech={interimSpeech}
+        canScreenShare={isAdmin || visibility.showScreenShare}
+        canVoiceControls={isAdmin || visibility.showVoiceCallControls}
+        busy={busy}
+        onClose={() => setCallModeOpen(false)}
+        onToggleMic={() => void handleVoiceInput()}
+        onToggleSpeakerMute={() => {
+          const next = !speakerMuted;
+          setSpeakerMuted(next);
+          if (next) handleStopSpeak();
+          showToast(next ? 'স্পিকার মিউট হয়েছে' : 'স্পিকার আনমিউট হয়েছে');
+        }}
+        onStopSpeaking={handleStopSpeak}
+        onCaptureFrameToChat={(attachment, promptText) => {
+          setState((prev) => ({ ...prev, view: 'chat' }));
+          void handleSend(promptText, [attachment]);
+        }}
+        onNotify={showToast}
+      />
 
       {state.announcement.trim() && (
         <div className="relative z-10 border-b border-cyan-500/20 bg-gradient-to-r from-cyan-500/10 via-indigo-500/10 to-pink-500/10 px-4 py-1.5 text-center text-xs font-medium text-slate-700 dark:text-slate-200">
@@ -2167,9 +3578,11 @@ export default function App() {
             thinkStyle={state.think}
             speakingTurnId={speakingTurnId}
             githubReady={githubReady}
+            activeGithubRepo={centralGithubRepo || state.githubRepo}
+            activeLiveDeployUrl={activeResumedProject?.liveDeployUrl}
             userUid={currentUserRecord.uid}
             watermark={state.watermark}
-            onSpeakTurn={(turn) => handleSpeakText(turn.id, turn.response)}
+            onSpeakTurn={(turn) => handleSpeakText(turn.id, turn.response, true)}
             onStopSpeak={handleStopSpeak}
             onCopy={handleCopy}
             onSaveTurn={handleSaveTurn}
@@ -2178,18 +3591,22 @@ export default function App() {
             onSendToApk={handleSendToApk}
             onBuildTurnApk={handleBuildTurnApk}
             onRetryTurnAutoFix={handleRetryTurnAutoFix}
+            onRunAutomationTurn={(t) => void handleRunAutomationTurn(t)}
+            onSaveMacroTurn={handleSaveMacroTurn}
             onToast={showToast}
             scrollAnchorRef={scrollAnchorRef}
           />
         )}
 
-        {state.view === 'projects' && (
+        {state.view === 'projects' && (isAdmin || visibility.showProjectsTab) && (
           <ProjectsView
             isAdmin={isAdmin}
             adminEmail={currentUserRecord.email}
             adminUid={currentUserRecord.uid}
             userUid={currentUserRecord.uid}
             canApkBuild={userFeatures.apkBuild}
+            netlifyToken={developerNetlifyToken}
+            replitToken={developerReplitToken}
             watermark={state.watermark}
             apkCfg={state.apkCfg}
             githubRepo={state.githubRepo}
@@ -2277,6 +3694,20 @@ export default function App() {
               showToast('প্রজেক্ট রিনেম হয়েছে');
             }}
             onSaveBuiltApkProject={saveProjectRecord}
+            onStartPipelinePrompt={(pipelinePrompt) => {
+              setState((prev) => ({ ...prev, view: 'chat' }));
+              void handleSend(pipelinePrompt);
+            }}
+            onUpdateProjectDeploy={(id, liveDeployUrl, provider) => {
+              const target = state.history.find((h) => h.id === id);
+              if (target) {
+                saveProjectRecord({
+                  ...target,
+                  liveDeployUrl,
+                  deployProvider: provider,
+                });
+              }
+            }}
             onDeleteProject={(id) => {
               setState((prev) => ({ ...prev, history: prev.history.filter((x) => x.id !== id) }));
               if (auth.currentUser) {
@@ -2293,7 +3724,7 @@ export default function App() {
           />
         )}
 
-        {state.view === 'media' && (
+        {state.view === 'media' && (isAdmin || visibility.showMediaTab) && (
           <MediaStudioView
             isAdmin={isAdmin}
             adminEmail={currentUserRecord.email}
@@ -2314,7 +3745,7 @@ export default function App() {
           />
         )}
 
-        {state.view === 'code' && (
+        {state.view === 'code' && (isAdmin || visibility.showCodeTab) && (
           <CodeView
             turns={state.turns}
             onPreviewHtml={(html) => setPreviewHtml(html)}
@@ -2342,17 +3773,30 @@ export default function App() {
               </button>
             </div>
           )}
-          {/* Live Animated Microphone Wave */}
+          {/* Live Animated Microphone Wave + Interim Speech Transcript */}
           {isListening && (
-            <div className="pointer-events-auto mb-2 inline-flex items-center gap-2 rounded-2xl border border-pink-500/40 bg-slate-950/90 px-3.5 py-2 text-xs font-bold text-white shadow-lg">
-              <div className="flex h-4 items-center gap-0.5">
-                <span className="h-full w-1 rounded-full bg-cyan-400 animate-wave-1" />
-                <span className="h-full w-1 rounded-full bg-indigo-400 animate-wave-2" />
-                <span className="h-full w-1 rounded-full bg-pink-500 animate-wave-3" />
-                <span className="h-full w-1 rounded-full bg-cyan-400 animate-wave-4" />
-                <span className="h-full w-1 rounded-full bg-violet-400 animate-wave-5" />
+            <div className="pointer-events-auto mb-2 flex items-center justify-between gap-2 rounded-2xl border border-pink-500/40 bg-slate-950/95 px-3.5 py-2 text-xs font-bold text-white shadow-lg">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex h-4 shrink-0 items-center gap-0.5">
+                  <span className="h-full w-1 rounded-full bg-cyan-400 animate-wave-1" />
+                  <span className="h-full w-1 rounded-full bg-indigo-400 animate-wave-2" />
+                  <span className="h-full w-1 rounded-full bg-pink-500 animate-wave-3" />
+                  <span className="h-full w-1 rounded-full bg-cyan-400 animate-wave-4" />
+                  <span className="h-full w-1 rounded-full bg-violet-400 animate-wave-5" />
+                </div>
+                <span className="truncate">
+                  {interimSpeech
+                    ? interimSpeech
+                    : `শুনছি (${state.voiceLanguage === 'bn-BD' ? 'বাংলা' : 'EN'}) — কথা বলুন…`}
+                </span>
               </div>
-              <span>শুনছি ({state.voiceLanguage === 'bn-BD' ? 'বাংলা' : 'EN'})…</span>
+              <button
+                type="button"
+                onClick={stopVoiceInput}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-rose-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-rose-500"
+              >
+                <MicOff className="h-3 w-3" /> Stop
+              </button>
             </div>
           )}
 
@@ -2402,6 +3846,28 @@ export default function App() {
               >
                 <FolderKanban className="h-4 w-4 text-indigo-500" />
                 Attach Saved Project ({state.history.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlusMenuOpen(false);
+                  setGithubModalMode('import');
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Github className="h-4 w-4 text-cyan-500" />
+                Import from GitHub
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlusMenuOpen(false);
+                  setGithubModalMode('publish');
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <UploadCloud className="h-4 w-4 text-emerald-500" />
+                Publish to GitHub Repo
               </button>
             </div>
           )}
@@ -2455,37 +3921,45 @@ export default function App() {
               className="max-h-[120px] min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-sm text-slate-900 placeholder-slate-400 outline-none dark:text-white"
             />
 
-            <button
-              type="button"
-              onClick={() =>
-                setState((prev) => ({
-                  ...prev,
-                  voiceLanguage: prev.voiceLanguage === 'bn-BD' ? 'en-US' : 'bn-BD',
-                }))
-              }
-              title="ভয়েস ভাষা বদলান"
-              className="flex h-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-100 px-2 text-[10px] font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-            >
-              {state.voiceLanguage === 'bn-BD' ? 'BN' : 'EN'}
-            </button>
+            {(isAdmin || visibility.showVoiceCallControls) && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setState((prev) => ({
+                      ...prev,
+                      voiceLanguage: prev.voiceLanguage === 'bn-BD' ? 'en-US' : 'bn-BD',
+                    }))
+                  }
+                  title="ভয়েস ভাষা বদলান"
+                  className="flex h-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-100 px-2 text-[10px] font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  {state.voiceLanguage === 'bn-BD' ? 'BN' : 'EN'}
+                </button>
 
-            <button
-              type="button"
-              onClick={handleVoiceInput}
-              title={`ভয়েস ইনপুট (${state.voiceLanguage})`}
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
-                isListening
-                  ? 'bg-pink-600 text-white shadow-md shadow-pink-500/40'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
-              }`}
-            >
-              <Mic className="h-4 w-4" />
-            </button>
+                <button
+                  type="button"
+                  onClick={() => void handleVoiceInput()}
+                  title={
+                    isListening
+                      ? 'মাইক্রোফোন বন্ধ করুন'
+                      : `ভয়েস ইনপুট চালু করুন (${state.voiceLanguage})`
+                  }
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
+                    isListening
+                      ? 'bg-pink-600 text-white shadow-md shadow-pink-500/40 animate-pulse'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                </button>
+              </>
+            )}
 
             <button
               type="button"
               disabled={busy || !prompt.trim()}
-              onClick={() => handleSend()}
+              onClick={() => void handleSend()}
               title="পাঠান"
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-r from-cyan-400 via-purple-500 to-pink-500 text-white shadow-md transition hover:brightness-110 disabled:opacity-45"
             >
@@ -2495,16 +3969,54 @@ export default function App() {
         </div>
       )}
 
-      {/* Floating Overlay AI Orb */}
-      {state.overlayEnabled && state.view !== 'chat' && (
-        <button
-          type="button"
-          onClick={() => setState((prev) => ({ ...prev, view: 'chat' }))}
-          title="Quick Return to AI Chat"
-          className="fixed right-5 bottom-28 z-30 flex h-14 w-14 items-center justify-center rounded-full border border-cyan-400/50 bg-slate-950/85 shadow-[0_0_25px_rgba(34,211,238,0.45)] backdrop-blur-md transition hover:scale-105"
-        >
-          <ProcessingCoreOrb size={42} variant="orb" />
-        </button>
+      {/* Floating Overlay AI Orb + Quick Action Bubble Menu */}
+      {state.overlayEnabled && (isAdmin || visibility.showOverlayOrb) && (
+        <div className="fixed right-5 bottom-28 z-30 flex flex-col items-end gap-2">
+          {orbMenuOpen && (
+            <div className="w-48 rounded-2xl border border-cyan-500/35 bg-slate-950/95 p-1.5 text-xs font-semibold text-white shadow-2xl backdrop-blur-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setOrbMenuOpen(false);
+                  setState((prev) => ({ ...prev, view: 'chat' }));
+                }}
+                className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left hover:bg-white/10"
+              >
+                <Send className="h-3.5 w-3.5 text-cyan-400" /> Quick AI Chat
+              </button>
+              {(isAdmin || visibility.showVoiceCallControls) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrbMenuOpen(false);
+                    setCallModeOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left hover:bg-white/10"
+                >
+                  <Phone className="h-3.5 w-3.5 text-emerald-400" /> Call / Screen Share
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setOrbMenuOpen(false);
+                  setSettingsOpen(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left hover:bg-white/10"
+              >
+                <Settings className="h-3.5 w-3.5 text-indigo-400" /> Overlay & Settings
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setOrbMenuOpen((v) => !v)}
+            title="BNX Display Over Apps Quick Orb"
+            className="flex h-14 w-14 items-center justify-center rounded-full border border-cyan-400/50 bg-slate-950/85 shadow-[0_0_25px_rgba(34,211,238,0.45)] backdrop-blur-md transition hover:scale-105"
+          >
+            <ProcessingCoreOrb size={42} variant="orb" />
+          </button>
+        </div>
       )}
 
       {/* Floating Pill Bottom Navigation */}
@@ -2514,6 +4026,8 @@ export default function App() {
         isPro={isPro}
         speedOpen={speedMenuOpen}
         accentGlow={activePalette.glow}
+        visibility={visibility}
+        isAdmin={isAdmin}
         onSelectView={(view) => {
           setSpeedMenuOpen(false);
           setPlusMenuOpen(false);
@@ -2580,11 +4094,131 @@ export default function App() {
       {inboxOpen && (
         <ReportInboxModal
           mails={state.mails}
-          currentUid={currentUserRecord.uid}
-          currentEmail={currentUserRecord.email}
+          currentUser={currentUserRecord}
+          isAdmin={isAdmin}
+          isProActive={isPro}
+          speakingTurnId={speakingTurnId}
+          initialTab={inboxInitialTab}
+          onSpeakText={handleSpeakText}
+          onStopSpeak={handleStopSpeak}
           onClose={() => setInboxOpen(false)}
           onMarkMailRead={handleMarkMailRead}
           onSendReport={handleSendUserReport}
+          onReplyMail={handleReplyMail}
+        />
+      )}
+
+      {supportHubOpen && (
+        <SupportHubModal
+          onClose={() => setSupportHubOpen(false)}
+          onSendReport={handleSendUserReport}
+          onOpenStudioBot={() => {
+            setSupportHubOpen(false);
+            setInboxInitialTab('bot');
+            setInboxOpen(true);
+          }}
+        />
+      )}
+
+      {developerModalOpen && (
+        <DeveloperControllerModal
+          isAdmin={isAdmin}
+          hasDeveloperAccess={userFeatures.developer}
+          features={userFeatures}
+          developerToken={developerGithubToken}
+          netlifyToken={developerNetlifyToken}
+          replitToken={developerReplitToken}
+          githubRepo={centralGithubRepo || state.githubRepo}
+          deviceId={deviceId}
+          onSetDeveloperToken={setDeveloperGithubToken}
+          onSetNetlifyToken={setDeveloperNetlifyToken}
+          onSetReplitToken={setDeveloperReplitToken}
+          onRequestDeveloperAccess={handleRequestDeveloperAccess}
+          onOpenGithubImport={() => setGithubModalMode('import')}
+          onOpenGithubPublish={() => setGithubModalMode('publish')}
+          onDeployNetlify={() => handleDeployNetlifyFromApp()}
+          onDeployReplit={handleDeployReplitFromApp}
+          onVerifyRepoBuild={handleVerifyRepoBuildFromModal}
+          onClose={() => setDeveloperModalOpen(false)}
+          onToast={showToast}
+        />
+      )}
+
+      {githubModalMode && (
+        <GithubFlowModal
+          initialMode={githubModalMode}
+          developerToken={developerGithubToken}
+          hasDeveloperAccess={userFeatures.developer || isAdmin}
+          defaultRepoSlug={state.githubRepo}
+          publishFiles={activePublishFiles}
+          publishTitle={activeResumedProject?.title || 'bnx-studio-project'}
+          onClose={() => setGithubModalMode(null)}
+          onImportedRepo={(imp) => {
+            const summaryMarkdown = Object.entries(imp.files)
+              .map(([fPath, content]) => `### File: \`${fPath}\`\n\`\`\`\n${content}\n\`\`\``)
+              .join('\n\n');
+            const newProj: SavedProject = {
+              id: `gh_${Date.now()}`,
+              title: imp.repo,
+              category: imp.previewHtml ? 'html' : 'apps',
+              buildStatus: imp.previewHtml ? 'web_ready' : 'draft',
+              prompt: `Imported GitHub Repo: ${imp.repo} (${imp.branch})`,
+              res: summaryMarkdown.slice(0, 14000),
+              model: state.taskModels.coding || 'gemini-4-hydrogen',
+              profile: 'GitHub Import',
+              ms: 0,
+              at: new Date().toLocaleString(),
+              githubRepo: imp.repo,
+              files: imp.files,
+              embeddedHtml: imp.previewHtml || undefined,
+            };
+            saveProjectRecord(newProj);
+            setActiveResumedProject(newProj);
+            if (imp.previewHtml) setStagedHtml(imp.previewHtml);
+            setState((prev) => ({
+              ...prev,
+              view: 'chat',
+              turns: [
+                ...prev.turns,
+                {
+                  id: `gh_imp_${Date.now()}`,
+                  prompt: `Import GitHub Repo: ${imp.repo} (${imp.branch})`,
+                  response: `**${imp.repo}** (${imp.branch}) থেকে ${Object.keys(imp.files).length}টি ফাইল সফলভাবে ইমপোর্ট ও প্রজেক্ট হিসেবে যুক্ত হয়েছে!\n\n${summaryMarkdown.slice(0, 8000)}`,
+                  model: 'github-sync',
+                  profileName: 'GitHub Importer',
+                  thinkingLevel: 'LOW',
+                  streaming: false,
+                  ms: 0,
+                  failed: false,
+                  activeProjectId: newProj.id,
+                },
+              ],
+            }));
+          }}
+          onPublishedRepo={(fullName, repoUrl) => {
+            setState((prev) => ({
+              ...prev,
+              turns: [
+                ...prev.turns,
+                {
+                  id: `gh_pub_${Date.now()}`,
+                  prompt: `Publish to GitHub: ${fullName}`,
+                  response: `প্রজেক্ট সফলভাবে GitHub-এ পাবলিশ হয়েছে!\n\n- **Repository:** [${fullName}](${repoUrl})`,
+                  model: 'github-sync',
+                  profileName: 'GitHub Publisher',
+                  thinkingLevel: 'LOW',
+                  streaming: false,
+                  ms: 0,
+                  failed: false,
+                },
+              ],
+            }));
+          }}
+          onOpenDeveloperModal={() => {
+            setGithubModalMode(null);
+            setDeveloperModalOpen(true);
+          }}
+          onToast={showToast}
         />
       )}
 
@@ -2613,6 +4247,12 @@ export default function App() {
           user={currentUserRecord}
           isAdmin={isAdmin}
           isPro={isPro}
+          isProActive={isPro}
+          developerToken={developerGithubToken}
+          hasSecurityPin={securityStatus.hasPin}
+          lockOnStart={securityStatus.lockOnStart !== false}
+          visibility={visibility}
+          deviceId={deviceId}
           theme={state.theme}
           bgTheme={state.bgTheme}
           bgUrl={state.bgUrl}
@@ -2633,6 +4273,14 @@ export default function App() {
           enableWebSearch={state.enableWebSearch}
           notificationPermission={notifPerm}
           micPermission={micPerm}
+          automationPermissions={readNativePermissionStatus(
+            state.automationPermissions || {
+              accessibility: false,
+              overlay: state.overlayEnabled,
+              intentLauncher: true,
+            }
+          )}
+          macros={state.macros || []}
           onClose={() => setSettingsOpen(false)}
           onSetTheme={(theme) => setState((prev) => ({ ...prev, theme }))}
           onSetBgTheme={(bgTheme) => setState((prev) => ({ ...prev, bgTheme }))}
@@ -2652,7 +4300,8 @@ export default function App() {
               'voice_test',
               state.voiceLanguage === 'bn-BD'
                 ? 'নমস্কার, আমি BNX AI STUDIO ভয়েস স্পিকার।'
-                : 'Hello, this is the BNX AI Studio voice speaker preview.'
+                : 'Hello, this is the BNX AI Studio voice speaker preview.',
+              true
             )
           }
           onToggleTts={() => setState((prev) => ({ ...prev, ttsEnabled: !prev.ttsEnabled }))}
@@ -2680,13 +4329,66 @@ export default function App() {
                 : 'Display Over Apps (Quick Floating Orb) চালু হয়েছে'
             );
           }}
+          onUpdateAutomationPermissions={(automationPermissions: AutomationPermissionsState) =>
+            setState((prev) => ({ ...prev, automationPermissions }))
+          }
+          onAddMacro={(macro) =>
+            setState((prev) => ({
+              ...prev,
+              macros: [
+                {
+                  ...macro,
+                  id: `mac_${Date.now()}`,
+                  createdAt: new Date().toLocaleDateString(),
+                },
+                ...(prev.macros || []),
+              ].slice(0, 30),
+            }))
+          }
+          onDeleteMacro={(macroId) =>
+            setState((prev) => ({
+              ...prev,
+              macros: (prev.macros || []).filter((m) => m.id !== macroId),
+            }))
+          }
           onRequestNotifications={handleRequestNotifications}
           onRequestMic={handleRequestMicAccess}
+          onRefreshSecurityStatus={refreshSecurityStatus}
+          onLockApp={() => {
+            setSettingsOpen(false);
+            try {
+              sessionStorage.removeItem('bnx_pin_unlocked');
+            } catch {
+              // ignore
+            }
+            setPinLocked(true);
+          }}
           onClearAllMemory={handleClearAllMemory}
           onOpenPro={() => setVipModalPendingSpeed('TURBO')}
           onOpenAdmin={() => {
             setSettingsOpen(false);
             setAdminOpen(true);
+          }}
+          onOpenSupportHub={() => {
+            setSettingsOpen(false);
+            setSupportHubOpen(true);
+          }}
+          onOpenDeveloperOption={() => {
+            setSettingsOpen(false);
+            setDeveloperModalOpen(true);
+          }}
+          onOpenGithubImport={() => {
+            setSettingsOpen(false);
+            setGithubModalMode('import');
+          }}
+          onOpenGithubPublish={() => {
+            setSettingsOpen(false);
+            setGithubModalMode('publish');
+          }}
+          onOpenMailbox={() => {
+            setSettingsOpen(false);
+            setInboxInitialTab('inbox');
+            setInboxOpen(true);
           }}
           onLogout={handleLogout}
           onToast={showToast}
@@ -2697,22 +4399,60 @@ export default function App() {
         <AdminConsoleSheet
           state={state}
           firebaseUserActive={Boolean(firebaseUid)}
+          deviceId={deviceId}
+          securityStatus={securityStatus}
+          speakingTurnId={speakingTurnId}
+          onRefreshSecurityStatus={refreshSecurityStatus}
+          onLockApp={() => {
+            setAdminOpen(false);
+            try {
+              sessionStorage.removeItem('bnx_pin_unlocked');
+            } catch {
+              // ignore
+            }
+            setPinLocked(true);
+          }}
+          onBanDevice={handleBanDevice}
+          onUnbanDevice={handleUnbanDevice}
+          onAddUserTransaction={handleAddUserTransaction}
           onSyncGlobalConfig={handleSyncGlobalConfig}
           onSyncUsersFromFirebase={handleSyncUsersFromFirebase}
           onAdminUpdateUser={handleAdminUpdateUserInFirebase}
           onSendAdminMail={handleSendAdminMail}
+          onReplyMail={handleReplyMail}
           onResolveMail={handleResolveMail}
+          onSpeakText={(id, t) => handleSpeakText(id, t, true)}
+          onStopSpeak={handleStopSpeak}
           onUpdateState={updateState}
           onClose={() => setAdminOpen(false)}
           onToast={showToast}
         />
       )}
 
+      <PinLockOverlay
+        open={pinLocked && securityStatus.hasPin}
+        userEmail={currentUserRecord.email}
+        onUnlocked={() => {
+          try {
+            sessionStorage.setItem('bnx_pin_unlocked', '1');
+          } catch {
+            // ignore
+          }
+          setPinLocked(false);
+          void refreshSecurityStatus();
+          showToast('অ্যাপ আনলক হয়েছে!');
+        }}
+        onSignOut={handleLogout}
+      />
+
       {vipModalPendingSpeed && (
         <VipProModal
           onClose={() => setVipModalPendingSpeed(null)}
           onRedeem={handleRedeemPro}
           onRequestVip={handleRequestVip}
+          onSubmitPayment={handleSubmitProPayment}
+          onToast={showToast}
+          userEmail={currentUserRecord.email}
         />
       )}
 
@@ -2720,6 +4460,7 @@ export default function App() {
         <HtmlPreviewModal
           html={previewHtml}
           onClose={() => setPreviewHtml(null)}
+          onDeployNetlify={(updatedHtml) => void handleDeployNetlifyFromApp(updatedHtml)}
           onSaveProject={(updatedHtml) => {
             saveProjectRecord({
               id: activeResumedProject?.id || `web_${Date.now()}`,
@@ -2737,11 +4478,32 @@ export default function App() {
             });
             showToast('স্যান্ডবক্স কোড Projects ট্যাবে সেভ হয়েছে');
           }}
-          onSendToApk={() => {
-            setStagedHtml(previewHtml);
+          onSendToApk={(editedHtml) => {
+            const finalHtml = (editedHtml ?? previewHtml).trim();
+            setStagedHtml(finalHtml);
             setPreviewHtml(null);
-            setState((prev) => ({ ...prev, view: 'projects' }));
-            showToast('HTML প্রিভিউ Android Studio-তে লোড হয়েছে');
+            if (githubReady) {
+              const syntheticTurn: ChatTurn = {
+                id: `sandbox_${Date.now()}`,
+                prompt: activeResumedProject?.title || 'Sandbox Android APK Build',
+                response: `\`\`\`html\n${finalHtml}\n\`\`\``,
+                model: state.taskModels.apk || state.selectedModel,
+                profileName: 'Sandbox APK Builder',
+                thinkingLevel: 'HIGH',
+                streaming: false,
+                ms: 0,
+                failed: false,
+              };
+              setState((prev) => ({
+                ...prev,
+                view: 'chat',
+                turns: [...prev.turns, syntheticTurn],
+              }));
+              void handleBuildTurnApk(syntheticTurn);
+            } else {
+              setState((prev) => ({ ...prev, view: 'projects' }));
+              showToast('HTML প্রিভিউ Android Studio-তে লোড হয়েছে');
+            }
           }}
         />
       )}
@@ -2755,7 +4517,7 @@ export default function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".txt,.md,.html,.css,.js,.ts,.tsx,.kt,.java,.json,.xml,.csv,.py"
+        accept=".txt,.md,.html,.css,.js,.ts,.tsx,.kt,.java,.json,.xml,.csv,.py,.log,.zip,.sql"
         className="hidden"
         onChange={handleAttachFile}
       />

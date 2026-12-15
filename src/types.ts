@@ -23,6 +23,14 @@ export interface GroundingSource {
   uri: string;
 }
 
+export interface ImageAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  base64: string;
+}
+
 export interface StudioProfile {
   id: string;
   name: string;
@@ -73,6 +81,14 @@ export interface ChatTurn {
   buildTrack?: 'fast' | 'deep';
   activeStage?: BuildStage;
   activeProjectId?: string;
+  automationAction?: {
+    mode: 'A' | 'B';
+    targetApp: string;
+    command: string;
+    blockedReason?: string;
+    deepLink?: string;
+    status: 'ready' | 'executed' | 'blocked';
+  };
 }
 
 export type ProjectBuildStatus = 'web_ready' | 'apk_built' | 'building' | 'draft';
@@ -99,6 +115,8 @@ export interface SavedProject {
   projectNotes?: string;
   lastInstallUrl?: string;
   lastBuiltAt?: string;
+  liveDeployUrl?: string;
+  deployProvider?: 'github' | 'netlify' | 'replit';
 }
 
 export interface MusicHistoryItem {
@@ -117,6 +135,10 @@ export interface UserFeatureAccess {
   video: boolean;
   coding: boolean;
   apkBuild: boolean;
+  developer: boolean;
+  aiCommand: boolean;
+  aiApp: boolean;
+  displayOver: boolean;
 }
 
 export interface UserRecord {
@@ -125,11 +147,85 @@ export interface UserRecord {
   email: string;
   role: UserRole;
   banned: boolean;
+  isBanned?: boolean;
+  isPro?: boolean;
   dailyLimit: number;
   dailyCount: number;
   lastDate: string;
   balance?: number;
+  proExpiresAt?: string;
+  proExpiryDate?: string;
+  deviceId?: string;
   features?: UserFeatureAccess;
+}
+
+export interface SavedMacro {
+  id: string;
+  name: string;
+  targetApp: string;
+  command: string;
+  autoRun: boolean;
+  createdAt: string;
+}
+
+export interface AutomationPermissionsState {
+  accessibility: boolean;
+  overlay: boolean;
+  intentLauncher: boolean;
+}
+
+export interface TransactionRecord {
+  id: string;
+  uid: string;
+  type: 'credit' | 'debit' | 'pro_grant' | 'refund';
+  amount: number;
+  balanceAfter: number;
+  note: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface BannedDeviceRecord {
+  deviceId: string;
+  reason: string;
+  targetUid?: string;
+  bannedBy: string;
+  createdAt: string;
+}
+
+export interface StudioVisibilityConfig {
+  showSocialLinks: boolean;
+  showSupportHub: boolean;
+  showDeveloperOption: boolean;
+  showMailbox: boolean;
+  showMusicHistory: boolean;
+  showVoiceCallControls: boolean;
+  showScreenShare: boolean;
+  showProjectsTab: boolean;
+  showMediaTab: boolean;
+  showCodeTab: boolean;
+  showProUpgrade: boolean;
+  showOverlayOrb: boolean;
+}
+
+export interface SecurityStatusInfo {
+  hasPin: boolean;
+  pinEncrypted: boolean;
+  securityCode: string;
+  pinLocked?: boolean;
+  lockOnStart?: boolean;
+  failedAttempts?: number;
+  lockoutRemainingSec?: number;
+  updatedAt?: string;
+}
+
+export interface GithubRepoSummary {
+  fullName: string;
+  name: string;
+  private: boolean;
+  defaultBranch: string;
+  htmlUrl: string;
+  updatedAt: string;
 }
 
 export interface LocalAccount {
@@ -156,6 +252,16 @@ export interface SecurityAlert {
   resolved: boolean;
 }
 
+export interface MailReplyItem {
+  id: string;
+  mailId: string;
+  authorUid: string;
+  authorName: string;
+  authorRole: 'USER' | 'ADMIN';
+  text: string;
+  createdAt: string;
+}
+
 export interface StudioMailItem {
   id: string;
   type: 'report' | 'broadcast' | 'direct';
@@ -168,6 +274,7 @@ export interface StudioMailItem {
   body: string;
   readByUids: string[];
   resolved?: boolean;
+  replies?: MailReplyItem[];
   createdAt: string;
 }
 
@@ -259,7 +366,12 @@ export interface StudioState {
   localAccounts: Record<string, LocalAccount>;
   sessionUser: SessionUser | null;
   users: UserRecord[];
+  transactions: TransactionRecord[];
+  bannedDevices: BannedDeviceRecord[];
   proCodes: ProCodeRecord[];
   alerts: SecurityAlert[];
   apkCfg: ApkConfig;
+  macros: SavedMacro[];
+  automationPermissions: AutomationPermissionsState;
+  uiVisibility: StudioVisibilityConfig;
 }

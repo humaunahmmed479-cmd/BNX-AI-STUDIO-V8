@@ -1,11 +1,14 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bookmark,
   Columns2,
   Download,
+  Globe,
   Maximize2,
   Minimize2,
+  Monitor,
   RefreshCw,
+  Rocket,
   Smartphone,
   X,
 } from 'lucide-react';
@@ -13,8 +16,9 @@ import {
 interface HtmlPreviewModalProps {
   html: string;
   onClose: () => void;
-  onSendToApk: () => void;
+  onSendToApk: (editedHtml?: string) => void;
   onSaveProject?: (html: string) => void;
+  onDeployNetlify?: (html: string) => void;
 }
 
 export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
@@ -22,11 +26,37 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
   onClose,
   onSendToApk,
   onSaveProject,
+  onDeployNetlify,
 }) => {
   const [viewMode, setViewMode] = useState<'preview' | 'split'>('preview');
+  const [deviceView, setDeviceView] = useState<'desktop' | 'mobile'>('desktop');
+  const [renderMode, setRenderMode] = useState<'srcdoc' | 'blob'>('srcdoc');
   const [fullscreen, setFullscreen] = useState(false);
   const [liveCode, setLiveCode] = useState(html);
   const [frameKey, setFrameKey] = useState(0);
+
+  const safeSrcDoc = useMemo(() => {
+    const trimmed = liveCode.trim();
+    if (!trimmed) {
+      return '<!doctype html><html><body style="font-family:sans-serif;padding:24px;color:#334155"><h3>Empty HTML Snippet</h3><p>Switch to Split Code to write or paste HTML.</p></body></html>';
+    }
+    if (/<html[\s>]/i.test(trimmed) || /<!doctype\s+html/i.test(trimmed)) {
+      return trimmed;
+    }
+    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;background:#ffffff;color:#0f172a;">${trimmed}</body></html>`;
+  }, [liveCode]);
+
+  const blobUrl = useMemo(() => {
+    if (renderMode !== 'blob') return '';
+    const blob = new Blob([safeSrcDoc], { type: 'text/html;charset=utf-8' });
+    return URL.createObjectURL(blob);
+  }, [renderMode, safeSrcDoc]);
+
+  useEffect(() => {
+    return () => {
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+    };
+  }, [blobUrl]);
 
   const handleDownload = () => {
     const blob = new Blob([liveCode], { type: 'text/html;charset=utf-8' });
@@ -50,7 +80,7 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
             ? 'h-[96vh] w-[98vw]'
             : viewMode === 'split'
             ? 'w-full max-w-6xl'
-            : 'w-full max-w-4xl'
+            : 'w-full max-w-5xl'
         }`}
       >
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -79,12 +109,49 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
 
             <button
               type="button"
+              onClick={() => setDeviceView((d) => (d === 'desktop' ? 'mobile' : 'desktop'))}
+              className={`inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-xs font-semibold transition ${
+                deviceView === 'mobile'
+                  ? 'border-indigo-500 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                  : 'border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-200'
+              }`}
+              title="Toggle Mobile / Desktop Viewport"
+            >
+              {deviceView === 'mobile' ? (
+                <>
+                  <Smartphone className="h-3.5 w-3.5" />
+                  Mobile View
+                </>
+              ) : (
+                <>
+                  <Monitor className="h-3.5 w-3.5" />
+                  Desktop View
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setRenderMode((r) => (r === 'srcdoc' ? 'blob' : 'srcdoc'))}
+              className={`inline-flex min-h-[34px] items-center gap-1 whitespace-nowrap rounded-xl border px-2.5 text-xs font-semibold transition ${
+                renderMode === 'blob'
+                  ? 'border-teal-500 bg-teal-500/15 text-teal-600 dark:text-teal-300'
+                  : 'border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-200'
+              }`}
+              title="Toggle srcDoc / Blob URL engine"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              {renderMode === 'blob' ? 'Blob URL' : 'srcDoc'}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setFrameKey((k) => k + 1)}
               className="inline-flex min-h-[34px] items-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 px-2.5 text-xs font-semibold text-slate-700 hover:border-cyan-500 dark:border-slate-700 dark:text-slate-200"
               title="Reload sandbox"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              Run
+              Reload
             </button>
 
             <button
@@ -107,6 +174,17 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
               </button>
             )}
 
+            {onDeployNetlify && (
+              <button
+                type="button"
+                onClick={() => onDeployNetlify(liveCode)}
+                className="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-teal-500/40 bg-teal-500/10 px-3 text-xs font-bold text-teal-700 dark:text-teal-300"
+              >
+                <Rocket className="h-3.5 w-3.5" />
+                Deploy Netlify
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleDownload}
@@ -118,11 +196,11 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
 
             <button
               type="button"
-              onClick={onSendToApk}
-              className="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3 text-xs font-bold text-white hover:bg-indigo-500"
+              onClick={() => onSendToApk(liveCode)}
+              className="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 px-3 text-xs font-bold text-white hover:brightness-110"
             >
               <Smartphone className="h-3.5 w-3.5" />
-              Package Android
+              Build APK
             </button>
 
             <button
@@ -151,15 +229,20 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
               }`}
             />
           )}
-          <iframe
-            key={frameKey}
-            title="Live HTML Preview"
-            srcDoc={liveCode}
-            sandbox="allow-scripts allow-forms allow-modals"
-            className={`w-full rounded-2xl border border-slate-200 bg-white dark:border-slate-800 ${
-              fullscreen ? 'h-[78vh]' : 'h-[62vh]'
-            }`}
-          />
+          <div className="flex w-full items-center justify-center rounded-2xl border border-slate-200 bg-slate-100/80 p-1.5 dark:border-slate-800 dark:bg-slate-950/60">
+            <iframe
+              key={`${frameKey}-${renderMode}`}
+              title="Live HTML Preview"
+              src={renderMode === 'blob' && blobUrl ? blobUrl : undefined}
+              srcDoc={renderMode === 'srcdoc' ? safeSrcDoc : undefined}
+              sandbox="allow-scripts allow-forms allow-modals allow-same-origin"
+              className={`rounded-xl border border-slate-200 bg-white transition-all dark:border-slate-800 ${
+                deviceView === 'mobile'
+                  ? 'mx-auto w-full max-w-[390px] shadow-2xl ring-4 ring-slate-900/20 dark:ring-white/10'
+                  : 'w-full'
+              } ${fullscreen ? 'h-[76vh]' : 'h-[60vh]'}`}
+            />
+          </div>
         </div>
       </div>
     </div>

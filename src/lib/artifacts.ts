@@ -137,6 +137,21 @@ export function bundleHtmlArtifacts(
 </body>
 </html>`;
 
+  if (primaryHtml && !/<html[\s>]/i.test(doc) && !/<!doctype/i.test(doc)) {
+    doc = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BNX Studio Live Preview</title>
+  <style>body{margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;background:#ffffff;color:#0f172a;}</style>
+</head>
+<body>
+${doc}
+</body>
+</html>`;
+  }
+
   // Strip external relative stylesheet/script links that correspond to bundled artifacts
   for (const css of cssArtifacts) {
     const escapedName = css.filename.split('/').pop()?.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -166,6 +181,8 @@ export function bundleHtmlArtifacts(
     const styleTag = `<style>\n${combinedCss}\n</style>`;
     if (/<\/head>/i.test(doc)) {
       doc = doc.replace(/<\/head>/i, `${styleTag}\n</head>`);
+    } else if (/<body[\s>]/i.test(doc)) {
+      doc = doc.replace(/<body/i, `${styleTag}\n<body`);
     } else {
       doc = `${styleTag}\n${doc}`;
     }
