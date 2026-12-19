@@ -146,26 +146,33 @@ const ThinkingProcessBlock: React.FC<{
   stillOpen: boolean;
 }> = ({ thinking, streaming, stillOpen }) => {
   const [expanded, setExpanded] = useState(stillOpen || streaming);
+  useEffect(() => {
+    if (!streaming && !stillOpen) {
+      setExpanded(false);
+    }
+  }, [streaming, stillOpen]);
   if (!thinking) return null;
   return (
-    <div className="mb-3 border-l-2 border-indigo-500/70 pl-3">
+    <div className="mb-3 overflow-hidden rounded-xl border border-slate-200/80 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-900/60">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 py-1 text-left text-[11px] font-semibold text-indigo-600 transition hover:text-indigo-500 dark:text-indigo-300"
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11px] font-semibold text-slate-700 transition hover:bg-slate-100/80 dark:text-slate-200 dark:hover:bg-slate-800/60"
       >
-        <span className="inline-flex items-center gap-1.5">
-          {stillOpen && streaming ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500" />
-          ) : (
-            <Layers className="h-3.5 w-3.5 text-indigo-500" />
-          )}
-          <span>{stillOpen && streaming ? 'Deep Thinking…' : 'Thought Process (Next-Level Reasoning)'}</span>
+        <span className="inline-flex items-center gap-2">
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${
+              stillOpen && streaming
+                ? 'bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.9)] animate-pulse'
+                : 'bg-emerald-400'
+            }`}
+          />
+          <span>{stillOpen && streaming ? 'Thinking…' : 'Thought Process'}</span>
         </span>
-        {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+        {expanded ? <ChevronUp className="h-3.5 w-3.5 shrink-0" /> : <ChevronDown className="h-3.5 w-3.5 shrink-0" />}
       </button>
       {expanded && (
-        <div className="mt-1 whitespace-pre-wrap pb-1.5 font-mono text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+        <div className="max-h-56 overflow-y-auto border-t border-slate-200/70 px-3 py-2.5 whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-slate-600 dark:border-slate-800/70 dark:text-slate-400">
           {thinking}
         </div>
       )}
@@ -743,15 +750,25 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
         : turn.apkBuild?.elapsedSec || 0;
 
     const isHeavyBuildTurn = useMemo(() => {
+      if (turn.isGeneratingImage || turn.generatedImageUrl) return false;
       if (turn.apkBuild || isApkRelatedTurn(turn) || turn.buildTrack === 'deep') return true;
       if (artifacts.length > 0) return true;
       if (/```(?:html|css|js|jsx|ts|tsx|kotlin|java|python|xml|gradle|bash|sh|sql|yaml|json)/i.test(turn.response || '')) {
         return true;
       }
-      return /\b(build an app|create an app|full[- ]?stack|html5|android apk|apk build|web app|dashboard app|portfolio site|landing page|write code|source code|multi-file|compile|react app|flutter|kotlin|node\.js|express server)\b|অ্যাপ তৈরি|ওয়েবসাইট তৈরি|গেম তৈরি|এপিকে তৈরি|কোড লিখে/i.test(
+      return /\b(build an app|create an app|full[- ]?stack|html5|android apk|apk build|web app|dashboard app|portfolio site|landing page|write code|source code|multi-file|compile|react app|flutter|kotlin|node\.js|express server|debug)\b|অ্যাপ তৈরি|ওয়েবসাইট তৈরি|গেম তৈরি|এপিকে তৈরি|কোড লিখে/i.test(
         turn.prompt || ''
       );
     }, [turn, artifacts.length]);
+
+    const isNewsTurn = useMemo(
+      () =>
+        !turn.isGeneratingImage &&
+        /\b(news|latest|headline|today|breaking|update|current events)\b|খবর|আজকের|সর্বশেষ|তাজা\s*খবর|হেডলাইন/i.test(
+          turn.prompt || ''
+        ),
+      [turn.prompt, turn.isGeneratingImage]
+    );
 
     return (
       <div className={`flex flex-col gap-3 transition-all ${isVanishing ? 'bnx-vanishing' : ''}`}>
@@ -835,9 +852,18 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                 />
               )}
 
+              {isNewsTurn && (
+                <div className="mb-2 flex items-center gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
+                    {new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+                  </span>
+                </div>
+              )}
+
               {turn.streaming && !turn.response ? (
                 turn.isGeneratingImage ? (
-                  <ImageGenShimmerGrid label="Generating high-definition image…" />
+                  <ImageGenShimmerGrid label="Creating image..." />
                 ) : isHeavyBuildTurn ? (
                   <div className="space-y-2 py-3">
                     <ProcessingCoreOrb
@@ -913,7 +939,10 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                     alt={turn.prompt}
                     className="max-h-[460px] w-auto max-w-full rounded-xl object-contain"
                   />
-                  <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <div className="mt-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                    Your BNX AI STUDIO image is ready! ⚡
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                     <a
                       href={turn.generatedImageUrl}
                       download={`bnx_ai_${turn.id}.png`}
@@ -1070,13 +1099,13 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                       <ChevronDown className="h-3 w-3" />
                     )}
                   </button>
-                  {(sourcesOpen ? mergedSources : mergedSources.slice(0, 3)).map((src, idx) => (
+                  {(sourcesOpen ? mergedSources : mergedSources.slice(0, 4)).map((src, idx) => (
                     <a
                       key={`${src.uri}-${idx}`}
                       href={src.uri}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex max-w-[200px] items-center gap-1 truncate text-slate-600 underline decoration-slate-300 underline-offset-2 transition hover:text-cyan-600 dark:text-slate-300 dark:decoration-slate-600 dark:hover:text-cyan-400"
+                      className="inline-flex max-w-[200px] items-center gap-1 truncate rounded-full border border-slate-200 bg-slate-100/80 px-2.5 py-0.5 text-[10px] font-medium text-slate-700 transition hover:border-cyan-400 hover:text-cyan-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:text-cyan-300"
                     >
                       <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-70" />
                       <span className="truncate">{src.title || src.uri}</span>

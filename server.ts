@@ -2560,6 +2560,7 @@ async function startServer() {
         const decoder = new TextDecoder();
         let buffer = '';
         let fullText = '';
+        let gotFirstChunk = false;
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -2578,6 +2579,10 @@ async function startServer() {
               const delta =
                 parsed.choices?.[0]?.delta?.content || parsed.choices?.[0]?.message?.content || '';
               if (delta) {
+                if (!gotFirstChunk) {
+                  gotFirstChunk = true;
+                  clearTimeout(timer);
+                }
                 fullText += delta;
                 params.onChunk?.(delta);
               }
@@ -2831,7 +2836,10 @@ async function startServer() {
         const newsTask = isNewsQuery
           ? (async () => {
               try {
-                const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQuery)}&hl=en-US&gl=US&ceid=US:en`;
+                const isBangla = /[\u0980-\u09FF]/.test(cleanQuery);
+                const rssUrl = isBangla
+                  ? `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQuery)}&hl=bn&gl=BD&ceid=BD:bn`
+                  : `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQuery)}&hl=en-US&gl=US&ceid=US:en`;
                 const rssResp = await fetch(rssUrl, {
                   headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BNXAIStudioBot/1.0)' },
                   signal: AbortSignal.timeout(2600),
@@ -2841,7 +2849,7 @@ async function startServer() {
                 const itemRe = /<item>([\s\S]*?)<\/item>/gi;
                 let im: RegExpExecArray | null;
                 let count = 0;
-                while ((im = itemRe.exec(xml)) !== null && count < 5) {
+                while ((im = itemRe.exec(xml)) !== null && count < 6) {
                   const block = im[1];
                   const tMatch = block.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/i);
                   const lMatch = block.match(/<link>([\s\S]*?)<\/link>/i);
@@ -2866,8 +2874,12 @@ async function startServer() {
     }
 
     if (snippets.length === 0) return { contextBlock: '', sources: [] };
+    const isNewsFormatting = /\b(news|latest|headline|today|breaking|update|current)\b|খবর|আজকের|সর্বশেষ|আপডেট|হেডলাইন/i.test(promptText);
+    const newsGuide = isNewsFormatting
+      ? '\nFormat the answer cleanly like ChatGPT: use **bold numbered headings**, short scannable bullet points, and cite source names inline (e.g. BSS News, The Daily Star, Prothom Alo).'
+      : '';
     return {
-      contextBlock: `\n\n[LIVE WEB & URL CONTEXT — Cite these verified sources inline where relevant]:\n${snippets.join('\n\n')}`,
+      contextBlock: `\n\n[LIVE WEB & URL CONTEXT — Cite these verified sources inline where relevant]:${newsGuide}\n${snippets.join('\n\n')}`,
       sources: mergeSources([], sources),
     };
   }
@@ -2994,7 +3006,7 @@ async function startServer() {
     }
 
     // Zero-error silent multi-provider fallback loop with live switching events
-    const attemptTimeoutMs = casualFast || wantsLiveWeb ? 10000 : 18000;
+    const attemptTimeoutMs = casualFast || wantsLiveWeb ? 3200 : 8000;
     for (let idx = 0; idx < attemptQueue.length; idx++) {
       if (clientClosed) break;
       const candidate = attemptQueue[idx];
@@ -3109,6 +3121,36 @@ async function startServer() {
           winningProvider = candidate.provider;
           break;
         }
+      }
+    }
+
+    if (!succeeded && !clientClosed) {
+      // Zero-error free Pollinations AI text fallback so users NEVER hit a busy/token wall
+      try {
+        const polResp = await fetch('https://text.pollinations.ai/openai', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: 'openai',
+            messages: openAiMessages,
+          }),
+          signal: AbortSignal.timeout(12000),
+        });
+        if (polResp.ok) {
+          const polJson = (await polResp.json()) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          };
+          const polText = polJson?.choices?.[0]?.message?.content?.trim() || '';
+          if (polText) {
+            res.write(`data: ${JSON.stringify({ switching: true, provider: 'openrouter', model: 'pollinations-fast' })}\n\n`);
+            res.write(`data: ${JSON.stringify({ text: polText })}\n\n`);
+            succeeded = true;
+            winningModel = 'pollinations-fast';
+            winningProvider = 'openrouter';
+          }
+        }
+      } catch {
+        // ignore and use final rescue message
       }
     }
 

@@ -79,7 +79,7 @@ jobs:
           build-tools: 34.0.0
           accept-android-sdk-licenses: true
 
-      - name: Force Accept All SDK Licenses
+      - name: Accept All Android SDK Licenses
         shell: bash
         run: |
           set +o pipefail
@@ -91,7 +91,7 @@ jobs:
           printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e" > "$SDK_ROOT/licenses/android-sdk-license"
           printf "\n84831b9409646a918e30573bab4c9c91346d8abd" > "$SDK_ROOT/licenses/android-sdk-preview-license"
           printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a" > "$SDK_ROOT/licenses/google-gdk-license"
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" || true
 
       - name: Set up Gradle 8.9
