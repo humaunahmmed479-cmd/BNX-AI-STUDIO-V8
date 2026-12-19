@@ -293,17 +293,17 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-slate-50 text-slate-900 dark:bg-[#070B14] dark:text-slate-100">
-      <header className="flex items-center justify-between border-b border-slate-200 bg-white/90 px-4 py-3 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90">
+      <header className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white/90 px-4 py-3 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90">
         <button
           type="button"
           onClick={onClose}
-          className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-slate-100 hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-100 hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800"
           aria-label="Back"
         >
           <ArrowLeft className="h-4 w-4" />
         </button>
-        <h2 className="font-display text-base font-bold">Profile, Voice, Themes &amp; Permissions</h2>
-        <span className="w-10" />
+        <h2 className="font-display min-w-0 truncate text-base font-bold">Profile, Voice, Themes &amp; Permissions</h2>
+        <span className="w-10 shrink-0" />
       </header>
 
       <div className="flex-1 overflow-y-auto px-4 py-4">
@@ -313,7 +313,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             <img
               src="/app-icon.jpg"
               alt="BNX AI STUDIO"
-              className="mx-auto mb-2.5 h-14 w-14 rounded-2xl border border-cyan-400/50 object-cover shadow-md"
+              className="mx-auto mb-2.5 h-14 w-14 shrink-0 aspect-square rounded-2xl border border-cyan-400/50 object-cover shadow-md"
             />
             <div className="font-display text-base font-bold">{user.displayName}</div>
             <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{user.email}</div>

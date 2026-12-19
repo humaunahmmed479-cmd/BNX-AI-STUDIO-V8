@@ -432,6 +432,18 @@ export default function App() {
   const [deviceBanInfo, setDeviceBanInfo] = useState<{ banned: boolean; reason: string } | null>(null);
   const [integrityReport, setIntegrityReport] = useState<IntegrityStatus>(() => verifyAppIntegrity());
   const [activeModels, setActiveModels] = useState<DetectedAiModel[]>([]);
+  const [routerCycleIdx, setRouterCycleIdx] = useState(0);
+
+  useEffect(() => {
+    if (!busy) {
+      setRouterCycleIdx(0);
+      return;
+    }
+    const id = window.setInterval(() => {
+      setRouterCycleIdx((prev) => prev + 1);
+    }, 900);
+    return () => window.clearInterval(id);
+  }, [busy]);
   const [activeProviders, setActiveProviders] = useState<ActiveProvidersSummary | null>(null);
   const [termuxBarOpen, setTermuxBarOpen] = useState(false);
   const [apkVaultOpen, setApkVaultOpen] = useState(false);
@@ -3743,7 +3755,7 @@ export default function App() {
             pendingLiveSpeech = `${pendingLiveSpeech} ${finalText.trim()}`.trim();
             setInterimSpeech(pendingLiveSpeech);
             if (livePauseTimer) window.clearTimeout(livePauseTimer);
-            livePauseTimer = window.setTimeout(flushPendingLiveSpeech, 850);
+            livePauseTimer = window.setTimeout(flushPendingLiveSpeech, 500);
           } else {
             const polished = cleanBilingualTranscript(finalText);
             if (polished) {
@@ -4467,7 +4479,7 @@ export default function App() {
             : undefined
         }
       >
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() => setChatHistoryOpen(true)}
@@ -4496,7 +4508,7 @@ export default function App() {
             <img
               src="/app-icon.jpg"
               alt="BNX"
-              className="h-6 w-6 rounded-lg border border-cyan-400/40 object-cover"
+              className="h-6 w-6 shrink-0 aspect-square rounded-lg border border-cyan-400/40 object-cover"
             />
             <span className="font-display truncate text-xs font-black tracking-wider bg-gradient-to-r from-cyan-500 via-indigo-500 to-pink-500 bg-clip-text text-transparent sm:text-sm">
               BNX AI STUDIO
@@ -4510,9 +4522,9 @@ export default function App() {
               type="button"
               onClick={handleStopSpeak}
               title="স্পিকার থামান"
-              className="inline-flex h-8 items-center gap-1 rounded-xl border border-sky-500/60 bg-sky-500/15 px-2.5 text-[11px] font-bold text-sky-400 animate-pulse sm:h-9"
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-sky-500/60 bg-sky-500/15 px-2.5 text-[11px] font-bold text-sky-400 animate-pulse sm:h-9"
             >
-              <Square className="h-3 w-3 fill-current" />
+              <Square className="h-3 w-3 shrink-0 fill-current" />
               Stop
             </button>
           )}
@@ -4526,9 +4538,9 @@ export default function App() {
                 setInboxOpen(true);
               }}
               title="Two-Way Mailbox & Studio AI Bot"
-              className="relative flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 text-slate-700 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 sm:h-9 sm:w-9"
+              className="relative flex h-8 w-8 shrink-0 aspect-square items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 text-slate-700 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 sm:h-9 sm:w-9"
             >
-              <Mail className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              <Mail className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
               {unreadInboxCount > 0 && (
                 <span
                   aria-label="Unread admin messages"
@@ -4550,9 +4562,9 @@ export default function App() {
                 setPinLocked(true);
               }}
               title="Lock App (PIN)"
-              className="flex h-8 w-8 items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-500 transition hover:bg-amber-500/20 sm:h-9 sm:w-9"
+              className="flex h-8 w-8 shrink-0 aspect-square items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-500 transition hover:bg-amber-500/20 sm:h-9 sm:w-9"
             >
-              <Lock className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              <Lock className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
             </button>
           )}
 
@@ -4561,9 +4573,9 @@ export default function App() {
             type="button"
             onClick={() => setApkVaultOpen(true)}
             title="GitHub APK Vault (Latest Builds)"
-            className="flex h-8 items-center gap-1 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2 text-[11px] font-bold text-cyan-600 transition hover:bg-cyan-500/20 dark:text-cyan-300 sm:h-9"
+            className="flex h-8 shrink-0 items-center gap-1 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2 text-[11px] font-bold text-cyan-600 transition hover:bg-cyan-500/20 dark:text-cyan-300 sm:h-9"
           >
-            <Download className="h-3.5 w-3.5" />
+            <Download className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden sm:inline">Vault</span>
           </button>
 
@@ -4572,9 +4584,9 @@ export default function App() {
               type="button"
               onClick={() => setAdminOpen(true)}
               title="Master Admin Console"
-              className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 text-cyan-600 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800/80 dark:text-cyan-400 sm:h-9 sm:w-9"
+              className="flex h-8 w-8 shrink-0 aspect-square items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 text-cyan-600 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800/80 dark:text-cyan-400 sm:h-9 sm:w-9"
             >
-              <Shield className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              <Shield className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
             </button>
           )}
 
@@ -4582,12 +4594,12 @@ export default function App() {
             type="button"
             onClick={() => setSettingsOpen(true)}
             title="Profile, Channels, Voice & Settings"
-            className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full border-2 border-cyan-400/70 p-0.5 sm:h-9 sm:w-9"
+            className="flex h-8 w-8 shrink-0 aspect-square items-center justify-center overflow-hidden rounded-full border-2 border-cyan-400/70 p-0.5 sm:h-9 sm:w-9"
           >
             <img
               src="/app-icon.jpg"
               alt="Account"
-              className="h-full w-full rounded-full object-cover"
+              className="h-full w-full aspect-square rounded-full object-cover"
             />
           </button>
         </div>
@@ -4598,7 +4610,7 @@ export default function App() {
       {state.view !== 'linux' && (() => {
         const effectiveModelId = state.selectedModel || activeModels[0]?.id || 'gemini-4-hydrogen';
         const effectiveProvId = getProviderForModelId(effectiveModelId, activeModels);
-        const provLabel =
+        const baseProvLabel =
           effectiveProvId === 'agentrouter'
             ? 'Agent Router'
             : effectiveProvId === 'grok'
@@ -4608,19 +4620,49 @@ export default function App() {
             : effectiveProvId === 'hf'
             ? 'Hugging Face'
             : 'Gemini';
+        const availableCycleLabels = Array.from(
+          new Set([
+            baseProvLabel,
+            ...activeModels.map((m) => {
+              const p = getProviderForModelId(m.id, activeModels);
+              return p === 'agentrouter'
+                ? 'Agent Router'
+                : p === 'grok'
+                ? 'Grok (xAI)'
+                : p === 'openrouter'
+                ? 'OpenRouter'
+                : p === 'hf'
+                ? 'Hugging Face'
+                : 'Gemini';
+            }),
+          ])
+        );
+        const provLabel = busy
+          ? availableCycleLabels[routerCycleIdx % availableCycleLabels.length] || baseProvLabel
+          : baseProvLabel;
         return (
           <div className="relative z-10 flex items-center justify-between gap-2 border-b border-slate-200/70 bg-white/65 px-3 py-1 text-[11px] backdrop-blur-md dark:border-slate-800/70 dark:bg-[#050811]/75 sm:px-4">
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="flex min-w-0 items-center gap-1.5 truncate text-slate-600 transition hover:text-cyan-600 dark:text-slate-300 dark:hover:text-cyan-300"
+              className={`flex min-w-0 items-center gap-1.5 truncate rounded-full border px-2.5 py-0.5 transition ${
+                busy
+                  ? 'bnx-provider-glow border-cyan-400/70 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300'
+                  : 'border-transparent text-slate-600 hover:text-cyan-600 dark:text-slate-300 dark:hover:text-cyan-300'
+              }`}
               title="Change Active Model or Profile"
             >
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
-              <span className="font-semibold text-cyan-600 dark:text-cyan-400">{provLabel}</span>
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  busy
+                    ? 'bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.95)] animate-pulse'
+                    : 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]'
+                }`}
+              />
+              <span className="shrink-0 font-semibold text-cyan-600 dark:text-cyan-400">{provLabel}</span>
               <span className="text-slate-400">·</span>
               <span className="truncate font-mono text-[10px] text-slate-700 dark:text-slate-200">
-                {effectiveModelId}
+                {busy ? 'Smart Routing' : effectiveModelId}
               </span>
             </button>
             <div className="flex shrink-0 items-center gap-2">

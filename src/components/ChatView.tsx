@@ -742,6 +742,17 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
           : turn.apkBuild.elapsedSec || 0
         : turn.apkBuild?.elapsedSec || 0;
 
+    const isHeavyBuildTurn = useMemo(() => {
+      if (turn.apkBuild || isApkRelatedTurn(turn) || turn.buildTrack === 'deep') return true;
+      if (artifacts.length > 0) return true;
+      if (/```(?:html|css|js|jsx|ts|tsx|kotlin|java|python|xml|gradle|bash|sh|sql|yaml|json)/i.test(turn.response || '')) {
+        return true;
+      }
+      return /\b(build an app|create an app|full[- ]?stack|html5|android apk|apk build|web app|dashboard app|portfolio site|landing page|write code|source code|multi-file|compile|react app|flutter|kotlin|node\.js|express server)\b|অ্যাপ তৈরি|ওয়েবসাইট তৈরি|গেম তৈরি|এপিকে তৈরি|কোড লিখে/i.test(
+        turn.prompt || ''
+      );
+    }, [turn, artifacts.length]);
+
     return (
       <div className={`flex flex-col gap-3 transition-all ${isVanishing ? 'bnx-vanishing' : ''}`}>
             {/* User Prompt — Clean Flat Tonal Pill with One-Tap Copy */}
@@ -801,14 +812,14 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                     </>
                   )}
                 </div>
-                <div className="flex items-center gap-2">
-                  {turn.streaming && (
+                <div className="flex shrink-0 items-center gap-2">
+                  {isHeavyBuildTurn && turn.streaming && (
                     <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-cyan-500">
                       <Loader2 className="h-3 w-3 animate-spin" />
                       Thinking
                     </span>
                   )}
-                  {!turn.streaming && turn.ms > 0 && (
+                  {isHeavyBuildTurn && !turn.streaming && turn.ms > 0 && (
                     <span className="font-mono text-[10px] tabular-nums">
                       {turn.ms} ms
                     </span>
@@ -816,16 +827,18 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                 </div>
               </div>
 
-              <BuildPipelineTracker
-                turn={turn}
-                liveElapsedSec={liveElapsedSec}
-                hasArtifacts={artifacts.length > 0}
-              />
+              {isHeavyBuildTurn && (
+                <BuildPipelineTracker
+                  turn={turn}
+                  liveElapsedSec={liveElapsedSec}
+                  hasArtifacts={artifacts.length > 0}
+                />
+              )}
 
               {turn.streaming && !turn.response ? (
                 turn.isGeneratingImage ? (
                   <ImageGenShimmerGrid label="Generating high-definition image…" />
-                ) : (
+                ) : isHeavyBuildTurn ? (
                   <div className="space-y-2 py-3">
                     <ProcessingCoreOrb
                       size={48}
@@ -838,12 +851,18 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                       </span>
                     </div>
                   </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 py-2 text-cyan-500" aria-label="Responding">
+                    <span className="h-2 w-2 rounded-full bg-cyan-400 animate-pulse" />
+                    <span className="h-2 w-2 rounded-full bg-indigo-400 animate-pulse [animation-delay:150ms]" />
+                    <span className="h-2 w-2 rounded-full bg-fuchsia-400 animate-pulse [animation-delay:300ms]" />
+                  </div>
                 )
               ) : (() => {
                 const parsed = splitThinkingTrace(turn.response);
                 return (
                   <>
-                    {parsed.thinking && (
+                    {isHeavyBuildTurn && parsed.thinking && (
                       <ThinkingProcessBlock
                         thinking={parsed.thinking}
                         streaming={turn.streaming}

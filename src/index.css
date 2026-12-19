@@ -329,6 +329,22 @@
   animation: radialPulseGlow 2.4s ease-in-out infinite;
 }
 
+@keyframes providerNeonGlow {
+  0%,
+  100% {
+    box-shadow: 0 0 8px rgba(34, 211, 238, 0.35), inset 0 0 8px rgba(34, 211, 238, 0.14);
+    border-color: rgba(34, 211, 238, 0.65);
+  }
+  50% {
+    box-shadow: 0 0 16px rgba(99, 102, 241, 0.55), inset 0 0 12px rgba(236, 72, 153, 0.22);
+    border-color: rgba(168, 85, 247, 0.85);
+  }
+}
+
+.bnx-provider-glow {
+  animation: providerNeonGlow 1.5s ease-in-out infinite;
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -353,7 +369,8 @@
   .bnx-soundwave-bar,
   .bnx-deepseek-streaming,
   .bnx-dotted-shimmer-grid,
-  .bnx-radial-pulse {
+  .bnx-radial-pulse,
+  .bnx-provider-glow {
     animation: none !important;
   }
   .bnx-scan-overlay::before,

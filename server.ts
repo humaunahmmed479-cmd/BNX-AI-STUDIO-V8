@@ -2504,6 +2504,7 @@ async function startServer() {
     messages: Array<{ role: string; content: unknown }>;
     onChunk?: (text: string) => void;
     streamMode: boolean;
+    timeoutMs?: number;
   }): Promise<{ text: string; model: string }> {
     let endpoint = '';
     let apiKey = '';
@@ -2531,7 +2532,7 @@ async function startServer() {
     if (!apiKey) throw new Error(`${params.provider} token is not configured.`);
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 35000);
+    const timer = setTimeout(() => controller.abort(), params.timeoutMs || 35000);
     try {
       const resp = await fetch(endpoint, {
         method: 'POST',
@@ -2750,7 +2751,7 @@ async function startServer() {
         try {
           const resp = await fetch(url, {
             headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BNXAIStudioBot/1.0)' },
-            signal: AbortSignal.timeout(4500),
+            signal: AbortSignal.timeout(3200),
           });
           if (!resp.ok) return;
           const ct = resp.headers.get('content-type') || '';
@@ -2782,7 +2783,7 @@ async function startServer() {
             headers: {
               'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
             },
-            signal: AbortSignal.timeout(4500),
+            signal: AbortSignal.timeout(3200),
           });
           if (ddgResp.ok) {
             const html = await ddgResp.text();
@@ -2974,24 +2975,37 @@ async function startServer() {
             return cfg;
           };
 
+          const createGeminiStreamWithTimeout = async (useTools: boolean) => {
+            const streamPromise = ai.models.generateContentStream({
+              model: candidate.model,
+              contents,
+              config: buildGeminiCfg(useTools),
+            }) as Promise<AsyncIterable<{ text?: string; candidates?: unknown[] }>>;
+            let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+            try {
+              return await Promise.race([
+                streamPromise,
+                new Promise<never>((_, reject) => {
+                  timeoutHandle = setTimeout(
+                    () => reject(new Error(`Gemini timeout after 18000ms (${candidate.model})`)),
+                    18000
+                  );
+                }),
+              ]);
+            } finally {
+              if (timeoutHandle) clearTimeout(timeoutHandle);
+            }
+          };
+
           let stream: AsyncIterable<{ text?: string; candidates?: unknown[] }>;
           try {
             stream = await withExponentialBackoff(
-              async () =>
-                (await ai.models.generateContentStream({
-                  model: candidate.model,
-                  contents,
-                  config: buildGeminiCfg(isPrimary && shouldUseTools),
-                })) as AsyncIterable<{ text?: string; candidates?: unknown[] }>,
-              { maxRetries: isPrimary ? 1 : 0, baseDelayMs: 400 }
+              async () => createGeminiStreamWithTimeout(isPrimary && shouldUseTools),
+              { maxRetries: 0, baseDelayMs: 300 }
             );
           } catch (firstGemErr) {
             if (isPrimary && shouldUseTools) {
-              stream = (await ai.models.generateContentStream({
-                model: candidate.model,
-                contents,
-                config: buildGeminiCfg(false),
-              })) as AsyncIterable<{ text?: string; candidates?: unknown[] }>;
+              stream = await createGeminiStreamWithTimeout(false);
             } else {
               throw firstGemErr;
             }
@@ -3022,6 +3036,7 @@ async function startServer() {
             modelId: candidate.model,
             messages: openAiMessages,
             streamMode: true,
+            timeoutMs: 18000,
             onChunk: (delta) => {
               emittedForAttempt = true;
               res.write(`data: ${JSON.stringify({ text: delta })}\n\n`);
@@ -4092,40 +4107,167 @@ Only fix files that actually have compile/gradle errors.`;
     let usedImgModel = imageModel;
     let fallbackUsed = false;
 
-    // 0. Smart Router Direct Hugging Face FLUX when preferred or Gemini unavailable
-    const wantHfFirst = Boolean((req.body || {}).preferHf) || !ai;
-    if (wantHfFirst && hfTokenForImage) {
-      try {
-        const hfResp = await fetch(
-          'https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell',
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${hfTokenForImage}`,
-              'Content-Type': 'application/json',
-              Accept: 'image/png',
-            },
-            body: JSON.stringify({ inputs: enhancedPrompt }),
-            signal: AbortSignal.timeout(22000),
-          }
-        );
-        if (hfResp.ok) {
+    // 0. Parallel Fusion Race Mode: fire up to 4 image engines simultaneously via Promise.any
+    // Fastest engine returning a valid image wins immediately with zero sequential stall.
+    const dims =
+      safeRatio === '16:9'
+        ? { w: 1280, h: 720 }
+        : safeRatio === '9:16'
+        ? { w: 720, h: 1280 }
+        : safeRatio === '4:3'
+        ? { w: 1024, h: 768 }
+        : safeRatio === '3:4'
+        ? { w: 768, h: 1024 }
+        : { w: 1024, h: 1024 };
+
+    type RaceImageWinner = { imageUrl: string; model: string; fallbackUsed: boolean; noteText?: string };
+    const raceTasks: Array<Promise<RaceImageWinner>> = [];
+    const hasReferenceImage = Boolean(
+      typeof referenceImageBase64 === 'string' && referenceImageBase64.trim()
+    );
+
+    if (hfTokenForImage && !hasReferenceImage) {
+      raceTasks.push(
+        (async (): Promise<RaceImageWinner> => {
+          const hfResp = await fetch(
+            'https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell',
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${hfTokenForImage}`,
+                'Content-Type': 'application/json',
+                Accept: 'image/png',
+              },
+              body: JSON.stringify({ inputs: enhancedPrompt }),
+              signal: AbortSignal.timeout(16000),
+            }
+          );
+          if (!hfResp.ok) throw new Error(`HF FLUX HTTP ${hfResp.status}`);
           const arrBuf = await hfResp.arrayBuffer();
           const contentType = hfResp.headers.get('content-type') || 'image/png';
-          if (arrBuf.byteLength > 100 && contentType.startsWith('image/')) {
-            imageUrl = `data:${contentType};base64,${Buffer.from(arrBuf).toString('base64')}`;
-            usedImgModel = 'flux-1-schnell-hf';
-            fallbackUsed = false;
+          if (arrBuf.byteLength <= 400 || !contentType.startsWith('image/')) {
+            throw new Error('HF FLUX returned invalid image payload');
           }
-        }
+          return {
+            imageUrl: `data:${contentType};base64,${Buffer.from(arrBuf).toString('base64')}`,
+            model: 'flux-1-schnell-hf',
+            fallbackUsed: false,
+          };
+        })()
+      );
+
+      raceTasks.push(
+        (async (): Promise<RaceImageWinner> => {
+          const sdxlResp = await fetch(
+            'https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0',
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${hfTokenForImage}`,
+                'Content-Type': 'application/json',
+                Accept: 'image/png',
+              },
+              body: JSON.stringify({ inputs: enhancedPrompt }),
+              signal: AbortSignal.timeout(16000),
+            }
+          );
+          if (!sdxlResp.ok) throw new Error(`HF SDXL HTTP ${sdxlResp.status}`);
+          const arrBuf = await sdxlResp.arrayBuffer();
+          const contentType = sdxlResp.headers.get('content-type') || 'image/png';
+          if (arrBuf.byteLength <= 400 || !contentType.startsWith('image/')) {
+            throw new Error('HF SDXL returned invalid image payload');
+          }
+          return {
+            imageUrl: `data:${contentType};base64,${Buffer.from(arrBuf).toString('base64')}`,
+            model: 'sdxl-base-1.0-hf',
+            fallbackUsed: true,
+          };
+        })()
+      );
+    }
+
+    if (!hasReferenceImage) {
+      raceTasks.push(
+        (async (): Promise<RaceImageWinner> => {
+          const seed = Math.floor(Math.random() * 999999);
+          const polUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+            cleanPrompt
+          )}?model=flux&width=${dims.w}&height=${dims.h}&nologo=true&enhance=true&seed=${seed}`;
+          const polResp = await fetch(polUrl, { signal: AbortSignal.timeout(15000) });
+          if (!polResp.ok) throw new Error(`Pollinations HTTP ${polResp.status}`);
+          const arrBuf = await polResp.arrayBuffer();
+          const contentType = polResp.headers.get('content-type') || 'image/jpeg';
+          if (arrBuf.byteLength <= 800 || !contentType.startsWith('image/')) {
+            throw new Error('Pollinations returned invalid image payload');
+          }
+          return {
+            imageUrl: `data:${contentType};base64,${Buffer.from(arrBuf).toString('base64')}`,
+            model: 'flux-pollinations-race',
+            fallbackUsed: false,
+          };
+        })()
+      );
+    }
+
+    if (ai) {
+      raceTasks.push(
+        (async (): Promise<RaceImageWinner> => {
+          let timerId: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const gemRes = await Promise.race([
+              ai.models.generateContent({
+                model: imageModel,
+                contents: { parts },
+                config: {
+                  imageConfig: {
+                    aspectRatio: safeRatio,
+                  },
+                },
+              }) as unknown as Promise<ImageGenRes>,
+              new Promise<never>((_, reject) => {
+                timerId = setTimeout(() => reject(new Error('Gemini image timeout')), 16000);
+              }),
+            ]);
+            let foundUrl = '';
+            let foundNote = '';
+            for (const part of gemRes?.candidates?.[0]?.content?.parts ?? []) {
+              if ((part as { thought?: boolean }).thought) continue;
+              if (part.inlineData?.data) {
+                const mime = part.inlineData.mimeType || 'image/png';
+                foundUrl = `data:${mime};base64,${part.inlineData.data}`;
+              } else if (part.text) {
+                foundNote += part.text;
+              }
+            }
+            if (!foundUrl) throw new Error('Gemini image returned empty data');
+            return {
+              imageUrl: foundUrl,
+              model: imageModel,
+              fallbackUsed: false,
+              noteText: foundNote,
+            };
+          } finally {
+            if (timerId) clearTimeout(timerId);
+          }
+        })()
+      );
+    }
+
+    if (raceTasks.length > 0) {
+      try {
+        const winner = await Promise.any(raceTasks);
+        imageUrl = winner.imageUrl;
+        usedImgModel = winner.model;
+        fallbackUsed = winner.fallbackUsed;
+        if (winner.noteText) noteText += winner.noteText;
       } catch {
-        // Proceed to Gemini / remaining fallback chain
+        // Every parallel engine missed/timed out — continue cleanly to secondary fallback chain
       }
     }
 
-    // 1. Primary Gemini Multi-Model Image Chain
+    // 1. Secondary Gemini Multi-Model Image Chain (only if parallel race produced no image)
     if (!imageUrl && ai) {
-      for (let i = 0; i < imageChain.length; i++) {
+      for (let i = 1; i < imageChain.length; i++) {
         const candidateImgModel = imageChain[i];
         try {
           const response = (await withExponentialBackoff(
@@ -4139,7 +4281,7 @@ Only fix files that actually have compile/gradle errors.`;
                   },
                 },
               })) as unknown as ImageGenRes,
-            { maxRetries: 1, baseDelayMs: 350 }
+            { maxRetries: 0, baseDelayMs: 300 }
           )) as ImageGenRes;
 
           for (const part of response?.candidates?.[0]?.content?.parts ?? []) {
@@ -4148,7 +4290,7 @@ Only fix files that actually have compile/gradle errors.`;
               const mime = part.inlineData.mimeType || 'image/png';
               imageUrl = `data:${mime};base64,${part.inlineData.data}`;
               usedImgModel = candidateImgModel;
-              fallbackUsed = i > 0;
+              fallbackUsed = true;
             } else if (part.text) {
               noteText += part.text;
             }
