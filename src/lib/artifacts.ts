@@ -1,3 +1,5 @@
+import { embedWatermarkInHtml } from './watermark';
+
 export interface ExtractedArtifact {
   id: string;
   filename: string;
@@ -197,7 +199,12 @@ ${doc}
     }
   }
 
-  return doc;
+  return embedWatermarkInHtml(doc, {
+    enabled: true,
+    text: 'BNX AI STUDIO',
+    opacity: 0.24,
+    lockTamper: true,
+  });
 }
 
 export function extractProjectFilesMap(markdown: string): Record<string, string> {

@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Bookmark,
   CheckCircle2,
   ChevronDown,
@@ -54,6 +55,8 @@ interface ChatViewProps {
   onRetryTurnAutoFix: (turn: ChatTurn) => void;
   onRunAutomationTurn?: (turn: ChatTurn) => void;
   onSaveMacroTurn?: (turn: ChatTurn) => void;
+  onDiscardMediaTurn?: (turn: ChatTurn) => void;
+  vanishingTurnIds?: Set<string>;
   onToast: (msg: string) => void;
   scrollAnchorRef: React.RefObject<HTMLDivElement | null>;
 }
@@ -275,6 +278,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onRetryTurnAutoFix,
   onRunAutomationTurn,
   onSaveMacroTurn,
+  onDiscardMediaTurn,
+  vanishingTurnIds,
   onToast,
   scrollAnchorRef,
 }) => {
@@ -547,6 +552,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           onRetryTurnAutoFix={onRetryTurnAutoFix}
           onRunAutomationTurn={onRunAutomationTurn}
           onSaveMacroTurn={onSaveMacroTurn}
+          onDiscardMediaTurn={onDiscardMediaTurn}
+          isVanishing={Boolean(vanishingTurnIds?.has(turn.id))}
           onSaveApkToDevice={handleSaveApkToDevice}
           onSaveGeneratedImage={handleSaveGeneratedImage}
           onShareGeneratedImage={handleShareGeneratedImage}
@@ -575,6 +582,8 @@ interface ChatTurnCardProps {
   onRetryTurnAutoFix: (turn: ChatTurn) => void;
   onRunAutomationTurn?: (turn: ChatTurn) => void;
   onSaveMacroTurn?: (turn: ChatTurn) => void;
+  onDiscardMediaTurn?: (turn: ChatTurn) => void;
+  isVanishing?: boolean;
   onSaveApkToDevice: (turn: ChatTurn) => void;
   onSaveGeneratedImage: (turn: ChatTurn) => void;
   onShareGeneratedImage: (turn: ChatTurn) => void;
@@ -599,10 +608,14 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
     onRetryTurnAutoFix,
     onRunAutomationTurn,
     onSaveMacroTurn,
+    onDiscardMediaTurn,
+    isVanishing = false,
     onSaveApkToDevice,
     onSaveGeneratedImage,
     onShareGeneratedImage,
   }) => {
+    const [sourcesOpen, setSourcesOpen] = useState(false);
+
     const artifacts = useMemo(() => {
       if (turn.streaming && !turn.response) return [];
       return extractArtifactsFromMarkdown(turn.response || '');
@@ -612,6 +625,23 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
       () => (turn.streaming ? null : bundleHtmlArtifacts(artifacts)),
       [artifacts, turn.streaming]
     );
+
+    const mergedSources = useMemo(() => {
+      const list = [...(turn.sources || [])];
+      const seen = new Set(list.map((s) => s.uri));
+      const mdLinkRe = /\[([^\]]{2,80})\]\((https?:\/\/[^\s)]+)\)/g;
+      let match: RegExpExecArray | null;
+      const text = turn.response || '';
+      while ((match = mdLinkRe.exec(text)) !== null) {
+        const uri = match[2];
+        if (!seen.has(uri) && !uri.includes('localhost')) {
+          seen.add(uri);
+          list.push({ title: match[1].trim(), uri });
+        }
+        if (list.length >= 12) break;
+      }
+      return list;
+    }, [turn.response, turn.sources]);
 
     const looksMusical = useMemo(
       () =>
@@ -630,19 +660,31 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
         : turn.apkBuild?.elapsedSec || 0;
 
     return (
-      <div className="flex flex-col gap-2.5">
+      <div className={`flex flex-col gap-2.5 transition-all ${isVanishing ? 'bnx-vanishing' : ''}`}>
             {/* User Bubble */}
             <div className="self-end max-w-[88%] sm:max-w-[78%] rounded-[20px] rounded-br-md border border-cyan-400/35 bg-gradient-to-br from-sky-500/15 via-indigo-500/15 to-fuchsia-500/15 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 dark:text-slate-100">
               <div className="whitespace-pre-wrap break-words">{turn.prompt}</div>
             </div>
 
             {/* AI Response Card */}
-            <div className="rounded-[20px] rounded-bl-md border border-slate-200 bg-white/92 p-3.5 shadow-sm backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/88 sm:p-4">
+            <div
+              className={`cyber-card-glow rounded-[20px] rounded-bl-md border border-slate-200 bg-white/95 p-3.5 shadow-sm backdrop-blur-md dark:border-cyan-500/20 dark:bg-slate-900/90 sm:p-4 ${
+                turn.streaming ? 'bnx-scan-overlay' : ''
+              }`}
+            >
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2 text-[11px] text-slate-500 dark:border-slate-800/80 dark:text-slate-400">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  <span className="font-semibold text-slate-800 dark:text-slate-100">
                     {turn.profileName}
                   </span>
+                  {turn.activeProvider && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono font-bold uppercase text-cyan-600 dark:text-cyan-400">
+                        {turn.activeProvider}
+                      </span>
+                    </>
+                  )}
                   <span aria-hidden="true">·</span>
                   <span className="font-mono">{turn.model}</span>
                   <span aria-hidden="true">·</span>
@@ -650,7 +692,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                   {turn.fallbackUsed && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="text-amber-600 dark:text-amber-400">Auto-Switched</span>
+                      <span className="text-amber-600 dark:text-amber-400">Auto-Routed</span>
                     </>
                   )}
                 </div>
@@ -666,12 +708,17 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
               />
 
               {turn.streaming && !turn.response ? (
-                <div className="py-2">
+                <div className="space-y-2 py-2">
                   <ProcessingCoreOrb
                     size={48}
                     variant={thinkStyle}
                     label="Processing Core Active…"
                   />
+                  <div className="flex justify-center">
+                    <span className="bnx-next-level-badge inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-fuchsia-500 px-2.5 py-0.5 font-mono text-[10px] font-extrabold tracking-wider text-white uppercase">
+                      Next Level
+                    </span>
+                  </div>
                 </div>
               ) : (
                 <MarkdownRenderer
@@ -681,6 +728,29 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                   onCopy={onCopy}
                   onSaveProject={() => onSaveTurn(turn)}
                 />
+              )}
+
+              {/* Autonomous Agent Interactive Live UI Preview Banner */}
+              {!turn.streaming && bundledHtml && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-cyan-500/35 bg-gradient-to-r from-cyan-500/12 via-sky-500/10 to-indigo-500/12 px-3.5 py-2.5 dark:border-cyan-400/30">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                      <Eye className="h-4 w-4 shrink-0 text-cyan-500" />
+                      <span>Autonomous Build Ready · Interactive Live UI Preview</span>
+                    </div>
+                    <div className="mt-0.5 font-mono text-[10px] text-slate-600 dark:text-slate-300">
+                      {artifacts.length > 0 ? `${artifacts.length} verified code artifact(s)` : 'Self-verified runnable HTML5 bundle'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onPreviewHtml(bundledHtml)}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-3.5 text-xs font-bold text-white shadow-sm transition hover:brightness-110 active:scale-[0.98]"
+                  >
+                    <Eye className="h-4 w-4" />
+                    Open Live Preview
+                  </button>
+                </div>
               )}
 
               {/* Generated Image Output */}
@@ -716,35 +786,102 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                       <Share2 className="h-3.5 w-3.5" />
                       Share
                     </button>
+                    {onDiscardMediaTurn && (
+                      <button
+                        type="button"
+                        onClick={() => onDiscardMediaTurn(turn)}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-bold text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-300"
+                      >
+                        Discard (Vanish)
+                      </button>
+                    )}
+                    <span className="bnx-next-level-badge ml-auto inline-flex items-center rounded-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-fuchsia-500 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-white">
+                      Next Level
+                    </span>
                   </div>
                 </div>
               )}
 
-              {/* Mode B: Universal App & Termux Automation Action Card */}
+              {/* Generated Video Output */}
+              {!turn.streaming && turn.generatedVideoUrl && (
+                <div className="mt-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                  <video
+                    src={turn.generatedVideoUrl}
+                    controls
+                    playsInline
+                    className="max-h-[380px] w-full rounded-xl bg-black"
+                  />
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <a
+                      href={turn.generatedVideoUrl}
+                      download={`bnx_ai_video_${turn.id}.mp4`}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-3 text-xs font-bold text-white shadow-sm"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download Video
+                    </a>
+                    {onDiscardMediaTurn && (
+                      <button
+                        type="button"
+                        onClick={() => onDiscardMediaTurn(turn)}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-bold text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-300"
+                      >
+                        Discard (Vanish)
+                      </button>
+                    )}
+                    <span className="bnx-next-level-badge ml-auto inline-flex items-center rounded-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-fuchsia-500 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-white">
+                      Next Level
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* High-Level HTML Security Notice */}
+              {!turn.streaming && turn.highSecurityNotice && (
+                <div className="mt-3 flex items-start gap-2.5 rounded-2xl border border-amber-500/45 bg-amber-500/12 p-3 text-xs text-amber-900 dark:text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                  <div className="space-y-1 leading-relaxed">
+                    <div className="font-bold">
+                      High-Level HTML Security Mode Active (BNX AI STUDIO Shield)
+                    </div>
+                    <p>{turn.highSecurityNotice}</p>
+                  </div>
+                </div>
+              )}
+
+              {/* Mode B: Universal App & Termux Automation Action Card (Glassmorphic) */}
               {!turn.streaming && turn.automationAction && (
                 <div
-                  className={`mt-3 rounded-2xl border p-3 ${
+                  className={`mt-3 rounded-2xl border p-3.5 backdrop-blur-md transition-all duration-200 ${
                     turn.automationAction.status === 'blocked'
-                      ? 'border-rose-500/40 bg-rose-500/10'
-                      : 'border-emerald-500/35 bg-emerald-500/10'
+                      ? 'border-rose-500/30 bg-rose-500/[0.07] dark:bg-rose-950/35'
+                      : 'border-emerald-500/30 bg-white/80 dark:border-emerald-400/25 dark:bg-slate-900/75'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
-                      {turn.automationAction.status === 'blocked' ? (
-                        <ShieldAlert className="h-4 w-4 text-rose-500" />
-                      ) : (
-                        <Terminal className="h-4 w-4 text-emerald-500" />
-                      )}
+                      <span
+                        className={`flex h-7 w-7 items-center justify-center rounded-xl border ${
+                          turn.automationAction.status === 'blocked'
+                            ? 'border-rose-500/30 bg-rose-500/15 text-rose-500'
+                            : 'border-emerald-500/30 bg-emerald-500/15 text-emerald-500'
+                        }`}
+                      >
+                        {turn.automationAction.status === 'blocked' ? (
+                          <ShieldAlert className="h-3.5 w-3.5" />
+                        ) : (
+                          <Terminal className="h-3.5 w-3.5" />
+                        )}
+                      </span>
                       <span>
-                        Mode B App Automation · {turn.automationAction.targetApp}
+                        App Automation · {turn.automationAction.targetApp}
                       </span>
                     </div>
-                    <span className="font-mono text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300">
+                    <span className="font-mono text-[10px] font-bold tracking-wider text-slate-500 uppercase dark:text-slate-400">
                       {turn.automationAction.status}
                     </span>
                   </div>
-                  <div className="mt-1.5 rounded-xl bg-slate-950 px-3 py-2 font-mono text-[11px] text-cyan-300">
+                  <div className="mt-2 rounded-xl border border-slate-200/80 bg-slate-950 px-3 py-2 font-mono text-[11px] text-cyan-300 dark:border-white/10">
                     {turn.automationAction.command}
                   </div>
                   {turn.automationAction.blockedReason && (
@@ -753,12 +890,12 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                     </p>
                   )}
                   {turn.automationAction.status !== 'blocked' && (
-                    <div className="mt-2 flex flex-wrap gap-2">
+                    <div className="mt-2.5 flex flex-wrap gap-2">
                       {onRunAutomationTurn && (
                         <button
                           type="button"
                           onClick={() => onRunAutomationTurn(turn)}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white"
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white shadow-sm transition-all duration-200 hover:bg-emerald-500 active:scale-[0.98]"
                         >
                           <Play className="h-3.5 w-3.5" />
                           Execute Automation
@@ -768,10 +905,10 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                         <button
                           type="button"
                           onClick={() => onSaveMacroTurn(turn)}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/80 px-3.5 text-xs font-bold text-slate-700 transition-all duration-200 hover:border-cyan-500/40 dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-200"
                         >
                           <Bookmark className="h-3.5 w-3.5" />
-                          Save as Macro
+                          Save Macro
                         </button>
                       )}
                     </div>
@@ -779,36 +916,51 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                 </div>
               )}
 
-              {/* Grounding / Search Source Citations */}
-              {!turn.streaming && turn.sources && turn.sources.length > 0 && (
-                <div className="mt-3 rounded-2xl border border-cyan-500/25 bg-cyan-500/5 p-3">
-                  <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold text-cyan-700 dark:text-cyan-300">
-                    <Globe className="h-3.5 w-3.5" />
-                    ওয়েব সোর্স ও রেফারেন্স ({turn.sources.length})
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {turn.sources.map((src, idx) => (
-                      <a
-                        key={`${src.uri}-${idx}`}
-                        href={src.uri}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-cyan-500/30 bg-white/80 px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:border-cyan-500 dark:bg-slate-900/80 dark:text-slate-200"
-                      >
-                        <ExternalLink className="h-3 w-3 shrink-0 text-cyan-500" />
-                        <span className="max-w-[220px] truncate">{src.title || src.uri}</span>
-                      </a>
-                    ))}
-                  </div>
+              {/* Interactive Sources / References Drawer */}
+              {!turn.streaming && mergedSources.length > 0 && (
+                <div className="mt-3 rounded-2xl border border-cyan-500/25 bg-cyan-500/5 p-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setSourcesOpen((prev) => !prev)}
+                    className="flex min-h-[36px] w-full items-center justify-between gap-2 rounded-xl px-1.5 text-left text-[11px] font-bold text-cyan-700 transition hover:bg-cyan-500/10 dark:text-cyan-300"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Globe className="h-3.5 w-3.5" />
+                      Sources / References ({mergedSources.length})
+                    </span>
+                    {sourcesOpen ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  {sourcesOpen && (
+                    <div className="mt-2 flex flex-wrap gap-2 border-t border-cyan-500/15 pt-2">
+                      {mergedSources.map((src, idx) => (
+                        <a
+                          key={`${src.uri}-${idx}`}
+                          href={src.uri}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-cyan-500/30 bg-white/85 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition hover:border-cyan-500 dark:bg-slate-900/85 dark:text-slate-200"
+                        >
+                          <ExternalLink className="h-3 w-3 shrink-0 text-cyan-500" />
+                          <span className="max-w-[240px] truncate">{src.title || src.uri}</span>
+                        </a>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
-              {/* Inline GitHub Actions APK Build & Direct Install Card */}
+              {/* Inline GitHub Actions APK Build & Direct Install Card (Glassmorphic) */}
               {!turn.streaming && (turn.apkBuild || isApkRelatedTurn(turn)) && (
-                <div className="mt-3 rounded-2xl border border-indigo-500/35 bg-gradient-to-r from-indigo-500/10 via-purple-500/10 to-cyan-500/10 p-3">
+                <div className="mt-3 rounded-2xl border border-indigo-500/25 bg-white/80 p-3.5 backdrop-blur-md transition-all duration-200 dark:border-indigo-400/20 dark:bg-slate-900/75">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
-                      <Cloud className="h-4 w-4 text-indigo-500" />
+                      <span className="flex h-7 w-7 items-center justify-center rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-500">
+                        <Cloud className="h-3.5 w-3.5" />
+                      </span>
                       <span>
                         {turn.apkBuild?.appName
                           ? `${turn.apkBuild.appName} — Cloud APK`
@@ -838,7 +990,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                         <button
                           type="button"
                           onClick={() => onBuildTurnApk(turn)}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 px-3.5 text-xs font-bold text-white shadow-sm transition hover:brightness-110"
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 px-3.5 text-xs font-bold text-white shadow-sm transition-all duration-200 hover:brightness-110 active:scale-[0.98]"
                         >
                           <Cloud className="h-3.5 w-3.5" />
                           Build &amp; Get APK
@@ -851,7 +1003,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                           <button
                             type="button"
                             onClick={() => onSendToApk(turn)}
-                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 text-[11px] font-bold text-indigo-600 dark:text-indigo-300"
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-indigo-500/35 bg-indigo-500/10 px-3 text-[11px] font-bold text-indigo-600 transition-all duration-200 hover:bg-indigo-500/20 dark:text-indigo-300"
                           >
                             <Smartphone className="h-3.5 w-3.5" />
                             Android Studio Source
@@ -889,7 +1041,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                         <button
                           type="button"
                           onClick={() => onPreviewHtml(bundledHtml)}
-                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3 text-xs font-bold text-cyan-700 dark:text-cyan-300"
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3 text-xs font-bold text-cyan-700 transition-all duration-200 hover:bg-cyan-500/20 dark:text-cyan-300"
                         >
                           <Eye className="h-4 w-4" />
                           Live Preview
@@ -898,7 +1050,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                       <a
                         href={turn.apkBuild.installUrl}
                         download={`${(turn.apkBuild.appName || 'BNX_App').replace(/[^a-zA-Z0-9_-]/g, '_')}.apk`}
-                        className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-3.5 text-xs font-bold text-white shadow-sm transition hover:brightness-110"
+                        className="inline-flex min-h-[38px] items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-3.5 text-xs font-bold text-white shadow-sm transition-all duration-200 hover:brightness-110"
                       >
                         <Download className="h-4 w-4" />
                         Download APK
@@ -908,7 +1060,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                         type="button"
                         disabled={savingApkTurnId === turn.id}
                         onClick={() => void onSaveApkToDevice(turn)}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 text-xs font-bold text-emerald-700 dark:text-emerald-300"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 text-xs font-bold text-emerald-700 transition-all duration-200 hover:bg-emerald-500/20 dark:text-emerald-300"
                       >
                         <FolderDown className="h-3.5 w-3.5" />
                         {savingApkTurnId === turn.id ? 'Saving…' : 'Save to Device'}
@@ -916,7 +1068,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                       {turn.apkBuild.zipDownloadUrl && (
                         <a
                           href={turn.apkBuild.zipDownloadUrl}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white/80 px-3 text-[11px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/80 px-3 text-[11px] font-semibold text-slate-700 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
                         >
                           Artifact .zip
                         </a>
@@ -943,7 +1095,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                         <button
                           type="button"
                           onClick={() => onBuildTurnApk(turn)}
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 text-xs font-bold text-indigo-600 dark:text-indigo-300"
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-indigo-500/35 bg-indigo-500/10 px-3 text-xs font-bold text-indigo-600 dark:text-indigo-300"
                         >
                           Retry Build
                         </button>
@@ -954,14 +1106,14 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
               )}
 
               {!turn.streaming && (
-                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2.5 dark:border-slate-800/80">
+                <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-2xl border border-slate-200/80 bg-white/70 p-1.5 backdrop-blur-md dark:border-white/10 dark:bg-slate-900/60">
                   <button
                     type="button"
                     onClick={() => (isSpeaking ? onStopSpeak() : onSpeakTurn(turn))}
-                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold transition ${
+                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1 text-xs font-semibold transition-all duration-200 ${
                       isSpeaking
                         ? 'border-amber-500/50 bg-amber-500/15 text-amber-600 dark:text-amber-300'
-                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                        : 'border-slate-200/80 bg-white/80 text-slate-700 hover:border-cyan-500/50 dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-200'
                     }`}
                   >
                     {isSpeaking ? (
@@ -979,7 +1131,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                   <button
                     type="button"
                     onClick={() => onCopy(turn.response)}
-                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/80 px-3 py-1 text-xs font-semibold text-slate-700 transition-all duration-200 hover:border-cyan-500/50 dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-200"
                   >
                     <Copy className="h-3.5 w-3.5" />
                     Copy
@@ -987,7 +1139,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                   <button
                     type="button"
                     onClick={() => onSaveTurn(turn)}
-                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/80 px-3 py-1 text-xs font-semibold text-slate-700 transition-all duration-200 hover:border-cyan-500/50 dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-200"
                   >
                     <Bookmark className="h-3.5 w-3.5" />
                     Save
@@ -996,7 +1148,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                     <button
                       type="button"
                       onClick={() => onSaveMusic(turn)}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-pink-500/35 bg-pink-500/10 px-2.5 py-1 text-xs font-semibold text-pink-600 transition hover:bg-pink-500/20 dark:text-pink-300"
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-pink-500/35 bg-pink-500/10 px-3 py-1 text-xs font-semibold text-pink-600 transition-all duration-200 hover:bg-pink-500/20 dark:text-pink-300"
                     >
                       <Music className="h-3.5 w-3.5" />
                       Music
@@ -1006,7 +1158,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                     <button
                       type="button"
                       onClick={() => onPreviewHtml(bundledHtml)}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-xs font-semibold text-cyan-700 transition hover:bg-cyan-500/20 dark:text-cyan-300"
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3 py-1 text-xs font-semibold text-cyan-700 transition-all duration-200 hover:bg-cyan-500/20 dark:text-cyan-300"
                     >
                       <Eye className="h-3.5 w-3.5" />
                       Preview
@@ -1015,12 +1167,12 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                   <button
                     type="button"
                     onClick={() => onSendToApk(turn)}
-                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-violet-500/35 bg-violet-500/10 px-2.5 py-1 text-xs font-semibold text-violet-700 transition hover:bg-violet-500/20 dark:text-violet-300"
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-violet-500/35 bg-violet-500/10 px-3 py-1 text-xs font-semibold text-violet-700 transition-all duration-200 hover:bg-violet-500/20 dark:text-violet-300"
                   >
                     <Smartphone className="h-3.5 w-3.5" />
                     APK Studio
                   </button>
-                  <span className="ml-auto hidden items-center gap-1 text-[11px] text-slate-400 sm:inline-flex">
+                  <span className="ml-auto hidden items-center gap-1 pr-1.5 font-mono text-[11px] text-slate-400 tabular-nums sm:inline-flex">
                     <Code2 className="h-3.5 w-3.5" />
                     {artifacts.length > 0 ? `${artifacts.length} files` : 'Indexed'}
                   </span>
@@ -1033,6 +1185,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
   (prev, next) =>
     prev.turn === next.turn &&
     prev.isSpeaking === next.isSpeaking &&
+    prev.isVanishing === next.isVanishing &&
     prev.thinkStyle === next.thinkStyle &&
     prev.githubReady === next.githubReady &&
     prev.savingApkTurnId === next.savingApkTurnId &&

@@ -1,11 +1,28 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+function computeBuildSeal(): string {
+  const pkgPath = path.resolve(import.meta.dirname, 'package.json');
+  const pkgRaw = fs.existsSync(pkgPath) ? fs.readFileSync(pkgPath, 'utf8') : 'bnx-ai-studio';
+  const digest = crypto
+    .createHash('sha256')
+    .update(`BNX_AI_STUDIO::${pkgRaw.slice(0, 400)}::V7`)
+    .digest('hex')
+    .slice(0, 16)
+    .toUpperCase();
+  return `BNX_${digest}`;
+}
+
 export default defineConfig(() => {
+  const buildSeal = computeBuildSeal();
   return {
+    define: {
+      __BNX_BUILD_SEAL__: JSON.stringify(buildSeal),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -28,6 +45,22 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      target: 'es2020',
+      cssCodeSplit: true,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/firebase')) return 'firebase_vendor';
+            if (id.includes('node_modules/react-dom') || id.includes('node_modules/react/')) {
+              return 'react_vendor';
+            }
+            if (id.includes('node_modules/lucide-react')) return 'ui_icons';
+            return undefined;
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
@@ -42,3 +75,4 @@ export default defineConfig(() => {
     },
   };
 });
+

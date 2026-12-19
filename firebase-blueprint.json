@@ -21,6 +21,10 @@
         "watermarkOpacity": { "type": "number" },
         "watermarkLock": { "type": "boolean" },
         "uiVisibility": { "type": "object" },
+        "packagePrices": { "type": "object" },
+        "paymentGateway": { "type": "object" },
+        "socialLinks": { "type": "object" },
+        "otaUpdate": { "type": "object" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 }
       },
@@ -64,6 +68,7 @@
         "balance": { "type": "number" },
         "proExpiresAt": { "type": "string", "maxLength": 24 },
         "proExpiryDate": { "type": "string", "maxLength": 24 },
+        "redeemedTxId": { "type": "string", "maxLength": 128 },
         "deviceId": { "type": "string", "maxLength": 128 },
         "featPhoto": { "type": "boolean" },
         "featVideo": { "type": "boolean" },
@@ -73,6 +78,7 @@
         "featAiCommand": { "type": "boolean" },
         "featAiApp": { "type": "boolean" },
         "featDisplayOver": { "type": "boolean" },
+        "featLinuxAi": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -127,7 +133,7 @@
         "lastInstallUrl": { "type": "string", "maxLength": 512 },
         "lastBuiltAt": { "type": "string", "maxLength": 80 },
         "liveDeployUrl": { "type": "string", "maxLength": 512 },
-        "deployProvider": { "type": "string", "enum": ["github", "netlify", "replit"], "maxLength": 16 },
+        "deployProvider": { "type": "string", "enum": ["github", "netlify", "replit", "render"], "maxLength": 16 },
         "files": { "type": "object" },
         "chatContext": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -232,6 +238,107 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["hasPin", "pinEncrypted", "updatedBy", "updatedAt"]
+    },
+    "AdminTokensVault": {
+      "title": "AdminTokensVault",
+      "description": "Admin-only API tokens vault storing GitHub PAT, Render API Key, and Netlify API Token.",
+      "type": "object",
+      "properties": {
+        "githubPat": { "type": "string", "maxLength": 256 },
+        "renderApiKey": { "type": "string", "maxLength": 256 },
+        "netlifyToken": { "type": "string", "maxLength": 256 },
+        "linuxAiApiKey": { "type": "string", "maxLength": 512 },
+        "linuxAiBaseUrl": { "type": "string", "maxLength": 512 },
+        "linuxAiModel": { "type": "string", "maxLength": 160 },
+        "geminiApiKey": { "type": "string", "maxLength": 512 },
+        "replicateToken": { "type": "string", "maxLength": 512 },
+        "hfToken": { "type": "string", "maxLength": 512 },
+        "agentRouterToken": { "type": "string", "maxLength": 512 },
+        "agentRouterBaseUrl": { "type": "string", "maxLength": 512 },
+        "grokApiKey": { "type": "string", "maxLength": 512 },
+        "disabledProviders": { "type": "array" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["githubPat", "renderApiKey", "netlifyToken", "updatedBy", "updatedAt"]
+    },
+    "VipTransaction": {
+      "title": "VipTransaction",
+      "description": "Admin-approved payment TrxID paired with user Gmail address for atomic PRO activation.",
+      "type": "object",
+      "properties": {
+        "userEmail": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "trxId": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "planId": { "type": "string", "enum": ["starter_7d", "pro_30d", "lifetime_elite"], "maxLength": 32 },
+        "proDays": { "type": "number" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "redeemed": { "type": "boolean" },
+        "redeemedByUid": { "type": "string", "maxLength": 128 },
+        "redeemedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userEmail", "trxId", "planId", "proDays", "createdBy", "createdAt", "redeemed"]
+    },
+    "ConnectedRepo": {
+      "title": "ConnectedRepo",
+      "description": "User-scoped connected GitHub repository record visible to the owner and Master Admin.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerEmail": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "repoFullName": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "defaultBranch": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "privateRepo": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "ownerName", "ownerEmail", "repoFullName", "defaultBranch", "privateRepo", "updatedAt"]
+    },
+    "PaymentRequest": {
+      "title": "PaymentRequest",
+      "description": "User-submitted PRO payment TrxID verification request pending Master Admin review.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "planId": { "type": "string", "enum": ["starter_7d", "pro_30d", "lifetime_elite"], "maxLength": 32 },
+        "planLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "amountLabel": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "method": { "type": "string", "enum": ["bKash", "Nagad", "Rocket", "Binance/USDT", "PayPal"], "maxLength": 32 },
+        "senderAccount": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "trxId": { "type": "string", "minLength": 4, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"], "maxLength": 16 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "userEmail", "userName", "planId", "planLabel", "amountLabel", "method", "senderAccount", "trxId", "status", "createdAt", "updatedAt"]
+    },
+    "SmsTransaction": {
+      "title": "SmsTransaction",
+      "description": "Automated bKash/Nagad payment SMS synced from Android Reader app for instant exact-amount 24h PRO verification.",
+      "type": "object",
+      "properties": {
+        "trxId": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "amount": { "type": "number" },
+        "method": { "type": "string", "enum": ["bKash", "Nagad"], "maxLength": 24 },
+        "sender": { "type": "string", "maxLength": 80 },
+        "recipientNumber": { "type": "string", "maxLength": 64 },
+        "rawMessage": { "type": "string", "maxLength": 600 },
+        "message": { "type": "string", "maxLength": 600 },
+        "receivedAtMs": { "type": "number" },
+        "used": { "type": "boolean" },
+        "verified": { "type": "boolean" },
+        "verifiedByUid": { "type": "string", "maxLength": 128 },
+        "verifiedAt": { "type": "string", "format": "date-time" },
+        "packageId": { "type": "string", "enum": ["starter_7d", "pro_30d", "lifetime_elite"], "maxLength": 32 },
+        "packagePriceBdt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["trxId", "amount", "method", "used", "verified", "createdAt"]
     }
   },
   "firestore": {
@@ -278,6 +385,26 @@
     "/securityVault/{vaultId}": {
       "schema": { "$ref": "#/entities/SecurityVault" },
       "description": "Admin-only security PIN hash & rotated security code vault."
+    },
+    "/admin_config/{configId}": {
+      "schema": { "$ref": "#/entities/AdminTokensVault" },
+      "description": "Admin-only integration tokens vault (GitHub PAT, Render API Key, Netlify API Token)."
+    },
+    "/vip_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/VipTransaction" },
+      "description": "Admin-registered payment TrxIDs paired with user Gmail for self-service PRO activation."
+    },
+    "/connectedRepos/{repoId}": {
+      "schema": { "$ref": "#/entities/ConnectedRepo" },
+      "description": "Connected GitHub repositories isolated per owner and auditable by Master Admin."
+    },
+    "/payment_requests/{reqId}": {
+      "schema": { "$ref": "#/entities/PaymentRequest" },
+      "description": "User payment TrxID requests (user create pending only; Admin-only approve/reject)."
+    },
+    "/sms_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/SmsTransaction" },
+      "description": "Automated bKash/Nagad SMS records synced from companion Android SMS Reader app for 24h exact-amount PRO verification."
     }
   }
 }

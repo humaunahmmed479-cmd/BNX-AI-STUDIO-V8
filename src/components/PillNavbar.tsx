@@ -1,5 +1,5 @@
 import React from 'react';
-import { Code2, Film, FolderKanban, Gauge, Lock, MessageSquare } from 'lucide-react';
+import { Code2, Film, FolderKanban, Gauge, Lock, MessageSquare, Terminal } from 'lucide-react';
 import type { SpeedMode, StudioView, StudioVisibilityConfig } from '../types';
 import { DEFAULT_VISIBILITY_CONFIG, SPEED_CONFIG } from '../lib/storage';
 
@@ -11,6 +11,7 @@ interface PillNavbarProps {
   accentGlow?: string;
   visibility?: StudioVisibilityConfig;
   isAdmin?: boolean;
+  canLinuxAi?: boolean;
   onSelectView: (view: StudioView) => void;
   onToggleSpeedMenu: () => void;
   onSelectSpeed: (speed: SpeedMode) => void;
@@ -24,6 +25,7 @@ export const PillNavbar: React.FC<PillNavbarProps> = ({
   accentGlow,
   visibility = DEFAULT_VISIBILITY_CONFIG,
   isAdmin = false,
+  canLinuxAi = false,
   onSelectView,
   onToggleSpeedMenu,
   onSelectSpeed,
@@ -47,6 +49,12 @@ export const PillNavbar: React.FC<PillNavbarProps> = ({
       label: 'Code',
       icon: <Code2 className="h-[18px] w-[18px]" />,
       visible: isAdmin || visibility.showCodeTab,
+    },
+    {
+      id: 'linux',
+      label: 'Linux AI',
+      icon: <Terminal className="h-[18px] w-[18px]" />,
+      visible: Boolean(canLinuxAi),
     },
   ];
   const navItems = allItems.filter((item) => item.visible);

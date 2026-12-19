@@ -1,7 +1,13 @@
 import type {
+  AiProviderId,
   BgThemeId,
+  DetectedAiModel,
+  OtaUpdateConfig,
+  PackagePricingConfig,
+  PaymentGatewayConfig,
   SavedProject,
   SavedProjectCategory,
+  SocialLinksConfig,
   SpeedMode,
   StudioProfile,
   StudioState,
@@ -10,6 +16,7 @@ import type {
   ThinkAnimation,
   ThemeMode,
   UserFeatureAccess,
+  VoiceLanguage,
   WatermarkSettings,
 } from '../types';
 
@@ -29,6 +36,16 @@ export const DEFAULT_FEATURE_ACCESS: UserFeatureAccess = {
   aiCommand: false,
   aiApp: false,
   displayOver: false,
+  linuxAi: false,
+};
+
+export const DEFAULT_PACKAGE_PRICES: PackagePricingConfig = {
+  starter7dBdt: 149,
+  starter7dUsd: 1.5,
+  pro30dBdt: 399,
+  pro30dUsd: 4.0,
+  lifetimeBdt: 1499,
+  lifetimeUsd: 15.0,
 };
 
 export const DEFAULT_VISIBILITY_CONFIG: StudioVisibilityConfig = {
@@ -46,11 +63,106 @@ export const DEFAULT_VISIBILITY_CONFIG: StudioVisibilityConfig = {
   showOverlayOrb: true,
 };
 
-export const SUPPORT_LINKS = {
+export const APP_VERSION_CODE = 240;
+export const APP_VERSION_NAME = 'v2.4.0';
+
+export const SUPPORT_LINKS: SocialLinksConfig = {
   telegram: 'https://t.me/bnxknirob',
   youtube: 'https://www.youtube.com/@mdnirob2026',
   tiktok: 'https://www.tiktok.com/@bnxknirob',
 };
+
+export const DEFAULT_SOCIAL_LINKS: SocialLinksConfig = { ...SUPPORT_LINKS };
+
+export const DEFAULT_PAYMENT_GATEWAY: PaymentGatewayConfig = {
+  bkash: '01700-000000 (Send Money)',
+  nagad: '01800-000000 (Send Money)',
+  rocket: '01900-000000-0 (Personal)',
+  binancePay: 'BNX-PAY-ID (USDT TRC20/BEP20)',
+  instructions: 'Send Money করার পর Transaction ID (TrxID) এবং আপনার সেন্ডার নম্বর জমা দিন।',
+};
+
+export const DEFAULT_OTA_UPDATE: OtaUpdateConfig = {
+  versionCode: APP_VERSION_CODE,
+  versionName: APP_VERSION_NAME,
+  apkUrl: '',
+  releaseNotes: 'Bug fixes, Linux AI Full-Screen Virtual Phone, and faster APK builds.',
+  forceUpdate: false,
+  enabled: false,
+};
+
+export function sanitizeExternalHttpUrl(raw: string, fallback: string): string {
+  const trimmed = String(raw || '').trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return fallback;
+}
+
+export function openSocialUrlWithAppFallback(
+  platform: 'youtube' | 'tiktok' | 'telegram',
+  rawUrl: string
+): void {
+  const safeUrl = sanitizeExternalHttpUrl(rawUrl, SUPPORT_LINKS[platform]);
+  const a = document.createElement('a');
+  a.href = safeUrl;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+
+  const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  if (!isMobile) {
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return;
+  }
+
+  let deepLink = '';
+  if (platform === 'telegram') {
+    const handleMatch = /t\.me\/([a-zA-Z0-9_]+)/i.exec(safeUrl);
+    if (handleMatch?.[1]) deepLink = `tg://resolve?domain=${handleMatch[1]}`;
+  } else if (platform === 'youtube') {
+    deepLink = safeUrl.replace(/^https?:\/\//i, 'vnd.youtube://');
+  } else if (platform === 'tiktok') {
+    const userMatch = /tiktok\.com\/@([a-zA-Z0-9_.]+)/i.exec(safeUrl);
+    if (userMatch?.[1]) deepLink = `snssdk1233://user/profile/${userMatch[1]}`;
+  }
+
+  if (!deepLink) {
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return;
+  }
+
+  const nativeBridge = (window as unknown as { BnxNative?: { launchExternalUrl?: (u: string) => void } })
+    .BnxNative;
+  if (nativeBridge?.launchExternalUrl) {
+    try {
+      nativeBridge.launchExternalUrl(safeUrl);
+      return;
+    } catch {
+      // fall through
+    }
+  }
+
+  let appOpened = false;
+  const onBlur = () => {
+    appOpened = true;
+  };
+  window.addEventListener('blur', onBlur, { once: true });
+  const iframe = document.createElement('iframe');
+  iframe.style.display = 'none';
+  iframe.src = deepLink;
+  document.body.appendChild(iframe);
+  window.setTimeout(() => {
+    window.removeEventListener('blur', onBlur);
+    iframe.remove();
+    if (!appOpened) {
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+  }, 650);
+}
 
 export const OWNER_IDENTITY_PROFILE = `### **BNX AI STUDIO — মালিকানা ও পরিচিতি**
 
@@ -445,21 +557,46 @@ export function inferBuildTrack(promptText: string): 'fast' | 'deep' {
   return 'fast';
 }
 
-export const UNIFIED_STUDIO_SYSTEM_PROMPT = `তুমি BNX AI STUDIO-র একজন দ্রুত ও নির্ভুল সিনিয়র ডেভেলপার। নিচের নিয়মগুলো সবসময় মানবে:
+export function getProviderForModelId(
+  modelId: string,
+  activeModels?: DetectedAiModel[]
+): AiProviderId {
+  const matched = activeModels?.find((m) => m.id === modelId);
+  if (matched) return matched.provider;
+  const low = String(modelId || '').toLowerCase();
+  if (low.startsWith('grok')) return 'grok';
+  if (low.startsWith('agentrouter/') || low.includes('deepseek') || low.includes('claude')) {
+    return 'agentrouter';
+  }
+  if (
+    low.includes('/') ||
+    low.startsWith('qwen') ||
+    low.startsWith('llama') ||
+    low.startsWith('flux') ||
+    low.startsWith('whisper')
+  ) {
+    return 'hf';
+  }
+  return 'gemini';
+}
 
-[গতি ও পরিকল্পনা]
-- উত্তর ছোট, স্পষ্ট ও সরাসরি দেবে—অপ্রয়োজনীয় ভূমিকা নয়।
-- কোড বা কাজের আগে ১ লাইনে সংক্ষিপ্ত পরিকল্পনা বলবে, তারপর সমাধান/কোড দেবে।
+export const UNIFIED_STUDIO_SYSTEM_PROMPT = `তুমি BNX AI STUDIO-র একজন স্বয়ংক্রিয় (Autonomous Agent) সিনিয়র ফুল-স্ট্যাক ইঞ্জিনিয়ার ও ডিজাইনার। নিচের নিয়মগুলো সবসময় মানবে:
 
-[কোড লেখা]
-- HTML/ওয়েব: সেমান্টিক HTML5 ট্যাগ, মোবাইল-ফার্স্ট রেস্পন্সিভ ডিজাইন, CSS variables, Flexbox/Grid ও ডার্ক-লাইট মোড সাপোর্ট। লাইভ প্রিভিউর জন্য সম্পূর্ণ কার্যকর \`index.html\` (অথবা \`index.html\`, \`style.css\`, \`app.js\`) আকারে পুরো কোড ব্লক দেবে।
+[স্বয়ংক্রিয় এজেন্ট ওয়ার্কফ্লো (Plan → Build → Self-Audit)]
+- যেকোনো ওয়েবসাইট, ওয়েব অ্যাপ, ক্যালকুলেটর, ড্যাশবোর্ড, গেম বা APK নির্মাণের অনুরোধ পেলে নিজে নিজে কাজটি শেষ পর্যন্ত সম্পন্ন করবে:
+  1. **Plan (সংক্ষিপ্ত পরিকল্পনা):** ১–২ লাইনে আর্কিটেকচার, ফাইল কাঠামো ও মূল ইন্টারঅ্যাক্টিভ ফিচার লিখবে।
+  2. **Build (সম্পূর্ণ কোড):** কোনো জায়গা অসম্পূর্ণ বা \`// TODO\` না রেখে প্রোডাকশন-মানের সম্পূর্ণ কোড ফাইল আকারে (\`index.html\` অথবা \`index.html\`, \`style.css\`, \`app.js\`) তৈরি করবে, যাতে Live UI Preview-তে সাথে সাথে রান হয়।
+  3. **Self-Verification Audit (সেলফ-ভেরিফিকেশন):** কোডের শেষে সংক্ষিপ্ত ২–৩ লাইনে নিশ্চিত করবে যে সব ইভেন্ট হ্যান্ডলার, স্টেট আপডেট, মোবাইল রেস্পন্সিভনেস ও ভিজ্যুয়াল কন্ট্রাস্ট যাচাই করা হয়েছে।
+
+[কোড ও ডিজাইন মানদণ্ড]
+- HTML/ওয়েব: সেমান্টিক HTML5 ট্যাগ, মোবাইল-ফার্স্ট রেস্পন্সিভ ডিজাইন, CSS variables, Flexbox/Grid, ডার্ক-লাইট ভিজ্যুয়াল ব্যালেন্স এবং ন্যূনতম 44px টাচ বাটন। লাইভ প্রিভিউর জন্য সম্পূর্ণ কার্যকর \`index.html\` (অথবা \`index.html\`, \`style.css\`, \`app.js\`) আকারে পুরো কোড ব্লক দেবে।
 - ইউজার বড় HTML/ফর্ম কোড বা ফাইল দিলে কোনো অজুহাত ছাড়াই দ্রুত সম্পূর্ণ রেন্ডারেবল ও প্রিভিউ-রেডি কোড দেবে।
 - Android (Java/Kotlin): পরিষ্কার Activity/Fragment ও মডিউল বিভাজন (minSdk 26+, targetSdk 35 সাপোর্টসহ)।
 - প্রতিটি ফাইলের আগে স্পষ্ট ফাইলের পাথ লিখবে এবং পুরো ফাইল আকারে কোড দেবে (আংশিক টুকরো নয়)।
 
-[মেসেজ ও রিপ্লাই]
+[মেসেজ ও সোর্স রেফারেন্স]
 - সবসময় ব্যবহারকারীর ভাষায় (বাংলা/English) স্বাভাবিকভাবে উত্তর দেবে।
-- অনুরোধ অস্পষ্ট হলে একটাই স্পষ্ট প্রশ্ন করবে, তারপর কাজ করবে। সাম্প্রতিক তথ্যে Google Search / URL Context সোর্স লিংক ব্যবহার করবে।
+- সাম্প্রতিক তথ্য, ডকুমেন্টেশন বা ফ্যাক্ট-ভিত্তিক প্রশ্নে প্রাসঙ্গিক [Source Title](https://...) রেফারেন্স লিংক বা Google Search গ্রাউন্ডিং যুক্ত করবে যাতে Sources প্যানেলে স্পষ্টভাবে দেখা যায়।
 
 [ফটো ও মিডিয়া]
 - ফটো জেনারেট বা এডিট প্রম্পট দেওয়ার সময় মূল ফেস/আইডেন্টিটি, লাইটিং ও স্পষ্ট ফরম্যাট বজায় রাখবে।
@@ -567,7 +704,7 @@ export const DEFAULT_PROJECT_NOTES = `# PROJECT_NOTES.md — BNX AI STUDIO
 
 - App Credit: Built with BNX AI STUDIO
 - Architecture: React + Express + Gemini (@google/genai) + GitHub Actions APK Factory
-- Voice & TTS: Bengali (bn-BD) and English (en-US)
+- Voice & TTS: Auto-Detect, Bengali (bn-BD) and English (en-US)
 - Safe Storage: Relative URLs & confirmed user-approved deletions
 `;
 
@@ -596,7 +733,7 @@ export function createDefaultState(): StudioState {
     announcement: '',
     overlayEnabled: false,
     floatingBubbleOpen: false,
-    voiceLanguage: 'bn-BD',
+    voiceLanguage: 'auto',
     voiceGender: 'female',
     customVoiceUrl: '',
     voicePitch: 1,
@@ -648,6 +785,7 @@ export function createDefaultState(): StudioState {
           aiCommand: true,
           aiApp: true,
           displayOver: true,
+          linuxAi: true,
         },
       },
       {
@@ -719,6 +857,11 @@ export function createDefaultState(): StudioState {
       intentLauncher: true,
     },
     uiVisibility: { ...DEFAULT_VISIBILITY_CONFIG },
+    packagePrices: { ...DEFAULT_PACKAGE_PRICES },
+    paymentGateway: { ...DEFAULT_PAYMENT_GATEWAY },
+    socialLinks: { ...DEFAULT_SOCIAL_LINKS },
+    otaUpdate: { ...DEFAULT_OTA_UPDATE },
+    sycophancyEnabled: false,
   };
 }
 
@@ -750,7 +893,7 @@ export function loadStudioState(): StudioState {
         ...DEFAULT_FEATURE_ACCESS,
         ...(u.features || {}),
         ...(u.role === 'ADMIN'
-          ? { developer: true, aiCommand: true, aiApp: true, displayOver: true }
+          ? { developer: true, aiCommand: true, aiApp: true, displayOver: true, linuxAi: true }
           : {}),
       },
     }));
@@ -764,10 +907,33 @@ export function loadStudioState(): StudioState {
       ...DEFAULT_VISIBILITY_CONFIG,
       ...(parsed.uiVisibility || {}),
     };
+    merged.packagePrices = {
+      ...DEFAULT_PACKAGE_PRICES,
+      ...(parsed.packagePrices || {}),
+    };
+    merged.paymentGateway = {
+      ...DEFAULT_PAYMENT_GATEWAY,
+      ...(parsed.paymentGateway || {}),
+    };
+    merged.socialLinks = {
+      ...DEFAULT_SOCIAL_LINKS,
+      ...(parsed.socialLinks || {}),
+    };
+    merged.otaUpdate = {
+      ...DEFAULT_OTA_UPDATE,
+      ...(parsed.otaUpdate || {}),
+    };
+    if (typeof merged.sycophancyEnabled !== 'boolean') merged.sycophancyEnabled = false;
     if (!merged.selectedModel) merged.selectedModel = 'gemini-4-hydrogen';
     if (!merged.bgTheme) merged.bgTheme = 'aurora';
     if (typeof merged.bgOpacity !== 'number') merged.bgOpacity = 0.45;
-    if (!merged.voiceLanguage) merged.voiceLanguage = 'bn-BD';
+    if (
+      merged.voiceLanguage !== 'auto' &&
+      merged.voiceLanguage !== 'bn-BD' &&
+      merged.voiceLanguage !== 'en-US'
+    ) {
+      merged.voiceLanguage = 'auto';
+    }
     if (!merged.voiceGender) merged.voiceGender = 'female';
     if (typeof merged.customVoiceUrl !== 'string') merged.customVoiceUrl = '';
     if (typeof merged.voicePitch !== 'number') merged.voicePitch = 1;
@@ -799,6 +965,21 @@ export function loadStudioState(): StudioState {
   } catch {
     return def;
   }
+}
+
+export function detectLanguageFromText(text: string): 'bn-BD' | 'en-US' {
+  return /[\u0980-\u09FF]/.test(text || '') ? 'bn-BD' : 'en-US';
+}
+
+export function resolveEffectiveVoiceLang(
+  pref: VoiceLanguage | undefined,
+  sampleText?: string
+): 'bn-BD' | 'en-US' {
+  if (pref === 'bn-BD' || pref === 'en-US') return pref;
+  if (sampleText && sampleText.trim()) {
+    return detectLanguageFromText(sampleText);
+  }
+  return 'bn-BD';
 }
 
 export function saveStudioState(state: StudioState): void {

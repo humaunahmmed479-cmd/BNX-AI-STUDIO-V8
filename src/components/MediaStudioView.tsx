@@ -24,7 +24,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import type { SavedProject, VoiceGender, WatermarkSettings } from '../types';
-import { bakeWatermarkOnCanvas } from '../lib/watermark';
+import { bakeWatermarkOnCanvas, bakeWatermarkOnImageDataUrl } from '../lib/watermark';
 
 interface MediaStudioViewProps {
   isAdmin?: boolean;
@@ -108,8 +108,15 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
   const [aiAspectRatio, setAiAspectRatio] = useState<'1:1' | '16:9' | '9:16'>('1:1');
   const [generatingImg, setGeneratingImg] = useState(false);
   const [generatedGallery, setGeneratedGallery] = useState<
-    Array<{ id: string; url: string; prompt: string; model: string; createdAt: string }>
+    Array<{ id: string; url: string; prompt: string; model: string; createdAt: string; saved?: boolean; vanishing?: boolean }>
   >([]);
+  const [mediaConfirmModal, setMediaConfirmModal] = useState<{
+    kind: 'photo' | 'video' | 'audio';
+    label: string;
+    previousUrl?: string;
+    onProceed: () => void;
+    onDiscardPrevious: () => void;
+  } | null>(null);
 
   const [photoSrc, setPhotoSrc] = useState<string>('');
   const [cameraActive, setCameraActive] = useState(false);
@@ -144,6 +151,10 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
   const [screenBlobUrl, setScreenBlobUrl] = useState('');
   const [ffmpegYaml, setFfmpegYaml] = useState('');
   const [ffmpegWorkflowNote, setFfmpegWorkflowNote] = useState('');
+  const [aiVideoPrompt, setAiVideoPrompt] = useState('');
+  const [aiVideoBusy, setAiVideoBusy] = useState(false);
+  const [aiVideoResultUrl, setAiVideoResultUrl] = useState('');
+  const [aiVideoPlanText, setAiVideoPlanText] = useState('');
 
   const videoPlayerRef = useRef<HTMLVideoElement | null>(null);
   const screenRecorderRef = useRef<MediaRecorder | null>(null);
@@ -273,11 +284,7 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
     bakeWatermarkOnCanvas(ctx, canvas.width, canvas.height, watermark, userUid);
   };
 
-  const handleGenerateAiPhoto = async () => {
-    if (!canPhoto && !isAdmin) {
-      onToast('অ্যাডমিন আপনার অ্যাকাউন্টের ফটো জেনারেশন বন্ধ রেখেছেন।');
-      return;
-    }
+  const runGenerateAiPhotoCore = async () => {
     const clean = aiImagePrompt.trim();
     if (!clean || generatingImg) return;
     setGeneratingImg(true);
@@ -293,24 +300,115 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      setPhotoSrc(data.imageUrl);
+      if (!res.ok || !data.imageUrl) throw new Error(data.error || `HTTP ${res.status}`);
+      const stampedUrl = await bakeWatermarkOnImageDataUrl(data.imageUrl, watermark, userUid);
+      setPhotoSrc(stampedUrl);
       setGeneratedGallery((prev) => [
         {
           id: `gal_${Date.now()}`,
-          url: data.imageUrl,
+          url: stampedUrl,
           prompt: clean,
           model: data.model || imageModel,
           createdAt: new Date().toLocaleTimeString(),
+          saved: false,
         },
         ...prev,
       ].slice(0, 16));
-      onToast(`ইমেজ তৈরি হয়েছে (${data.model})`);
-    } catch (err: unknown) {
-      onToast(err instanceof Error ? err.message : 'ইমেজ জেনারেশন ব্যর্থ হয়েছে');
+      onToast(
+        data.fallbackUsed
+          ? `ওয়াটারমার্কসহ ফ্লোব্যাক ইমেজ প্রস্তুত (${data.model || 'studio'})`
+          : `ওয়াটারমার্কসহ ইমেজ তৈরি হয়েছে (${data.model})`
+      );
+    } catch {
+      onToast('ইমেজ রেন্ডার করতে সাময়িক সমস্যা হয়েছে — আবার চেষ্টা করুন।');
     } finally {
       setGeneratingImg(false);
     }
+  };
+
+  const handleGenerateAiPhoto = async () => {
+    if (!canPhoto && !isAdmin) {
+      onToast('অ্যাডমিন আপনার অ্যাকাউন্টের ফটো জেনারেশন বন্ধ রেখেছেন।');
+      return;
+    }
+    const clean = aiImagePrompt.trim();
+    if (!clean || generatingImg) return;
+    const latestUnsaved = generatedGallery.find((g) => !g.saved && !g.vanishing);
+    if (latestUnsaved) {
+      setMediaConfirmModal({
+        kind: 'photo',
+        label: latestUnsaved.prompt || 'Previous AI Photo',
+        previousUrl: latestUnsaved.url,
+        onDiscardPrevious: () => {
+          setGeneratedGallery((prev) =>
+            prev.map((g) => (g.id === latestUnsaved.id ? { ...g, vanishing: true } : g))
+          );
+          window.setTimeout(() => {
+            setGeneratedGallery((prev) => prev.filter((g) => g.id !== latestUnsaved.id));
+          }, 520);
+        },
+        onProceed: () => {
+          void runGenerateAiPhotoCore();
+        },
+      });
+      return;
+    }
+    await runGenerateAiPhotoCore();
+  };
+
+  const runGenerateAiVideoCore = async () => {
+    const clean = aiVideoPrompt.trim();
+    if (!clean || aiVideoBusy) return;
+    setAiVideoBusy(true);
+    setAiVideoResultUrl('');
+    setAiVideoPlanText('');
+    try {
+      const res = await fetch('/api/ai/video-route', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: clean }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.videoDataUrl) {
+        setAiVideoResultUrl(data.videoDataUrl);
+        setVideoUrl(data.videoDataUrl);
+        onToast(`AI ভিডিও তৈরি হয়েছে (${data.model})`);
+      } else {
+        setAiVideoPlanText(data.plan || 'স্টোরিবোর্ড ও FFmpeg রেন্ডার প্ল্যান তৈরি হয়েছে।');
+        if (data.ffmpegYaml) setFfmpegYaml(data.ffmpegYaml);
+        onToast('ভিডিও স্টোরিবোর্ড ও FFmpeg রেন্ডার স্ক্রিপ্ট প্রস্তুত');
+      }
+    } catch {
+      onToast('ভিডিও স্টোরিবোর্ড তৈরিতে সাময়িক সমস্যা হয়েছে — আবার চেষ্টা করুন।');
+    } finally {
+      setAiVideoBusy(false);
+    }
+  };
+
+  const handleGenerateAiVideo = async () => {
+    if (!canVideo && !isAdmin) {
+      onToast('অ্যাডমিন আপনার অ্যাকাউন্টের ভিডিও সুবিধা বন্ধ রেখেছেন।');
+      return;
+    }
+    const clean = aiVideoPrompt.trim();
+    if (!clean || aiVideoBusy) return;
+    if (aiVideoResultUrl) {
+      setMediaConfirmModal({
+        kind: 'video',
+        label: 'Previous AI Video',
+        previousUrl: aiVideoResultUrl,
+        onDiscardPrevious: () => {
+          setAiVideoResultUrl('');
+          setAiVideoPlanText('');
+        },
+        onProceed: () => {
+          void runGenerateAiVideoCore();
+        },
+      });
+      return;
+    }
+    await runGenerateAiVideoCore();
   };
 
   const handleSharePhotoDataUrl = async (dataUrl: string, title: string) => {
@@ -937,11 +1035,18 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
       {tab === 'photo' && (
         <div className="space-y-4">
           {/* AI Photo Generation Bar */}
-          <div className="rounded-2xl border border-cyan-500/30 bg-white/90 p-4 dark:bg-slate-900/85">
+          <div
+            className={`rounded-2xl border border-cyan-500/30 bg-white/90 p-4 dark:bg-slate-900/85 ${
+              generatingImg ? 'bnx-scan-overlay' : ''
+            }`}
+          >
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
                 <Sparkles className="h-4 w-4 text-cyan-500" />
-                AI Image Generator &amp; Identity Editor ({imageModel})
+                <span>AI Image Generator &amp; Identity Editor ({imageModel})</span>
+                <span className="bnx-next-level-badge inline-flex items-center rounded-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-fuchsia-500 px-2 py-0.5 font-mono text-[9px] font-extrabold text-white">
+                  Next Level
+                </span>
               </div>
               <div className="flex gap-1">
                 {(['1:1', '16:9', '9:16'] as const).map((ar) => (
@@ -993,7 +1098,9 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
                   {generatedGallery.map((item) => (
                     <div
                       key={item.id}
-                      className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-1.5 dark:border-slate-800 dark:bg-slate-950/70"
+                      className={`overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-1.5 transition-all dark:border-slate-800 dark:bg-slate-950/70 ${
+                        item.vanishing ? 'bnx-vanishing' : ''
+                      }`}
                     >
                       <button
                         type="button"
@@ -1014,11 +1121,31 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
                         <a
                           href={item.url}
                           download={`bnx_${item.id}.png`}
+                          onClick={() =>
+                            setGeneratedGallery((prev) =>
+                              prev.map((g) => (g.id === item.id ? { ...g, saved: true } : g))
+                            )
+                          }
                           className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-cyan-600 py-1 text-[10px] font-bold text-white"
                         >
                           <Download className="h-3 w-3" />
                           Save
                         </a>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGeneratedGallery((prev) =>
+                              prev.map((g) => (g.id === item.id ? { ...g, vanishing: true } : g))
+                            );
+                            window.setTimeout(() => {
+                              setGeneratedGallery((prev) => prev.filter((g) => g.id !== item.id));
+                            }, 520);
+                          }}
+                          title="Discard (Invisible Vanish)"
+                          className="inline-flex items-center justify-center rounded-lg border border-rose-500/40 px-2 py-1 text-[10px] font-bold text-rose-500 hover:bg-rose-500/15"
+                        >
+                          ×
+                        </button>
                         <button
                           type="button"
                           onClick={() => void handleSharePhotoDataUrl(item.url, item.prompt)}
@@ -1035,7 +1162,30 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            <div className="rounded-2xl border border-slate-200 bg-white/90 p-4 dark:border-slate-800 dark:bg-slate-900/85 lg:col-span-7">
+            <div
+              onPaste={(e) => {
+                const items = Array.from(e.clipboardData?.items || []);
+                const imgItem = items.find((it) => it.type.startsWith('image/'));
+                const f = imgItem?.getAsFile();
+                if (f) {
+                  e.preventDefault();
+                  setPhotoSrc(URL.createObjectURL(f));
+                  onToast('ক্লিপবোর্ড থেকে ছবি লোড হয়েছে');
+                }
+              }}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                const f = Array.from(e.dataTransfer?.files || []).find((file) =>
+                  file.type.startsWith('image/')
+                );
+                if (f) {
+                  setPhotoSrc(URL.createObjectURL(f));
+                  onToast(`ছবি লোড হয়েছে: ${f.name}`);
+                }
+              }}
+              className="rounded-2xl border border-slate-200 bg-white/90 p-4 dark:border-slate-800 dark:bg-slate-900/85 lg:col-span-7"
+            >
               <div className="mb-3 flex flex-wrap items-center gap-2">
                 <label className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-cyan-600 px-3 text-xs font-bold text-white hover:bg-cyan-500">
                   <Upload className="h-3.5 w-3.5" />
@@ -1091,12 +1241,12 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
                 />
               )}
 
-              <div className="flex min-h-[260px] items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-slate-100/80 p-2 dark:border-slate-800 dark:bg-slate-950/70">
+              <div className="flex min-h-[260px] items-center justify-center overflow-hidden rounded-2xl border border-dashed border-slate-300 bg-slate-100/80 p-2 dark:border-slate-700 dark:bg-slate-950/70">
                 {photoSrc ? (
                   <canvas ref={photoCanvasRef} className="max-h-[400px] max-w-full rounded-xl" />
                 ) : (
-                  <div className="text-center text-xs text-slate-500 dark:text-slate-400">
-                    উপর থেকে AI দিয়ে ছবি তৈরি করুন অথবা ফাইল/ক্যামেরা থেকে ফটো বাছাই করুন।
+                  <div className="px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                    উপর থেকে AI দিয়ে ছবি তৈরি করুন, অথবা ছবি পেস্ট (Ctrl+V) / ড্র্যাগ-অ্যান্ড-ড্রপ / ক্যামেরা থেকে বাছাই করুন।
                   </div>
                 )}
               </div>
@@ -1251,7 +1401,78 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
       {/* VIDEO & SCREEN CAPTURE STUDIO */}
       {tab === 'video' && (
         <div className="space-y-4">
-          <div className="rounded-2xl border border-slate-200 bg-white/90 p-4 dark:border-slate-800 dark:bg-slate-900/85">
+          <div
+            className={`rounded-2xl border border-cyan-500/30 bg-white/90 p-4 dark:bg-slate-900/85 ${
+              aiVideoBusy ? 'bnx-scan-overlay' : ''
+            }`}
+          >
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
+                <Sparkles className="h-4 w-4 text-cyan-500" />
+                <span>AI Video Generator (gemini-omni-1.2-flash)</span>
+                <span className="bnx-next-level-badge inline-flex items-center rounded-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-fuchsia-500 px-2 py-0.5 font-mono text-[9px] font-extrabold text-white">
+                  Next Level
+                </span>
+              </div>
+              <span className="font-mono text-[10px] text-cyan-500">[NEW PUBLISHED]</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                value={aiVideoPrompt}
+                onChange={(e) => setAiVideoPrompt(e.target.value)}
+                placeholder="যেকোনো ভিডিওর দৃশ্য বা শর্ট ক্লিপ প্রম্পট লিখুন…"
+                className="min-w-[220px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              />
+              <button
+                type="button"
+                disabled={aiVideoBusy || !aiVideoPrompt.trim() || (!canVideo && !isAdmin)}
+                onClick={handleGenerateAiVideo}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-4 text-xs font-bold text-white disabled:opacity-50"
+              >
+                {aiVideoBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Film className="h-3.5 w-3.5" />}
+                {aiVideoBusy ? 'Generating Video…' : 'Generate AI Video'}
+              </button>
+            </div>
+            {aiVideoResultUrl && (
+              <div className="mt-3 space-y-2">
+                <video src={aiVideoResultUrl} controls playsInline className="max-h-[280px] w-full rounded-xl bg-black" />
+                <a
+                  href={aiVideoResultUrl}
+                  download="bnx_ai_video.mp4"
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download AI Video
+                </a>
+              </div>
+            )}
+            {aiVideoPlanText && !aiVideoResultUrl && (
+              <pre className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap rounded-xl bg-slate-950 p-3 text-xs text-slate-200">
+                {aiVideoPlanText}
+              </pre>
+            )}
+          </div>
+
+          <div
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              const f = Array.from(e.dataTransfer?.files || []).find((file) =>
+                file.type.startsWith('video/')
+              );
+              if (f) {
+                setVideoUrl(URL.createObjectURL(f));
+                setExportedVideoUrl('');
+                setVideoFileInfo({
+                  name: f.name,
+                  sizeMb: Number((f.size / (1024 * 1024)).toFixed(2)),
+                  durationSec: 15,
+                });
+                onToast(`ভিডিও লোড হয়েছে: ${f.name}`);
+              }
+            }}
+            className="rounded-2xl border border-slate-200 bg-white/90 p-4 dark:border-slate-800 dark:bg-slate-900/85"
+          >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-base font-bold">ভিডিও ট্রিম, ফিল্টার ও স্ক্রিন রেকর্ডার</h3>
@@ -1675,11 +1896,18 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
       {tab === 'audio' && (
         <div className="space-y-4">
           {/* Gemini AI Voice Synthesizer */}
-          <div className="rounded-2xl border border-violet-500/30 bg-white/90 p-4 dark:bg-slate-900/85">
-            <div className="mb-2 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-bold">
+          <div
+            className={`rounded-2xl border border-violet-500/30 bg-white/90 p-4 dark:bg-slate-900/85 ${
+              ttsBusy ? 'bnx-scan-overlay' : ''
+            }`}
+          >
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-bold">
                 <Volume2 className="h-4 w-4 text-violet-500" />
-                Gemini AI Voice Generator ({voiceGender === 'male' ? 'Male · Charon' : 'Female · Kore'})
+                <span>Gemini AI Voice Generator ({voiceGender === 'male' ? 'Male · Charon' : 'Female · Kore'})</span>
+                <span className="bnx-next-level-badge inline-flex items-center rounded-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-fuchsia-500 px-2 py-0.5 font-mono text-[9px] font-extrabold text-white">
+                  Next Level
+                </span>
               </div>
               <span className="font-mono text-[11px] text-slate-500">{ttsModel}</span>
             </div>
@@ -1842,6 +2070,60 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
                 )}
               </div>
             )}
+          </div>
+        </div>
+      )}
+      {mediaConfirmModal && (
+        <div className="fixed inset-0 z-[99992] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-md">
+          <div className="w-full max-w-md space-y-4 rounded-3xl border border-cyan-500/40 bg-[#070d1c] p-5 text-slate-100 shadow-2xl">
+            <div>
+              <div className="font-mono text-[10px] font-bold tracking-wider text-cyan-400 uppercase">
+                Smart Media Lifecycle · [NEW PUBLISHED]
+              </div>
+              <h3 className="font-display mt-1 text-base font-extrabold text-white">
+                Keep/Download previous media or Discard?
+              </h3>
+              <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                নতুন {mediaConfirmModal.kind} তৈরি করার আগে আগের অসংরক্ষিত মিডিয়াটি ({mediaConfirmModal.label}) রেখে দিতে চান নাকি মুছে (Invisible Vanish) ফেলতে চান?
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {mediaConfirmModal.previousUrl && (
+                <a
+                  href={mediaConfirmModal.previousUrl}
+                  download={`bnx_saved_${mediaConfirmModal.kind}_${Date.now()}.${mediaConfirmModal.kind === 'video' ? 'mp4' : 'png'}`}
+                  onClick={() => {
+                    const proceed = mediaConfirmModal.onProceed;
+                    setMediaConfirmModal(null);
+                    proceed();
+                  }}
+                  className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-500"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Keep &amp; Generate
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const discard = mediaConfirmModal.onDiscardPrevious;
+                  const proceed = mediaConfirmModal.onProceed;
+                  setMediaConfirmModal(null);
+                  discard();
+                  proceed();
+                }}
+                className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl border border-rose-500/45 bg-rose-500/15 px-3 text-xs font-bold text-rose-300 hover:bg-rose-500/25"
+              >
+                Discard &amp; Vanish
+              </button>
+              <button
+                type="button"
+                onClick={() => setMediaConfirmModal(null)}
+                className="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-slate-700 px-3 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         </div>
       )}

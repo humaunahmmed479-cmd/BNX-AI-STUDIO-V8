@@ -302,7 +302,13 @@ dependencies {
     path: 'app/proguard-rules.pro',
     content: `-keepattributes Signature
 -keepattributes *Annotation*
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class ${pkg}.AutomationBridge { *; }
+-keep class ${pkg}.FloatingAiOverlayService { *; }
 -dontwarn okhttp3.**
+-dontwarn javax.annotation.**
 `,
   });
 
@@ -317,6 +323,7 @@ dependencies {
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission
@@ -331,6 +338,9 @@ dependencies {
         <package android:name="com.google.android.youtube" />
         <package android:name="com.foxdebug.acode" />
         <package android:name="io.spck" />
+        <intent>
+            <action android:name="com.termux.RUN_COMMAND" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
@@ -353,10 +363,26 @@ dependencies {
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
             </intent-filter>
         </activity>
 
@@ -483,14 +509,54 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
 import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
+import java.lang.ref.WeakReference
+import java.util.Locale
 
 class AutomationBridge(private val context: Context) {
+
+    companion object {
+        @Volatile
+        var pendingShareJson: String? = null
+        @Volatile
+        var pendingVoiceCommand: Boolean = false
+        private var webViewRef: WeakReference<WebView>? = null
+
+        fun attachWebView(webView: WebView?) {
+            webViewRef = if (webView != null) WeakReference(webView) else null
+        }
+
+        fun dispatchJsEvent(eventName: String, detailJson: String) {
+            val wv = webViewRef?.get() ?: return
+            Handler(Looper.getMainLooper()).post {
+                val safeDetail = detailJson.ifBlank { "{}" }
+                wv.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('\$eventName', { detail: \$safeDetail }));",
+                    null
+                )
+            }
+        }
+    }
+
+    private var ttsEngine: TextToSpeech? = null
+    private var ttsReady: Boolean = false
+    private var speechRecognizer: SpeechRecognizer? = null
 
     fun isAccessibilityEnabled(): Boolean {
         val enabledServices = Settings.Secure.getString(
@@ -502,6 +568,27 @@ class AutomationBridge(private val context: Context) {
     }
 
     fun canDrawOverlay(): Boolean = Settings.canDrawOverlays(context)
+
+    fun isTermuxInstalled(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo("com.termux", PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo("com.termux", 0)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun hasTermuxRunCommandPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            "com.termux.permission.RUN_COMMAND"
+        ) == PackageManager.PERMISSION_GRANTED
+    }
 
     fun launchAccessibilitySettings() {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
@@ -530,6 +617,16 @@ class AutomationBridge(private val context: Context) {
     }
 
     @JavascriptInterface
+    fun checkTermuxBridgeStatus(): String {
+        return JSONObject().apply {
+            put("installed", isTermuxInstalled())
+            put("hasRunCommandPermission", hasTermuxRunCommandPermission())
+            put("accessibility", isAccessibilityEnabled())
+            put("overlay", canDrawOverlay())
+        }.toString()
+    }
+
+    @JavascriptInterface
     fun openAccessibilitySettings() {
         launchAccessibilitySettings()
     }
@@ -537,6 +634,212 @@ class AutomationBridge(private val context: Context) {
     @JavascriptInterface
     fun requestOverlaySettings() {
         launchOverlaySettings()
+    }
+
+    @JavascriptInterface
+    fun requestOverlayBubble(): String {
+        if (!canDrawOverlay()) {
+            launchOverlaySettings()
+            return JSONObject().apply {
+                put("ok", false)
+                put("requested", true)
+            }.toString()
+        }
+        val svc = Intent(context, FloatingAiOverlayService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(svc)
+        } else {
+            context.startService(svc)
+        }
+        return JSONObject().apply {
+            put("ok", true)
+            put("active", true)
+        }.toString()
+    }
+
+    @JavascriptInterface
+    fun startFloatingVoiceOverlay(): String {
+        pendingVoiceCommand = true
+        return requestOverlayBubble()
+    }
+
+    @JavascriptInterface
+    fun consumePendingSharePayload(): String {
+        val out = pendingShareJson ?: ""
+        pendingShareJson = null
+        return out
+    }
+
+    @JavascriptInterface
+    fun configureVoiceAudioFocus(enable: Boolean): Boolean {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+            if (enable) {
+                am.mode = AudioManager.MODE_NORMAL
+                val current = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                if (current == 0 && max > 0) {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, (max * 0.7).toInt().coerceAtLeast(1), 0)
+                }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun speakNativeTts(text: String, lang: String, rate: Float, pitch: Float): Boolean {
+        val clean = text.trim()
+        if (clean.isBlank()) return false
+        Handler(Looper.getMainLooper()).post {
+            configureVoiceAudioFocus(true)
+            val runSpeak = {
+                ttsEngine?.let { engine ->
+                    val locale = Locale.forLanguageTag(lang.ifBlank { "bn-BD" })
+                    engine.language = locale
+                    engine.setSpeechRate(rate.coerceIn(0.6f, 1.8f))
+                    engine.setPitch(pitch.coerceIn(0.7f, 1.5f))
+                    engine.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    val params = Bundle().apply {
+                        putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+                    }
+                    engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, "bnx_tts_\${System.currentTimeMillis()}")
+                }
+            }
+            if (ttsEngine == null) {
+                ttsEngine = TextToSpeech(context.applicationContext) { status ->
+                    ttsReady = (status == TextToSpeech.SUCCESS)
+                    if (ttsReady) runSpeak()
+                }
+            } else if (ttsReady) {
+                runSpeak()
+            }
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun startNativeSpeech(lang: String): Boolean {
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) return false
+        Handler(Looper.getMainLooper()).post {
+            try {
+                speechRecognizer?.destroy()
+                val rec = SpeechRecognizer.createSpeechRecognizer(context)
+                speechRecognizer = rec
+                rec.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onError(error: Int) {
+                        dispatchJsEvent("bnx-native-speech-error", JSONObject().apply { put("code", error) }.toString())
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val text = list?.firstOrNull().orEmpty()
+                        if (text.isNotBlank()) {
+                            dispatchJsEvent("bnx-native-speech-result", JSONObject().apply { put("text", text) }.toString())
+                        }
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.ifBlank { "bn-BD" })
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                }
+                rec.startListening(intent)
+            } catch (_: Exception) {}
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun stopNativeSpeech(): Boolean {
+        Handler(Looper.getMainLooper()).post {
+            try {
+                speechRecognizer?.stopListening()
+            } catch (_: Exception) {}
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun runTermuxCommand(command: String, workdir: String): String {
+        return try {
+            val clean = command.trim()
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("BNX Termux Command", clean))
+
+            if (!isTermuxInstalled()) {
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("method", "clipboard-sandbox")
+                    put("message", "Termux অ্যাপ ইনস্টল করা নেই — কমান্ড ক্লিপবোর্ডে কপি হয়েছে।")
+                }.toString()
+            }
+
+            if (hasTermuxRunCommandPermission()) {
+                try {
+                    val cmdIntent = Intent("com.termux.RUN_COMMAND").apply {
+                        setClassName("com.termux", "com.termux.app.RunCommandService")
+                        putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
+                        putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-c", clean))
+                        putExtra("com.termux.RUN_COMMAND_WORKDIR", workdir.ifBlank { "/data/data/com.termux/files/home" })
+                        putExtra("com.termux.RUN_COMMAND_BACKGROUND", false)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(cmdIntent)
+                    } else {
+                        context.startService(cmdIntent)
+                    }
+                    return JSONObject().apply {
+                        put("ok", true)
+                        put("method", "termux-service")
+                        put("message", "Termux RUN_COMMAND ব্রিজে সরাসরি কমান্ড পাঠানো হয়েছে!")
+                    }.toString()
+                } catch (_: Exception) {
+                    // Fall through to launch + paste
+                }
+            }
+
+            val pkgIntent = context.packageManager.getLaunchIntentForPackage("com.termux")?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (pkgIntent != null) {
+                context.startActivity(pkgIntent)
+                if (isAccessibilityEnabled()) {
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        BnxAccessibilityService.instance?.fillEditableNode(clean)
+                    }, 950L)
+                }
+                return JSONObject().apply {
+                    put("ok", true)
+                    put("method", "termux-launch")
+                    put("message", "Termux ওপেন হয়েছে এবং কমান্ড ক্লিপবোর্ডে কপি করা হয়েছে (পেস্ট করুন)।")
+                }.toString()
+            }
+
+            JSONObject().apply {
+                put("ok", false)
+                put("method", "clipboard-sandbox")
+                put("message", "Termux চালু করা যায়নি; কমান্ড ক্লিপবোর্ডে আছে।")
+            }.toString()
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("method", "clipboard-sandbox")
+                put("message", e.message ?: "Termux bridge error")
+            }.toString()
+        }
     }
 
     @JavascriptInterface
@@ -558,18 +861,8 @@ class AutomationBridge(private val context: Context) {
                     true
                 }
                 "Termux" -> {
-                    val pkgIntent = context.packageManager.getLaunchIntentForPackage("com.termux")?.apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    if (pkgIntent != null) {
-                        context.startActivity(pkgIntent)
-                        if (isAccessibilityEnabled()) {
-                            Handler(Looper.getMainLooper()).postDelayed({
-                                BnxAccessibilityService.instance?.fillEditableNode(command)
-                            }, 900L)
-                        }
-                        true
-                    } else false
+                    val res = JSONObject(runTermuxCommand(command, "/data/data/com.termux/files/home"))
+                    return res.toString()
                 }
                 "Code Editor" -> {
                     val editorPkg = listOf("com.foxdebug.acode", "io.spck").firstOrNull {
@@ -759,6 +1052,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
+import android.content.pm.ServiceInfo
 import androidx.core.app.NotificationCompat
 
 class FloatingAiOverlayService : Service() {
@@ -767,6 +1061,10 @@ class FloatingAiOverlayService : Service() {
     private var bubbleView: View? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        return START_STICKY
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -786,11 +1084,15 @@ class FloatingAiOverlayService : Service() {
         }
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("${appName}")
-            .setContentText("Floating AI orb active — Built with BNX AI STUDIO")
+            .setContentText("Floating AI voice orb active — Built with BNX AI STUDIO")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setOngoing(true)
             .build()
-        startForeground(1042, notification)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(1042, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(1042, notification)
+        }
     }
 
     private fun attachFloatingBubble() {
@@ -855,10 +1157,11 @@ class FloatingAiOverlayService : Service() {
                 MotionEvent.ACTION_UP -> {
                     val moved = Math.abs(event.rawX - touchX) + Math.abs(event.rawY - touchY)
                     if (moved < 12f) {
-                        val launch = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        val launch = Intent(this, MainActivity::class.java).apply {
+                            putExtra("bnx_action", "voice_command")
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                         }
-                        if (launch != null) startActivity(launch)
+                        startActivity(launch)
                     }
                     true
                 }
@@ -943,13 +1246,27 @@ class GeminiStudioClient(private var backendBaseUrl: String) {
       path: `app/src/main/kotlin/${pkgPath}/MainActivity.kt`,
       content: `package ${pkg}
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.util.Base64
+import android.view.View
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -960,11 +1277,131 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 
 class MainActivity : ComponentActivity() {
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingWebPermissionRequest: PermissionRequest? = null
+
+    private val audioPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        val req = pendingWebPermissionRequest ?: return@registerForActivityResult
+        pendingWebPermissionRequest = null
+        req.grant(req.resources)
+    }
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = filePathCallback ?: return@registerForActivityResult
+        filePathCallback = null
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val data = result.data
+            val clip = data?.clipData
+            if (clip != null && clip.itemCount > 0) {
+                val uris = Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+                callback.onReceiveValue(uris)
+            } else if (data?.data != null) {
+                callback.onReceiveValue(arrayOf(data.data!!))
+            } else {
+                callback.onReceiveValue(null)
+            }
+        } else {
+            callback.onReceiveValue(null)
+        }
+    }
+
+    private fun readUriAsCompressedDataUrl(uri: Uri): String? {
+        return try {
+            val mime = contentResolver.getType(uri) ?: "image/jpeg"
+            if (!mime.startsWith("image/")) return null
+            contentResolver.openInputStream(uri)?.use { stream ->
+                val bmp = BitmapFactory.decodeStream(stream) ?: return null
+                val maxDim = 1024
+                val scale = minOf(1f, maxDim.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
+                val scaled = if (scale < 0.99f) {
+                    Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1), (bmp.height * scale).toInt().coerceAtLeast(1), true)
+                } else bmp
+                val baos = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+                val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                "data:image/jpeg;base64,\$b64"
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action
+        if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
+            val imagesArr = JSONArray()
+            if (action == Intent.ACTION_SEND) {
+                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                streamUri?.let { u ->
+                    readUriAsCompressedDataUrl(u)?.let { dataUrl ->
+                        imagesArr.put(JSONObject().apply {
+                            put("name", "shared_image.jpg")
+                            put("mimeType", "image/jpeg")
+                            put("dataUrl", dataUrl)
+                        })
+                    }
+                }
+            } else {
+                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                uris?.take(3)?.forEachIndexed { idx, u ->
+                    readUriAsCompressedDataUrl(u)?.let { dataUrl ->
+                        imagesArr.put(JSONObject().apply {
+                            put("name", "shared_\${idx + 1}.jpg")
+                            put("mimeType", "image/jpeg")
+                            put("dataUrl", dataUrl)
+                        })
+                    }
+                }
+            }
+            if (sharedText.isNotBlank() || sharedSubject.isNotBlank() || imagesArr.length() > 0) {
+                val payload = JSONObject().apply {
+                    put("text", sharedText)
+                    put("subject", sharedSubject)
+                    put("images", imagesArr)
+                }.toString()
+                AutomationBridge.pendingShareJson = payload
+                AutomationBridge.dispatchJsEvent("bnx-native-share", payload)
+            }
+        }
+        if (intent.getStringExtra("bnx_action") == "voice_command") {
+            AutomationBridge.pendingVoiceCommand = true
+            AutomationBridge.dispatchJsEvent("bnx-native-voice-command", "{}")
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIncomingIntent(intent)
         setContent {
             var showAbout by remember { mutableStateOf(false) }
             Box(Modifier.fillMaxSize()) {
@@ -972,11 +1409,79 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            setLayerType(View.LAYER_TYPE_HARDWARE, null)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            settings.databaseEnabled = true
+                            settings.cacheMode = WebSettings.LOAD_DEFAULT
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.setSupportZoom(false)
+                            settings.allowFileAccess = true
+                            settings.allowContentAccess = true
+                            settings.mediaPlaybackRequiresUserGesture = false
+                            AutomationBridge.attachWebView(this)
                             addJavascriptInterface(AutomationBridge(ctx), "BnxNative")
-                            webViewClient = WebViewClient()
-                            webChromeClient = WebChromeClient()
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    AutomationBridge.pendingShareJson?.let { payload ->
+                                        AutomationBridge.dispatchJsEvent("bnx-native-share", payload)
+                                    }
+                                    if (AutomationBridge.pendingVoiceCommand) {
+                                        AutomationBridge.pendingVoiceCommand = false
+                                        AutomationBridge.dispatchJsEvent("bnx-native-voice-command", "{}")
+                                    }
+                                }
+                            }
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onPermissionRequest(request: PermissionRequest?) {
+                                    if (request == null) return
+                                    runOnUiThread {
+                                        val hasMic = ContextCompat.checkSelfPermission(
+                                            this@MainActivity,
+                                            Manifest.permission.RECORD_AUDIO
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (hasMic) {
+                                            request.grant(request.resources)
+                                        } else {
+                                            pendingWebPermissionRequest = request
+                                            audioPermLauncher.launch(
+                                                arrayOf(
+                                                    Manifest.permission.RECORD_AUDIO,
+                                                    Manifest.permission.CAMERA
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+
+                                override fun onShowFileChooser(
+                                    webView: WebView?,
+                                    filePathCallback: ValueCallback<Array<Uri>>?,
+                                    fileChooserParams: FileChooserParams?
+                                ): Boolean {
+                                    this@MainActivity.filePathCallback?.onReceiveValue(null)
+                                    this@MainActivity.filePathCallback = filePathCallback
+                                    val acceptTypes = fileChooserParams?.acceptTypes?.filter { it.isNotBlank() }
+                                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                        addCategory(Intent.CATEGORY_OPENABLE)
+                                        type = if (acceptTypes != null && acceptTypes.size == 1) acceptTypes.first() else "*/*"
+                                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*", "audio/*", "application/*"))
+                                        putExtra(
+                                            Intent.EXTRA_ALLOW_MULTIPLE,
+                                            fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                                        )
+                                    }
+                                    return try {
+                                        fileChooserLauncher.launch(Intent.createChooser(intent, "Select Media / File"))
+                                        true
+                                    } catch (_: Exception) {
+                                        this@MainActivity.filePathCallback = null
+                                        false
+                                    }
+                                }
+                            }
                             loadUrl("file:///android_asset/studio_preview.html")
                         }
                     }

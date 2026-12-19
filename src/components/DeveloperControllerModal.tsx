@@ -34,6 +34,7 @@ interface DeveloperControllerModalProps {
   onOpenGithubImport: () => void;
   onOpenGithubPublish: () => void;
   onDeployNetlify?: () => Promise<void> | void;
+  onRequestMultiCloudDeploy?: () => void;
   onDeployReplit?: () => Promise<void> | void;
   onVerifyRepoBuild?: (repoFullName: string, command: string) => Promise<void> | void;
   onClose: () => void;
@@ -56,6 +57,7 @@ export const DeveloperControllerModal: React.FC<DeveloperControllerModalProps> =
   onOpenGithubImport,
   onOpenGithubPublish,
   onDeployNetlify,
+  onRequestMultiCloudDeploy,
   onDeployReplit,
   onVerifyRepoBuild,
   onClose,
@@ -75,6 +77,10 @@ export const DeveloperControllerModal: React.FC<DeveloperControllerModalProps> =
     { label: 'AI Command', on: isAdmin || Boolean(features?.aiCommand) },
     { label: 'AI App', on: isAdmin || Boolean(features?.aiApp) },
     { label: 'Display Over', on: isAdmin || Boolean(features?.displayOver) },
+    {
+      label: 'Linux AI',
+      on: isAdmin || (Boolean(features?.developer) && Boolean(features?.linuxAi)),
+    },
   ];
 
   const handleSaveGithubToken = () => {
@@ -270,18 +276,22 @@ export const DeveloperControllerModal: React.FC<DeveloperControllerModalProps> =
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     Attach Netlify Token
                   </button>
-                  {onDeployNetlify && (
+                  {(onRequestMultiCloudDeploy || onDeployNetlify) && (
                     <button
                       type="button"
                       disabled={busyAction === 'netlify'}
                       onClick={() => {
-                        setBusyAction('netlify');
-                        Promise.resolve(onDeployNetlify()).finally(() => setBusyAction(null));
+                        if (onRequestMultiCloudDeploy) {
+                          onRequestMultiCloudDeploy();
+                        } else if (onDeployNetlify) {
+                          setBusyAction('netlify');
+                          Promise.resolve(onDeployNetlify()).finally(() => setBusyAction(null));
+                        }
                       }}
                       className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-teal-500 to-cyan-600 px-3.5 text-xs font-bold text-white disabled:opacity-50"
                     >
                       <Rocket className="h-3.5 w-3.5" />
-                      {busyAction === 'netlify' ? 'Deploying…' : 'Deploy to Netlify'}
+                      {busyAction === 'netlify' ? 'Deploying…' : 'Deploy Live (Netlify / Render)'}
                     </button>
                   )}
                   {netlifyToken && (

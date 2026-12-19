@@ -8,15 +8,35 @@ export type BgThemeId =
   | 'minimal_dark';
 export type SpeedMode = 'NORMAL' | 'SPEED' | 'TURBO';
 export type ThinkAnimation = 'orb' | 'pulse' | 'wave' | 'dots';
-export type StudioView = 'chat' | 'projects' | 'media' | 'code';
+export type StudioView = 'chat' | 'projects' | 'media' | 'code' | 'linux';
 export type AdminTab = 'overview' | 'models' | 'users' | 'pro' | 'mail';
 export type UserRole = 'USER' | 'PRO' | 'ADMIN';
 export type UserFilter = 'ALL' | 'PRO' | 'FREE' | 'BANNED';
-export type VoiceLanguage = 'bn-BD' | 'en-US';
+export type VoiceLanguage = 'auto' | 'bn-BD' | 'en-US';
 export type VoiceGender = 'male' | 'female' | 'custom';
 export type AndroidTemplateStyle = 'compose' | 'webview';
 export type SavedProjectCategory = 'apps' | 'html' | 'photo';
 export type ProjectCategoryFilter = 'all' | SavedProjectCategory;
+
+export type AiProviderId = 'gemini' | 'agentrouter' | 'grok' | 'hf';
+
+export interface DetectedAiModel {
+  id: string;
+  label: string;
+  provider: AiProviderId;
+  providerLabel: string;
+  capabilities: Array<'text' | 'code' | 'image' | 'audio' | 'video' | 'multimodal'>;
+  bestFor: string;
+  tier: 'Free' | 'Pro';
+}
+
+export interface ActiveProvidersSummary {
+  activeProviders: AiProviderId[];
+  models: DetectedAiModel[];
+  activeProvider: AiProviderId | null;
+  activeModel: string;
+  updatedAt: string;
+}
 
 export interface GroundingSource {
   title: string;
@@ -76,8 +96,12 @@ export interface ChatTurn {
   failed: boolean;
   sources?: GroundingSource[];
   generatedImageUrl?: string;
+  generatedVideoUrl?: string;
+  highSecurityNotice?: string;
+  isHighSecurityHtml?: boolean;
   apkBuild?: TurnApkBuildState;
   fallbackUsed?: boolean;
+  activeProvider?: AiProviderId | string;
   buildTrack?: 'fast' | 'deep';
   activeStage?: BuildStage;
   activeProjectId?: string;
@@ -116,7 +140,7 @@ export interface SavedProject {
   lastInstallUrl?: string;
   lastBuiltAt?: string;
   liveDeployUrl?: string;
-  deployProvider?: 'github' | 'netlify' | 'replit';
+  deployProvider?: 'github' | 'netlify' | 'replit' | 'render';
 }
 
 export interface MusicHistoryItem {
@@ -139,6 +163,7 @@ export interface UserFeatureAccess {
   aiCommand: boolean;
   aiApp: boolean;
   displayOver: boolean;
+  linuxAi?: boolean;
 }
 
 export interface UserRecord {
@@ -155,8 +180,155 @@ export interface UserRecord {
   balance?: number;
   proExpiresAt?: string;
   proExpiryDate?: string;
+  redeemedTxId?: string;
   deviceId?: string;
   features?: UserFeatureAccess;
+}
+
+export interface AdminTokensConfig {
+  githubPat: string;
+  renderApiKey: string;
+  netlifyToken: string;
+  linuxAiApiKey?: string;
+  linuxAiBaseUrl?: string;
+  linuxAiModel?: string;
+  geminiApiKey?: string;
+  replicateToken?: string;
+  hfToken?: string;
+  agentRouterToken?: string;
+  agentRouterBaseUrl?: string;
+  grokApiKey?: string;
+  disabledProviders?: AiProviderId[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface AdminTokensStatus {
+  hasGithubToken: boolean;
+  githubMasked: string;
+  hasRenderApiKey: boolean;
+  renderMasked: string;
+  hasNetlifyToken: boolean;
+  netlifyMasked: string;
+  hasLinuxAiApiKey: boolean;
+  linuxAiKeyMasked: string;
+  linuxAiBaseUrl: string;
+  linuxAiModel: string;
+  hasGeminiApiKey: boolean;
+  geminiMasked: string;
+  hasReplicateToken: boolean;
+  hasHfToken: boolean;
+  hfMasked?: string;
+  hasAgentRouterToken?: boolean;
+  agentRouterMasked?: string;
+  agentRouterBaseUrl?: string;
+  hasGrokApiKey?: boolean;
+  grokMasked?: string;
+  disabledProviders?: AiProviderId[];
+  activeProviders?: AiProviderId[];
+  updatedAt?: string;
+}
+
+export interface PackagePricingConfig {
+  starter7dBdt: number;
+  starter7dUsd: number;
+  pro30dBdt: number;
+  pro30dUsd: number;
+  lifetimeBdt: number;
+  lifetimeUsd: number;
+}
+
+export interface PaymentGatewayConfig {
+  bkash: string;
+  nagad: string;
+  rocket: string;
+  binancePay: string;
+  instructions: string;
+}
+
+export interface SocialLinksConfig {
+  youtube: string;
+  tiktok: string;
+  telegram: string;
+}
+
+export interface OtaUpdateConfig {
+  versionCode: number;
+  versionName: string;
+  apkUrl: string;
+  releaseNotes: string;
+  forceUpdate: boolean;
+  enabled?: boolean;
+}
+
+export interface PaymentRequestRecord {
+  id: string;
+  uid: string;
+  userEmail: string;
+  userName: string;
+  planId: 'starter_7d' | 'pro_30d' | 'lifetime_elite';
+  planLabel: string;
+  amountLabel: string;
+  method: 'bKash' | 'Nagad' | 'Rocket' | 'Binance/USDT' | 'PayPal';
+  senderAccount: string;
+  trxId: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedBy?: string;
+  reviewedAt?: string;
+  adminNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VipTransactionRecord {
+  id: string;
+  userEmail: string;
+  trxId: string;
+  planId: 'starter_7d' | 'pro_30d' | 'lifetime_elite';
+  proDays: number;
+  createdBy: string;
+  createdAt: string;
+  redeemed: boolean;
+  redeemedByUid?: string;
+  redeemedAt?: string;
+}
+
+export interface SmsTransactionRecord {
+  id: string;
+  trxId: string;
+  amount: number;
+  method: 'bKash' | 'Nagad';
+  sender?: string;
+  recipientNumber?: string;
+  rawMessage?: string;
+  receivedAtMs: number;
+  createdAt: string;
+  used: boolean;
+  verified: boolean;
+  verifiedByUid?: string;
+  verifiedAt?: string;
+  packageId?: 'starter_7d' | 'pro_30d' | 'lifetime_elite';
+  packagePriceBdt?: number;
+}
+
+export interface SmsVerifyResult {
+  ok: boolean;
+  proExpiryDate?: string;
+  planId?: 'starter_7d' | 'pro_30d' | 'lifetime_elite';
+  amount?: number;
+  method?: 'bKash' | 'Nagad';
+  reason?: string;
+}
+
+export interface ConnectedRepoRecord {
+  id: string;
+  ownerUid: string;
+  ownerName: string;
+  ownerEmail: string;
+  repoFullName: string;
+  defaultBranch: string;
+  privateRepo: boolean;
+  updatedAt: string;
 }
 
 export interface SavedMacro {
@@ -374,4 +546,9 @@ export interface StudioState {
   macros: SavedMacro[];
   automationPermissions: AutomationPermissionsState;
   uiVisibility: StudioVisibilityConfig;
+  packagePrices?: PackagePricingConfig;
+  paymentGateway?: PaymentGatewayConfig;
+  socialLinks?: SocialLinksConfig;
+  otaUpdate?: OtaUpdateConfig;
+  sycophancyEnabled?: boolean;
 }

@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Copy, Music, Play, Square, Trash2 } from 'lucide-react';
+import { ArrowLeft, Copy, Music, Play, Square, Terminal, Trash2 } from 'lucide-react';
 import type { MusicHistoryItem } from '../types';
 
 interface MusicHistoryModalProps {
   items: MusicHistoryItem[];
+  canLinuxAi?: boolean;
+  onOpenLinuxAi?: () => void;
   onClose: () => void;
   onCopy: (text: string) => void;
   onDelete: (id: string) => void;
@@ -20,6 +22,8 @@ const SCALE_FREQS: Record<MusicHistoryItem['scale'], number[]> = {
 
 export const MusicHistoryModal: React.FC<MusicHistoryModalProps> = ({
   items,
+  canLinuxAi = false,
+  onOpenLinuxAi,
   onClose,
   onCopy,
   onDelete,
@@ -121,6 +125,34 @@ export const MusicHistoryModal: React.FC<MusicHistoryModalProps> = ({
 
       <div className="flex-1 overflow-y-auto px-4 py-5">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+          {canLinuxAi && onOpenLinuxAi && (
+            <button
+              type="button"
+              onClick={() => {
+                stopPlayback();
+                onClose();
+                onOpenLinuxAi();
+              }}
+              className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-500/40 bg-gradient-to-r from-emerald-500/15 via-cyan-500/10 to-slate-900/20 p-3.5 text-left transition hover:border-emerald-400"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow">
+                  <Terminal className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="text-xs font-extrabold text-emerald-700 dark:text-emerald-300">
+                    Linux AI — BNX AI STUDIO
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Admin-unlocked · AI Command Bot &amp; Direct Terminal / Termux Mode খুলুন
+                  </div>
+                </div>
+              </div>
+              <span className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[10px] font-bold text-white">
+                Open
+              </span>
+            </button>
+          )}
           {items.length === 0 ? (
             <div className="rounded-3xl border border-slate-200 bg-white/90 p-10 text-center dark:border-slate-800 dark:bg-slate-900/85">
               <Music className="mx-auto mb-3 h-9 w-9 text-pink-500" />

@@ -20,3 +20,6 @@
 10. Banned user creating `/users/u1/projects/p2` (Master Gate bypass).
 11. User forging client timestamp `{ createdAt: new Date(0) }` (temporal spoofing).
 12. Oversized 150KB doc ID or 2MB `prompt` string in `/users/u1/projects/...` (resource poisoning).
+13. User claiming `/sms_transactions/tx1` with mismatched amount (e.g., 1 BDT less than `appConfig/global.packagePrices`) or expired (>24h) SMS or already `used == true` transaction.
+14. Non-admin reading/writing `/admin_config/tokens` or deleting fresh/verified `/sms_transactions/*` records.
+

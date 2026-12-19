@@ -20,6 +20,7 @@ import {
   Palette,
   Play,
   Plus,
+  Settings,
   Shield,
   Sparkles,
   Terminal,
@@ -28,9 +29,12 @@ import {
   Volume2,
 } from 'lucide-react';
 import type {
+  AiProviderId,
   AutomationPermissionsState,
   BgThemeId,
+  DetectedAiModel,
   SavedMacro,
+  SocialLinksConfig,
   StudioVisibilityConfig,
   ThemeMode,
   ThinkAnimation,
@@ -41,11 +45,13 @@ import type {
 import {
   BAR_ACCENTS,
   BG_THEMES,
+  DEFAULT_SOCIAL_LINKS,
   DEFAULT_VISIBILITY_CONFIG,
   MODEL_CATALOG,
   THEMES,
   THINK_STYLES,
   autoCorrectModelId,
+  openSocialUrlWithAppFallback,
   validateSafeHttpsUrl,
 } from '../lib/storage';
 import {
@@ -55,7 +61,12 @@ import {
   validateSafeAutomationCommand,
 } from '../lib/automation';
 import { ProcessingCoreOrb } from './ProcessingCoreOrb';
-import { SupportHeadsetIcon } from './BrandIcons';
+import {
+  SupportHeadsetIcon,
+  TelegramVectorIcon,
+  TikTokVectorIcon,
+  YouTubeVectorIcon,
+} from './BrandIcons';
 
 interface SettingsSheetProps {
   user: UserRecord;
@@ -66,6 +77,7 @@ interface SettingsSheetProps {
   hasSecurityPin: boolean;
   lockOnStart?: boolean;
   visibility?: StudioVisibilityConfig;
+  socialLinks?: SocialLinksConfig;
   deviceId: string;
   theme: ThemeMode;
   bgTheme: BgThemeId;
@@ -85,6 +97,8 @@ interface SettingsSheetProps {
   ttsEnabled: boolean;
   notificationsEnabled: boolean;
   enableWebSearch: boolean;
+  sycophancyEnabled?: boolean;
+  canLinuxAi?: boolean;
   notificationPermission: string;
   micPermission: string;
   automationPermissions: AutomationPermissionsState;
@@ -107,6 +121,7 @@ interface SettingsSheetProps {
   onToggleTts: () => void;
   onToggleNotificationsEnabled: () => void;
   onToggleWebSearch: () => void;
+  onToggleSycophancy?: () => void;
   onToggleAmbientShift: () => void;
   onToggleOverlay: () => void;
   onUpdateAutomationPermissions: (next: AutomationPermissionsState) => void;
@@ -114,6 +129,9 @@ interface SettingsSheetProps {
   onDeleteMacro: (macroId: string) => void;
   onRequestNotifications: () => void;
   onRequestMic: () => void;
+  activeModels?: DetectedAiModel[];
+  activeProviders?: AiProviderId[];
+  onRenameProfile?: (newName: string) => Promise<void> | void;
   onRefreshSecurityStatus?: () => Promise<void>;
   onLockApp?: () => void;
   onClearAllMemory: () => void;
@@ -121,6 +139,7 @@ interface SettingsSheetProps {
   onOpenAdmin: () => void;
   onOpenSupportHub: () => void;
   onOpenDeveloperOption: () => void;
+  onOpenLinuxAi?: () => void;
   onOpenGithubImport: () => void;
   onOpenGithubPublish: () => void;
   onOpenMailbox: () => void;
@@ -137,6 +156,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   hasSecurityPin,
   lockOnStart = true,
   visibility = DEFAULT_VISIBILITY_CONFIG,
+  socialLinks,
   deviceId,
   theme,
   bgTheme,
@@ -144,6 +164,9 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   bgPhotoData,
   bgOpacity,
   selectedModel,
+  activeModels = [],
+  activeProviders = [],
+  onRenameProfile,
   think,
   bar,
   ambientColorShift,
@@ -156,6 +179,8 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   ttsEnabled,
   notificationsEnabled,
   enableWebSearch,
+  sycophancyEnabled = false,
+  canLinuxAi = false,
   notificationPermission,
   micPermission,
   automationPermissions,
@@ -178,6 +203,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   onToggleTts,
   onToggleNotificationsEnabled,
   onToggleWebSearch,
+  onToggleSycophancy,
   onToggleAmbientShift,
   onToggleOverlay,
   onUpdateAutomationPermissions,
@@ -192,6 +218,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   onOpenAdmin,
   onOpenSupportHub,
   onOpenDeveloperOption,
+  onOpenLinuxAi,
   onOpenGithubImport,
   onOpenGithubPublish,
   onOpenMailbox,
@@ -229,6 +256,14 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   }, []);
 
   const modelCheck = autoCorrectModelId(customModelInput);
+
+  const [profileGearOpen, setProfileGearOpen] = useState(false);
+  const [profileGearTab, setProfileGearTab] = useState<'pin' | 'rename' | 'models'>('models');
+  const [renameDraft, setRenameDraft] = useState(user.displayName);
+
+  useEffect(() => {
+    setRenameDraft(user.displayName);
+  }, [user.displayName]);
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -274,7 +309,20 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       <div className="flex-1 overflow-y-auto px-4 py-4">
         <div className="mx-auto flex w-full max-w-2xl flex-col gap-3.5">
           {/* Profile Card */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900/85">
+          <div className="relative rounded-2xl border border-slate-200 bg-white p-4 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900/85">
+            <button
+              type="button"
+              onClick={() => setProfileGearOpen((v) => !v)}
+              aria-label="Profile Settings Menu"
+              title="Pin, Rename & Active Models"
+              className={`absolute top-3 right-3 flex h-11 w-11 items-center justify-center rounded-xl border transition ${
+                profileGearOpen
+                  ? 'border-cyan-500 bg-cyan-500/15 text-cyan-500'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+              }`}
+            >
+              <Settings className="h-4 w-4" />
+            </button>
             <img
               src="/app-icon.jpg"
               alt="BNX AI STUDIO"
@@ -285,6 +333,148 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             <div className="mt-1.5 font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
               {isAdmin ? 'MASTER ADMIN' : isProActive ? 'PRO VIP' : 'FREE TIER'} · Quota {user.dailyCount}/{user.dailyLimit} · Balance {user.balance ?? 500}
             </div>
+
+            {profileGearOpen && (
+              <div className="mt-3.5 rounded-2xl border border-cyan-500/35 bg-slate-50 p-3 text-left dark:bg-slate-950/85">
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">
+                    Profile Quick Actions
+                  </div>
+                  <div className="flex gap-1">
+                    {(
+                      [
+                        { id: 'pin', label: 'Pin' },
+                        { id: 'rename', label: 'Rename' },
+                        { id: 'models', label: `Models (${activeModels.length})` },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setProfileGearTab(tab.id)}
+                        className={`min-h-[34px] rounded-xl px-3 text-[11px] font-bold transition ${
+                          profileGearTab === tab.id
+                            ? 'bg-cyan-600 text-white'
+                            : 'border border-slate-300 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {profileGearTab === 'pin' && (
+                  <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold">Security PIN Protection</span>
+                      <span className={hasSecurityPin ? 'font-bold text-emerald-500' : 'text-amber-500'}>
+                        {hasSecurityPin ? 'Active' : 'Not Set'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {hasSecurityPin && onLockApp && (
+                        <button
+                          type="button"
+                          onClick={onLockApp}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-amber-600 px-3 text-xs font-bold text-white"
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                          Lock App Now
+                        </button>
+                      )}
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={onOpenAdmin}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-3 text-xs font-bold text-cyan-600 dark:text-cyan-300"
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                          Configure PIN in Admin Console
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {profileGearTab === 'rename' && (
+                  <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      Update Display Name
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        placeholder="Enter your name"
+                        maxLength={80}
+                        className="min-h-[40px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const clean = renameDraft.trim();
+                          if (!clean) {
+                            onToast('নাম খালি রাখা যাবে না।');
+                            return;
+                          }
+                          if (onRenameProfile) void onRenameProfile(clean);
+                        }}
+                        className="min-h-[40px] rounded-xl bg-cyan-600 px-3.5 text-xs font-bold text-white hover:bg-cyan-500"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {profileGearTab === 'models' && (
+                  <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900">
+                    <div className="flex items-center justify-between px-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      <span>Active Token Models ({activeProviders.length} provider(s))</span>
+                      <span className="font-mono text-cyan-600 dark:text-cyan-400">{selectedModel}</span>
+                    </div>
+                    {activeModels.length === 0 ? (
+                      <div className="p-2 text-xs text-amber-600 dark:text-amber-300">
+                        কোনো সক্রিয় API Token পাওয়া যায়নি। Admin Console &gt; API Vault থেকে টোকেন যোগ করুন।
+                      </div>
+                    ) : (
+                      <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
+                        {activeModels.map((m) => {
+                          const active = selectedModel === m.id;
+                          return (
+                            <button
+                              key={`gear-model-${m.provider}-${m.id}`}
+                              type="button"
+                              onClick={() => {
+                                onSetSelectedModel(m.id);
+                                setCustomModelInput(m.id);
+                                onToast(`Switched to ${m.providerLabel}: ${m.id}`);
+                              }}
+                              className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-left text-xs transition ${
+                                active
+                                  ? 'border-cyan-500 bg-cyan-500/12 font-bold text-cyan-700 dark:text-cyan-300'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-cyan-400 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate font-semibold">{m.label}</div>
+                                <div className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                                  {m.providerLabel} · {m.id}
+                                </div>
+                              </div>
+                              <span className="shrink-0 font-mono text-[10px] uppercase">
+                                {active ? 'Active' : 'Use'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             <div className="mt-1 flex flex-wrap items-center justify-center gap-2 font-mono text-[10px] text-slate-500 dark:text-slate-400">
               <span>Device: {deviceId}</span>
               {user.proExpiresAt && (
@@ -330,6 +520,92 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 Sign Out
               </button>
             </div>
+
+            <div className="mt-3.5 rounded-2xl border border-slate-200/80 bg-slate-50/90 p-3 text-left dark:border-slate-800 dark:bg-slate-950/60">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Globe className="h-4 w-4 text-cyan-500" />
+                  <div>
+                    <div className="text-xs font-bold">Language · ভাষা</div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      AI উত্তর ও ভয়েস অটো-ডিটেক্ট বা নির্দিষ্ট ভাষা নির্বাচন করুন
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {[
+                  { id: 'auto' as const, label: 'Auto-Detect' },
+                  { id: 'bn-BD' as const, label: 'বাংলা (BN)' },
+                  { id: 'en-US' as const, label: 'English (EN)' },
+                ].map((l) => (
+                  <button
+                    key={`profile-lang-${l.id}`}
+                    type="button"
+                    onClick={() => {
+                      onSetVoiceLanguage(l.id);
+                      onToast(`Language: ${l.label}`);
+                    }}
+                    className={`min-h-[34px] rounded-xl px-2 text-[11px] font-bold transition ${
+                      voiceLanguage === l.id
+                        ? 'bg-cyan-600 text-white shadow-sm'
+                        : 'border border-slate-300 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {l.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {(isAdmin || visibility.showSocialLinks) && (
+              <div className="mt-3.5 border-t border-slate-200/80 pt-3 dark:border-slate-800">
+                <div className="mb-2 text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                  Official Creator Channels &amp; Support
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openSocialUrlWithAppFallback(
+                        'youtube',
+                        socialLinks?.youtube || DEFAULT_SOCIAL_LINKS.youtube
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-xs font-bold text-rose-600 transition hover:scale-[1.02] dark:text-rose-300"
+                  >
+                    <YouTubeVectorIcon className="h-4 w-4" />
+                    YouTube
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openSocialUrlWithAppFallback(
+                        'tiktok',
+                        socialLinks?.tiktok || DEFAULT_SOCIAL_LINKS.tiktok
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-fuchsia-500/35 bg-slate-900 px-3 py-1.5 text-xs font-bold text-white transition hover:scale-[1.02]"
+                  >
+                    <TikTokVectorIcon className="h-4 w-4" />
+                    TikTok
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openSocialUrlWithAppFallback(
+                        'telegram',
+                        socialLinks?.telegram || DEFAULT_SOCIAL_LINKS.telegram
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/35 bg-sky-500/10 px-3 py-1.5 text-xs font-bold text-sky-600 transition hover:scale-[1.02] dark:text-sky-300"
+                  >
+                    <TelegramVectorIcon className="h-4 w-4" />
+                    Telegram
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Unhidden Pro Workspace: Support Hub, Developer Option, GitHub Sync & Mailbox */}
@@ -388,6 +664,26 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   </div>
                 </div>
               </button>
+
+              {canLinuxAi && onOpenLinuxAi && (
+                <button
+                  type="button"
+                  onClick={onOpenLinuxAi}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 text-left transition hover:border-emerald-400"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow">
+                      <Terminal className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold">Linux AI Workspace</div>
+                      <div className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                        Unlocked · Command Bot &amp; Termux
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -713,12 +1009,13 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 <div>
                   <div className="text-xs font-bold">Voice &amp; Speech Language</div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    ভয়েস ইনপুট ও TTS ভাষা নির্বাচন
+                    অটো-ডিটেক্ট, বাংলা বা ইংরেজি ভয়েস ইনপুট ও TTS ভাষা
                   </div>
                 </div>
               </div>
-              <div className="flex gap-1.5">
+              <div className="flex flex-wrap gap-1.5">
                 {[
+                  { id: 'auto' as const, label: 'Auto-Detect' },
                   { id: 'bn-BD' as const, label: 'বাংলা (BN)' },
                   { id: 'en-US' as const, label: 'English (EN)' },
                 ].map((l) => (
@@ -787,6 +1084,33 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               </button>
             </div>
 
+            {onToggleSycophancy && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-3 dark:border-indigo-500/30 dark:bg-slate-950/60">
+                <div className="flex items-center gap-3">
+                  <Shield className="h-4 w-4 text-indigo-500" />
+                  <div>
+                    <div className="text-xs font-bold">
+                      Sycophancy / Enthusiastic Praise Mode
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      চালু থাকলে AI অতিরিক্ত উৎসাহ, প্রশংসা ও সম্মতিসহ উত্তর দেবে; বন্ধ থাকলে স্বাভাবিক তথ্যনির্ভর উত্তর দেবে
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onToggleSycophancy}
+                  className={`min-h-[32px] rounded-xl px-3.5 text-xs font-bold ${
+                    sycophancyEnabled
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'border border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {sycophancyEnabled ? 'Sycophancy On' : 'Standard'}
+                </button>
+              </div>
+            )}
+
             <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
               <div className="flex items-center gap-3">
                 <Bell className="h-4 w-4 text-amber-500" />
@@ -841,11 +1165,22 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             </div>
 
             <div className="space-y-2">
-              {MODEL_CATALOG.slice(0, 6).map((m) => {
+              {(activeModels.length > 0
+                ? activeModels
+                : MODEL_CATALOG.slice(0, 6).map((m) => ({
+                    id: m.id,
+                    label: m.label,
+                    provider: 'gemini' as const,
+                    providerLabel: 'Gemini API',
+                    capabilities: ['text', 'code'] as Array<'text' | 'code'>,
+                    bestFor: m.bestFor,
+                    tier: m.tier,
+                  }))
+              ).map((m) => {
                 const active = selectedModel === m.id;
                 return (
                   <button
-                    key={m.id}
+                    key={`${m.provider}-${m.id}`}
                     type="button"
                     onClick={() => {
                       onSetSelectedModel(m.id);
@@ -859,10 +1194,10 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
                         <span>{m.label}</span>
                         <span className="font-mono text-[10px] text-cyan-600 dark:text-cyan-400">
-                          {m.era} · {m.tier}
+                          {m.providerLabel} · {m.tier}
                         </span>
                       </div>
                       <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">

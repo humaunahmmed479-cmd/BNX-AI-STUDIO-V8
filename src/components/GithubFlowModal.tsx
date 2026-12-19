@@ -12,9 +12,14 @@ import {
   X,
 } from 'lucide-react';
 import type { GithubRepoSummary } from '../types';
+import { listUserConnectedRepos } from '../lib/firebase';
 
 interface GithubFlowModalProps {
   initialMode: 'import' | 'publish';
+  isAdmin?: boolean;
+  userUid?: string;
+  userEmail?: string;
+  userName?: string;
   developerToken: string;
   hasDeveloperAccess: boolean;
   defaultRepoSlug?: string;
@@ -35,6 +40,10 @@ interface GithubFlowModalProps {
 
 export const GithubFlowModal: React.FC<GithubFlowModalProps> = ({
   initialMode,
+  isAdmin = false,
+  userUid = '',
+  userEmail = '',
+  userName = '',
   developerToken,
   hasDeveloperAccess,
   defaultRepoSlug = '',
@@ -89,20 +98,56 @@ export const GithubFlowModal: React.FC<GithubFlowModalProps> = ({
     setLoadingRepos(true);
     setErrorMsg('');
     try {
-      const resp = await fetch('/api/github/repos', {
-        headers: hasDeveloperAccess && developerToken.trim()
-          ? { 'X-User-Github-Token': developerToken.trim() }
-          : undefined,
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
+      const hasUserPat = Boolean(hasDeveloperAccess && developerToken.trim());
+      const qs = new URLSearchParams();
+      if (isAdmin && userEmail && userUid) {
+        qs.set('adminEmail', userEmail);
+        qs.set('adminUid', userUid);
+      }
+      const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+
+      const [apiResult, savedUserRepos] = await Promise.all([
+        fetch(`/api/github/repos${queryStr}`, {
+          headers: hasUserPat ? { 'X-User-Github-Token': developerToken.trim() } : undefined,
+        })
+          .then(async (r) => ({ ok: r.ok, status: r.status, data: await r.json() }))
+          .catch(() => ({ ok: false, status: 500, data: {} as Record<string, unknown> })),
+        userUid ? listUserConnectedRepos(userUid).catch(() => []) : Promise.resolve([]),
+      ]);
+
+      const merged = new Map<string, GithubRepoSummary>();
+      if (apiResult.ok && Array.isArray(apiResult.data.repos)) {
+        for (const r of apiResult.data.repos as GithubRepoSummary[]) {
+          merged.set(r.fullName, r);
+        }
+      }
+      for (const sr of savedUserRepos) {
+        if (!merged.has(sr.repoFullName)) {
+          merged.set(sr.repoFullName, {
+            fullName: sr.repoFullName,
+            name: sr.repoFullName.split('/').pop() || sr.repoFullName,
+            private: sr.privateRepo,
+            defaultBranch: sr.defaultBranch || 'main',
+            htmlUrl: `https://github.com/${sr.repoFullName}`,
+            updatedAt: sr.updatedAt,
+          });
+        }
+      }
+
+      if (!apiResult.ok && savedUserRepos.length === 0) {
         setTokenSource('none');
         setRepos([]);
-        setErrorMsg(data.error || `HTTP ${resp.status}`);
+        setErrorMsg(String(apiResult.data?.error || `HTTP ${apiResult.status}`));
         return;
       }
-      setTokenSource(data.tokenSource || 'central_server');
-      setRepos(Array.isArray(data.repos) ? data.repos : []);
+
+      setTokenSource(
+        String(
+          apiResult.data?.tokenSource ||
+            (savedUserRepos.length > 0 ? 'user_connected' : 'none')
+        )
+      );
+      setRepos(Array.from(merged.values()));
     } catch (err: unknown) {
       setTokenSource('none');
       setErrorMsg(err instanceof Error ? err.message : 'রিপোজিটরি তালিকা আনা যায়নি।');
@@ -114,7 +159,7 @@ export const GithubFlowModal: React.FC<GithubFlowModalProps> = ({
   useEffect(() => {
     void fetchRepos();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [developerToken]);
+  }, [developerToken, userUid, isAdmin]);
 
   const handleImport = async () => {
     const clean = importRepoInput.trim();
@@ -210,15 +255,17 @@ export const GithubFlowModal: React.FC<GithubFlowModalProps> = ({
                 GitHub Project Sync &amp; Publisher
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Token Scope:{' '}
+                {userName ? `${userName} · ` : ''}Scope:{' '}
                 <span className="font-mono font-semibold text-cyan-500">
                   {tokenSource === 'developer_session'
                     ? 'Developer Session Token'
                     : tokenSource === 'central_server'
-                    ? 'Central Server Token'
+                    ? 'Admin Central Token'
+                    : tokenSource === 'user_connected'
+                    ? 'Your Connected Repos'
                     : tokenSource === 'checking'
                     ? 'Checking…'
-                    : 'Not Connected'}
+                    : 'Connect Dev Token or owner/repo'}
                 </span>
               </p>
             </div>

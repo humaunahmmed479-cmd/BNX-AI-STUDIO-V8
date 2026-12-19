@@ -8,10 +8,43 @@ export interface DualModeDetection {
   deepLink?: string;
 }
 
+export interface TermuxBridgeStatus {
+  nativeBridgeAvailable: boolean;
+  installed: boolean;
+  hasRunCommandPermission: boolean;
+  accessibility: boolean;
+  overlay: boolean;
+}
+
+export interface TermuxRunResult {
+  ok: boolean;
+  method: 'termux-service' | 'termux-launch' | 'clipboard-sandbox';
+  message: string;
+}
+
+export interface PendingSharePayload {
+  text?: string;
+  subject?: string;
+  images?: Array<{ name?: string; mimeType?: string; dataUrl?: string }>;
+}
+
 export interface BnxNativeBridge {
+  requestNotifications?: () => void;
+  notify?: (title: string, message: string) => void;
+  openFolderPicker?: () => void;
+  stageCacheArtifact?: (filename: string, text: string) => string;
   getPermissionStatus?: () => string;
   openAccessibilitySettings?: () => void;
   requestOverlaySettings?: () => void;
+  requestOverlayBubble?: () => string;
+  startFloatingVoiceOverlay?: () => string;
+  consumePendingSharePayload?: () => string;
+  checkTermuxBridgeStatus?: () => string;
+  runTermuxCommand?: (command: string, workdir?: string) => string;
+  configureVoiceAudioFocus?: (enable: boolean) => boolean;
+  speakNativeTts?: (text: string, lang: string, rate: number, pitch: number) => boolean;
+  startNativeSpeech?: (lang: string) => boolean;
+  stopNativeSpeech?: () => boolean;
   executeAppAction?: (payloadJson: string) => string;
 }
 
@@ -234,3 +267,115 @@ export async function executeAppAutomation(
     message: `${targetApp}-এর জন্য কমান্ড ক্লিপবোর্ডে কপি হয়েছে। অ্যাপ ওপেন করে পেস্ট করুন (অ্যান্ড্রয়েড APK বিল্ডে সরাসরি Intent + Accessibility কাজ করবে)।`,
   };
 }
+
+export function getTermuxBridgeStatus(): TermuxBridgeStatus {
+  const bridge = getNativeAutomationBridge();
+  if (!bridge) {
+    return {
+      nativeBridgeAvailable: false,
+      installed: false,
+      hasRunCommandPermission: false,
+      accessibility: false,
+      overlay: false,
+    };
+  }
+  try {
+    if (bridge.checkTermuxBridgeStatus) {
+      const parsed = JSON.parse(bridge.checkTermuxBridgeStatus()) as Partial<TermuxBridgeStatus>;
+      return {
+        nativeBridgeAvailable: true,
+        installed: Boolean(parsed.installed),
+        hasRunCommandPermission: Boolean(parsed.hasRunCommandPermission),
+        accessibility: Boolean(parsed.accessibility),
+        overlay: Boolean(parsed.overlay),
+      };
+    }
+    const perm = readNativePermissionStatus({
+      accessibility: false,
+      overlay: false,
+      intentLauncher: true,
+    });
+    return {
+      nativeBridgeAvailable: true,
+      installed: false,
+      hasRunCommandPermission: false,
+      accessibility: perm.accessibility,
+      overlay: perm.overlay,
+    };
+  } catch {
+    return {
+      nativeBridgeAvailable: true,
+      installed: false,
+      hasRunCommandPermission: false,
+      accessibility: false,
+      overlay: false,
+    };
+  }
+}
+
+export async function executeTermuxBridgeCommand(
+  command: string,
+  workdir = '/data/data/com.termux/files/home'
+): Promise<TermuxRunResult> {
+  const clean = (command || '').trim();
+  const safety = validateSafeAutomationCommand(clean);
+  if (!safety.safe) {
+    return {
+      ok: false,
+      method: 'clipboard-sandbox',
+      message: safety.reason || 'নিরাপত্তা নীতিমালায় কমান্ডটি ব্লক করা হয়েছে।',
+    };
+  }
+
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      await navigator.clipboard.writeText(clean).catch(() => {});
+    }
+  } catch {
+    // ignore clipboard fallback error
+  }
+
+  const bridge = getNativeAutomationBridge();
+  if (bridge?.runTermuxCommand) {
+    try {
+      const raw = bridge.runTermuxCommand(clean, workdir);
+      const parsed = JSON.parse(raw) as {
+        ok?: boolean;
+        method?: TermuxRunResult['method'];
+        message?: string;
+      };
+      return {
+        ok: Boolean(parsed.ok),
+        method: parsed.method || 'termux-launch',
+        message:
+          parsed.message ||
+          (parsed.ok
+            ? 'Termux-এ কমান্ড পাঠানো হয়েছে।'
+            : 'Termux অ্যাপ পাওয়া যায়নি; কমান্ড ক্লিপবোর্ডে কপি করা হয়েছে।'),
+      };
+    } catch {
+      // fall through
+    }
+  }
+
+  if (bridge?.executeAppAction) {
+    try {
+      const res = await executeAppAutomation('Termux', clean);
+      return {
+        ok: res.ok,
+        method: res.via === 'native-accessibility' ? 'termux-launch' : 'clipboard-sandbox',
+        message: res.message,
+      };
+    } catch {
+      // fall through
+    }
+  }
+
+  return {
+    ok: true,
+    method: 'clipboard-sandbox',
+    message:
+      'ওয়েব স্যান্ডবক্স মোড: কমান্ড ক্লিপবোর্ডে কপি হয়েছে। অ্যান্ড্রয়েড APK বিল্ডে সরাসরি Termux RUN_COMMAND ব্রিজ দিয়ে এক্সিকিউট হবে।',
+  };
+}
+

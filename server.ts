@@ -15,14 +15,78 @@ import {
 
 const PORT = Number(process.env.PORT) || 3000;
 const APK_CACHE_DIR = path.join(os.tmpdir(), 'bnx-apk-cache');
-const CENTRAL_GITHUB_CONFIG_PATH = path.join(APK_CACHE_DIR, 'central-github.json');
-const SECURITY_VAULT_PATH = path.join(APK_CACHE_DIR, 'security-vault.json');
-const VISIBILITY_CONFIG_PATH = path.join(APK_CACHE_DIR, 'ui-visibility.json');
-const BANNED_DEVICES_PATH = path.join(APK_CACHE_DIR, 'banned-devices.json');
-const SERVER_PEPPER_PATH = path.join(APK_CACHE_DIR, '.server-pepper');
+const PERSISTENT_DATA_DIR = path.resolve(process.cwd(), '.bnx_data');
+const CENTRAL_GITHUB_CONFIG_PATH = path.join(PERSISTENT_DATA_DIR, 'central-github.json');
+const SECURITY_VAULT_PATH = path.join(PERSISTENT_DATA_DIR, 'security-vault.json');
+const VISIBILITY_CONFIG_PATH = path.join(PERSISTENT_DATA_DIR, 'ui-visibility.json');
+const BANNED_DEVICES_PATH = path.join(PERSISTENT_DATA_DIR, 'banned-devices.json');
+const ADMIN_TOKENS_VAULT_PATH = path.join(PERSISTENT_DATA_DIR, 'admin-tokens-vault.enc.json');
+const SERVER_PEPPER_PATH = path.join(PERSISTENT_DATA_DIR, '.server-pepper');
 const OWNER_EMAIL = 'humaunahmmed479@gmail.com';
 const ADMIN_UIDS = new Set(['93lr1QcLReRxc2FhFxj92NzgpA32', 'xwGzx5lGHuV1q2dzjstcdeap3U23']);
 let cachedGithubOwner: string | null = null;
+
+interface FirebaseAppletConfig {
+  apiKey?: string;
+  projectId?: string;
+  firestoreDatabaseId?: string;
+}
+
+const FIREBASE_APPLET_CONFIG: FirebaseAppletConfig = (() => {
+  try {
+    const raw = fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8');
+    return JSON.parse(raw) as FirebaseAppletConfig;
+  } catch {
+    return {};
+  }
+})();
+
+type AiProviderId = 'gemini' | 'agentrouter' | 'grok' | 'hf';
+
+interface DetectedAiModelServer {
+  id: string;
+  label: string;
+  provider: AiProviderId;
+  providerLabel: string;
+  capabilities: Array<'text' | 'code' | 'image' | 'audio' | 'video' | 'multimodal'>;
+  bestFor: string;
+  tier: 'Free' | 'Pro';
+}
+
+interface AdminTokensVaultPayload {
+  githubToken: string;
+  renderApiKey: string;
+  netlifyToken: string;
+  linuxAiApiKey: string;
+  linuxAiBaseUrl: string;
+  linuxAiModel: string;
+  geminiApiKey: string;
+  replicateToken: string;
+  hfToken: string;
+  agentRouterToken: string;
+  agentRouterBaseUrl: string;
+  grokApiKey: string;
+  disabledProviders: AiProviderId[];
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+const DEFAULT_TOKENS_VAULT_PAYLOAD: AdminTokensVaultPayload = {
+  githubToken: '',
+  renderApiKey: '',
+  netlifyToken: '',
+  linuxAiApiKey: '',
+  linuxAiBaseUrl: 'https://api.openai.com/v1',
+  linuxAiModel: 'gpt-4o-mini',
+  geminiApiKey: '',
+  replicateToken: '',
+  hfToken: '',
+  agentRouterToken: '',
+  agentRouterBaseUrl: 'https://agentrouter.org/v1',
+  grokApiKey: '',
+  disabledProviders: [],
+  updatedAt: '',
+};
 
 const ALLOWED_MODELS = new Set([
   'gemini-4-hydrogen',
@@ -43,10 +107,43 @@ function ensureCacheDir(): void {
   if (!fs.existsSync(APK_CACHE_DIR)) {
     fs.mkdirSync(APK_CACHE_DIR, { recursive: true });
   }
+  if (!fs.existsSync(PERSISTENT_DATA_DIR)) {
+    fs.mkdirSync(PERSISTENT_DATA_DIR, { recursive: true });
+  }
+  const filesToMigrate = [
+    '.server-pepper',
+    'admin-tokens-vault.enc.json',
+    'central-github.json',
+    'security-vault.json',
+    'ui-visibility.json',
+    'banned-devices.json',
+  ];
+  for (const fname of filesToMigrate) {
+    const legacy = path.join(APK_CACHE_DIR, fname);
+    const target = path.join(PERSISTENT_DATA_DIR, fname);
+    if (!fs.existsSync(target) && fs.existsSync(legacy)) {
+      try {
+        fs.copyFileSync(legacy, target);
+      } catch {
+        // non-fatal migration error
+      }
+    }
+  }
+}
+
+function isProviderDisabled(provider: AiProviderId): boolean {
+  const vault = readAdminTokensVault();
+  return Array.isArray(vault.disabledProviders) && vault.disabledProviders.includes(provider);
+}
+
+function getGeminiApiKey(): string {
+  if (isProviderDisabled('gemini')) return '';
+  const vault = readAdminTokensVault();
+  return (vault.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
 }
 
 function createAiClient() {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const apiKey = getGeminiApiKey();
   if (!apiKey) {
     return null;
   }
@@ -61,7 +158,7 @@ function createAiClient() {
 }
 
 function createTtsClient() {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const apiKey = getGeminiApiKey();
   if (!apiKey) {
     return null;
   }
@@ -269,7 +366,28 @@ function needsWebGrounding(prompt: string): boolean {
 }
 
 const FAST_CHAT_SYSTEM_PROMPT =
-  'তুমি BNX AI STUDIO-র সুপারফাস্ট সহকারী। ব্যবহারকারীর ভাষায় (বাংলা বা English) সংক্ষিপ্ত, স্বাভাবিক ও সরাসরি উত্তর দাও।';
+  'You are BNX AI STUDIO Superfast Assistant. CRITICAL LANGUAGE RULE: Automatically detect the user message language. If the user writes in English, reply strictly in English ONLY (no Bengali words). If the user writes in Bengali (বাংলা), reply naturally in Bengali. Keep answers concise, natural, and direct.';
+
+function buildBilingualSystemInstruction(
+  baseInstruction: string | undefined,
+  prompt: string,
+  responseLanguage?: unknown
+): string | undefined {
+  const pref = typeof responseLanguage === 'string' ? responseLanguage : 'auto';
+  const hasBengali = /[\u0980-\u09FF]/.test(prompt);
+  const effectiveLang: 'bn-BD' | 'en-US' =
+    pref === 'en-US' ? 'en-US' : pref === 'bn-BD' ? 'bn-BD' : hasBengali ? 'bn-BD' : 'en-US';
+
+  const langPolicy =
+    effectiveLang === 'en-US'
+      ? '[LANGUAGE POLICY — STRICT]: The user is communicating in English (or selected English). Respond clearly, naturally, and strictly in English ONLY unless the user explicitly asks to translate or write in another language.'
+      : '[LANGUAGE POLICY — STRICT]: ব্যবহারকারীর ভাষা বাংলা (বা বাংলা নির্বাচিত)। স্পষ্ট, স্বাভাবিক ও নির্ভুল বাংলায় উত্তর দাও।';
+
+  if (typeof baseInstruction === 'string' && baseInstruction.trim()) {
+    return `${baseInstruction.trim()}\n\n${langPolicy}`;
+  }
+  return langPolicy;
+}
 
 function isUnsafePrompt(prompt: string): string | null {
   const lower = prompt.toLowerCase();
@@ -386,7 +504,65 @@ function parseRepoSlug(rawRepo: unknown): { owner: string; repo: string; full: s
 }
 
 function getGithubToken(): string {
-  return (process.env.GITHUB_TOKEN_APK || '').trim();
+  const vault = readAdminTokensVault();
+  return (vault.githubToken || process.env.GITHUB_TOKEN_APK || '').trim();
+}
+
+function getNetlifyServerToken(): string {
+  const vault = readAdminTokensVault();
+  return (vault.netlifyToken || process.env.NETLIFY_AUTH_TOKEN || '').trim();
+}
+
+function getRenderServerKey(): string {
+  const vault = readAdminTokensVault();
+  return (vault.renderApiKey || process.env.RENDER_API_KEY || '').trim();
+}
+
+function getReplicateServerToken(): string {
+  const vault = readAdminTokensVault();
+  return (vault.replicateToken || process.env.REPLICATE_API_TOKEN || '').trim();
+}
+
+function getHfServerToken(): string {
+  if (isProviderDisabled('hf')) return '';
+  const vault = readAdminTokensVault();
+  return (vault.hfToken || process.env.HF_TOKEN || '').trim();
+}
+
+function getAgentRouterConfig(): { token: string; baseUrl: string } {
+  if (isProviderDisabled('agentrouter')) {
+    return { token: '', baseUrl: 'https://agentrouter.org/v1' };
+  }
+  const vault = readAdminTokensVault();
+  return {
+    token: (vault.agentRouterToken || process.env.AGENTROUTER_API_KEY || '').trim(),
+    baseUrl: (vault.agentRouterBaseUrl || 'https://agentrouter.org/v1').trim().replace(/\/+$/, ''),
+  };
+}
+
+function getGrokApiKey(): string {
+  if (isProviderDisabled('grok')) return '';
+  const vault = readAdminTokensVault();
+  return (vault.grokApiKey || process.env.XAI_API_KEY || process.env.GROK_API_KEY || '').trim();
+}
+
+function getActiveProviderIds(): AiProviderId[] {
+  const active: AiProviderId[] = [];
+  if (getGeminiApiKey()) active.push('gemini');
+  if (getAgentRouterConfig().token) active.push('agentrouter');
+  if (getGrokApiKey()) active.push('grok');
+  if (getHfServerToken()) active.push('hf');
+  return active;
+}
+
+function getLinuxAiServerConfig(): { apiKey: string; baseUrl: string; model: string } {
+  const vault = readAdminTokensVault();
+  // STRICT: Never fall back to GEMINI_API_KEY — isolated dedicated Linux AI API only
+  return {
+    apiKey: (vault.linuxAiApiKey || process.env.LINUX_AI_API_KEY || '').trim(),
+    baseUrl: (vault.linuxAiBaseUrl || process.env.LINUX_AI_BASE_URL || 'https://api.openai.com/v1').trim(),
+    model: (vault.linuxAiModel || process.env.LINUX_AI_MODEL || 'gpt-4o-mini').trim(),
+  };
 }
 
 function isAdminCaller(email?: unknown, uid?: unknown): boolean {
@@ -489,8 +665,13 @@ function redactSecrets(text: string): string {
   return text
     .replace(/gh[pousr]_[A-Za-z0-9_]+/g, '[REDACTED_GITHUB_TOKEN]')
     .replace(/nfp_[A-Za-z0-9_]+/g, '[REDACTED_NETLIFY_TOKEN]')
+    .replace(/rnd_[A-Za-z0-9_]+/g, '[REDACTED_RENDER_TOKEN]')
+    .replace(/hf_[A-Za-z0-9_]+/g, '[REDACTED_HF_TOKEN]')
+    .replace(/r8_[A-Za-z0-9_]+/g, '[REDACTED_REPLICATE_TOKEN]')
+    .replace(/sk-[A-Za-z0-9_-]{16,}/g, '[REDACTED_API_KEY]')
     .replace(/replit_[A-Za-z0-9_-]+/g, '[REDACTED_REPLIT_TOKEN]')
-    .replace(/AIza[0-9A-Za-z\-_]{20,}/g, '[REDACTED_KEY]');
+    .replace(/AIza[0-9A-Za-z\-_]{20,}/g, '[REDACTED_KEY]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]{16,}/gi, 'Bearer [REDACTED_TOKEN]');
 }
 
 interface ServerVisibilityConfig {
@@ -641,6 +822,575 @@ function encryptSecretBlob(plain: string): string {
   const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+function decryptSecretBlob(blob: string): string | null {
+  try {
+    const parts = blob.split(':');
+    if (parts.length !== 3) return null;
+    const [ivHex, tagHex, dataHex] = parts;
+    const key = getServerPepper();
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(dataHex, 'hex')),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+let cachedTokensVault: AdminTokensVaultPayload | null = null;
+
+function readAdminTokensVault(): AdminTokensVaultPayload {
+  if (cachedTokensVault) return cachedTokensVault;
+  try {
+    if (fs.existsSync(ADMIN_TOKENS_VAULT_PATH)) {
+      const wrapper = JSON.parse(fs.readFileSync(ADMIN_TOKENS_VAULT_PATH, 'utf8')) as {
+        blob?: string;
+      };
+      if (wrapper?.blob) {
+        const plain = decryptSecretBlob(wrapper.blob);
+        if (plain) {
+          const parsed = JSON.parse(plain) as Partial<AdminTokensVaultPayload>;
+          cachedTokensVault = {
+            ...DEFAULT_TOKENS_VAULT_PAYLOAD,
+            ...parsed,
+          };
+          return cachedTokensVault;
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt vault file and fall back to env
+  }
+  return { ...DEFAULT_TOKENS_VAULT_PAYLOAD };
+}
+
+function writeAdminTokensVault(next: AdminTokensVaultPayload): void {
+  ensureCacheDir();
+  cachedTokensVault = next;
+  const blob = encryptSecretBlob(JSON.stringify(next));
+  fs.writeFileSync(
+    ADMIN_TOKENS_VAULT_PATH,
+    JSON.stringify({ v: 1, updatedAt: next.updatedAt, blob }, null, 2),
+    { encoding: 'utf8', mode: 0o600 }
+  );
+}
+
+function maskSecretToken(token: string): string {
+  const clean = token.trim();
+  if (!clean) return '';
+  if (clean.length <= 8) return '••••••••';
+  return `${clean.slice(0, 4)}••••${clean.slice(-4)}`;
+}
+
+let cachedModelsDiscovery: { expiresAt: number; payload: { activeProviders: AiProviderId[]; models: DetectedAiModelServer[]; activeProvider: AiProviderId | null; activeModel: string; updatedAt: string } } | null = null;
+
+function invalidateModelsDiscoveryCache(): void {
+  cachedModelsDiscovery = null;
+}
+
+async function fetchJsonWithTimeout(url: string, headers: Record<string, string>, timeoutMs = 4200): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { headers, signal: controller.signal });
+    if (!resp.ok) return null;
+    return await resp.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function discoverActiveModelsAndProviders(forceRefresh = false): Promise<{
+  activeProviders: AiProviderId[];
+  models: DetectedAiModelServer[];
+  activeProvider: AiProviderId | null;
+  activeModel: string;
+  updatedAt: string;
+}> {
+  if (!forceRefresh && cachedModelsDiscovery && cachedModelsDiscovery.expiresAt > Date.now()) {
+    return cachedModelsDiscovery.payload;
+  }
+
+  const activeProviders = getActiveProviderIds();
+  const models: DetectedAiModelServer[] = [];
+
+  const geminiKey = getGeminiApiKey();
+  const agentCfg = getAgentRouterConfig();
+  const grokKey = getGrokApiKey();
+  const hfKey = getHfServerToken();
+
+  const tasks: Promise<void>[] = [];
+
+  if (geminiKey) {
+    tasks.push(
+      (async () => {
+        const defaults: DetectedAiModelServer[] = [
+          {
+            id: 'gemini-4-hydrogen',
+            label: 'Gemini 4 Hydrogen',
+            provider: 'gemini',
+            providerLabel: 'Gemini API',
+            capabilities: ['text', 'code', 'multimodal'],
+            bestFor: 'Autonomous Coding, Apps & Next-Level Reasoning',
+            tier: 'Free',
+          },
+          {
+            id: 'gemini-4-neon',
+            label: 'Gemini 4 Neon',
+            provider: 'gemini',
+            providerLabel: 'Gemini API',
+            capabilities: ['text', 'code', 'multimodal'],
+            bestFor: 'Heavy APK Architecture & Complex Engineering',
+            tier: 'Pro',
+          },
+          {
+            id: 'gemini-3.5-flash-lite',
+            label: 'Gemini 3.5 Flash Lite',
+            provider: 'gemini',
+            providerLabel: 'Gemini API',
+            capabilities: ['text', 'code'],
+            bestFor: 'Ultra-Fast Sub-Second Chat',
+            tier: 'Free',
+          },
+          {
+            id: 'gemini-3.1-flash-lite-image',
+            label: 'Gemini 3.1 Flash Image',
+            provider: 'gemini',
+            providerLabel: 'Gemini API',
+            capabilities: ['image', 'multimodal'],
+            bestFor: 'High-Fidelity Photo Generation & Editing',
+            tier: 'Free',
+          },
+          {
+            id: 'gemini-omni-1.2-flash',
+            label: 'Gemini Omni 1.2 Flash',
+            provider: 'gemini',
+            providerLabel: 'Gemini API',
+            capabilities: ['video', 'audio', 'multimodal'],
+            bestFor: 'Audio, Video & Live Multimodal Reasoning',
+            tier: 'Pro',
+          },
+        ];
+        const discovered = (await fetchJsonWithTimeout(
+          `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(geminiKey)}`,
+          { 'User-Agent': 'aistudio-build' }
+        )) as { models?: Array<{ name?: string; displayName?: string }> } | null;
+
+        const seen = new Set(defaults.map((m) => m.id));
+        models.push(...defaults);
+        if (discovered?.models && Array.isArray(discovered.models)) {
+          for (const item of discovered.models) {
+            const rawId = String(item.name || '').replace(/^models\//, '').trim();
+            if (!rawId || seen.has(rawId) || !/gemini-(2\.5|3|4|omni)/i.test(rawId)) continue;
+            seen.add(rawId);
+            models.push({
+              id: rawId,
+              label: item.displayName || rawId,
+              provider: 'gemini',
+              providerLabel: 'Gemini API',
+              capabilities: rawId.includes('image')
+                ? ['image', 'multimodal']
+                : ['text', 'code', 'multimodal'],
+              bestFor: 'Detected Live Gemini Endpoint',
+              tier: rawId.includes('pro') || rawId.includes('neon') ? 'Pro' : 'Free',
+            });
+            if (seen.size >= 12) break;
+          }
+        }
+      })()
+    );
+  }
+
+  if (agentCfg.token) {
+    tasks.push(
+      (async () => {
+        const discovered = (await fetchJsonWithTimeout(`${agentCfg.baseUrl}/models`, {
+          Authorization: `Bearer ${agentCfg.token}`,
+          'Content-Type': 'application/json',
+        })) as { data?: Array<{ id?: string; name?: string }> } | null;
+
+        const parsed: DetectedAiModelServer[] = [];
+        if (discovered?.data && Array.isArray(discovered.data)) {
+          for (const entry of discovered.data.slice(0, 8)) {
+            const id = String(entry.id || entry.name || '').trim();
+            if (!id) continue;
+            parsed.push({
+              id,
+              label: id,
+              provider: 'agentrouter',
+              providerLabel: 'Agent Router',
+              capabilities: ['text', 'code'],
+              bestFor: 'High-Speed Agentic Execution & Code Routing',
+              tier: 'Free',
+            });
+          }
+        }
+        if (parsed.length === 0) {
+          parsed.push(
+            {
+              id: 'agentrouter/deepseek-v3',
+              label: 'AgentRouter DeepSeek V3',
+              provider: 'agentrouter',
+              providerLabel: 'Agent Router',
+              capabilities: ['text', 'code'],
+              bestFor: 'High-Speed Coding & Autonomous Execution',
+              tier: 'Free',
+            },
+            {
+              id: 'agentrouter/claude-3.7-sonnet',
+              label: 'AgentRouter Claude 3.7 Sonnet',
+              provider: 'agentrouter',
+              providerLabel: 'Agent Router',
+              capabilities: ['text', 'code', 'multimodal'],
+              bestFor: 'Full-Stack UI & Complex Architecture',
+              tier: 'Pro',
+            }
+          );
+        }
+        models.push(...parsed);
+      })()
+    );
+  }
+
+  if (grokKey) {
+    tasks.push(
+      (async () => {
+        const discovered = (await fetchJsonWithTimeout('https://api.x.ai/v1/models', {
+          Authorization: `Bearer ${grokKey}`,
+          'Content-Type': 'application/json',
+        })) as { data?: Array<{ id?: string }> } | null;
+
+        const parsed: DetectedAiModelServer[] = [];
+        if (discovered?.data && Array.isArray(discovered.data)) {
+          for (const entry of discovered.data.slice(0, 8)) {
+            const id = String(entry.id || '').trim();
+            if (!id) continue;
+            const isImg = id.includes('image');
+            const isVision = id.includes('vision');
+            parsed.push({
+              id,
+              label: id,
+              provider: 'grok',
+              providerLabel: 'Grok (xAI)',
+              capabilities: isImg
+                ? ['image']
+                : isVision
+                  ? ['text', 'code', 'multimodal']
+                  : ['text', 'code'],
+              bestFor: isImg ? 'xAI Image Generation' : 'Fast Reasoning & Live Synthesis',
+              tier: 'Pro',
+            });
+          }
+        }
+        if (parsed.length === 0) {
+          parsed.push(
+            {
+              id: 'grok-3',
+              label: 'Grok 3',
+              provider: 'grok',
+              providerLabel: 'Grok (xAI)',
+              capabilities: ['text', 'code'],
+              bestFor: 'Fast Reasoning & Deep Synthesis',
+              tier: 'Pro',
+            },
+            {
+              id: 'grok-3-fast',
+              label: 'Grok 3 Fast',
+              provider: 'grok',
+              providerLabel: 'Grok (xAI)',
+              capabilities: ['text', 'code'],
+              bestFor: 'Low-Latency Real-Time Responses',
+              tier: 'Free',
+            },
+            {
+              id: 'grok-2-vision-1212',
+              label: 'Grok 2 Vision',
+              provider: 'grok',
+              providerLabel: 'Grok (xAI)',
+              capabilities: ['text', 'multimodal'],
+              bestFor: 'Multimodal Visual & Media Analysis',
+              tier: 'Pro',
+            }
+          );
+        }
+        models.push(...parsed);
+      })()
+    );
+  }
+
+  if (hfKey) {
+    tasks.push(
+      (async () => {
+        const discovered = (await fetchJsonWithTimeout('https://router.huggingface.co/v1/models', {
+          Authorization: `Bearer ${hfKey}`,
+        })) as { data?: Array<{ id?: string }> } | null;
+
+        const curated: DetectedAiModelServer[] = [
+          {
+            id: 'Qwen/Qwen2.5-Coder-32B-Instruct',
+            label: 'Qwen 2.5 Coder 32B (HF)',
+            provider: 'hf',
+            providerLabel: 'Hugging Face (All Feedback)',
+            capabilities: ['text', 'code'],
+            bestFor: 'Multimodal Code & Full-Stack Scripts',
+            tier: 'Free',
+          },
+          {
+            id: 'meta-llama/Llama-3.3-70B-Instruct',
+            label: 'Llama 3.3 70B Instruct (HF)',
+            provider: 'hf',
+            providerLabel: 'Hugging Face (All Feedback)',
+            capabilities: ['text', 'code'],
+            bestFor: 'General Reasoning & Multilingual Chat',
+            tier: 'Free',
+          },
+          {
+            id: 'Qwen/Qwen2.5-VL-72B-Instruct',
+            label: 'Qwen 2.5 VL 72B (HF Vision)',
+            provider: 'hf',
+            providerLabel: 'Hugging Face (All Feedback)',
+            capabilities: ['text', 'multimodal'],
+            bestFor: 'Image + Text Multimodal Feedback',
+            tier: 'Free',
+          },
+          {
+            id: 'black-forest-labs/FLUX.1-schnell',
+            label: 'FLUX.1 Schnell (HF Image)',
+            provider: 'hf',
+            providerLabel: 'Hugging Face (All Feedback)',
+            capabilities: ['image'],
+            bestFor: 'Studio Image Synthesis',
+            tier: 'Free',
+          },
+          {
+            id: 'openai/whisper-large-v3',
+            label: 'Whisper Large v3 (HF Audio)',
+            provider: 'hf',
+            providerLabel: 'Hugging Face (All Feedback)',
+            capabilities: ['audio'],
+            bestFor: 'Multilingual Audio & Voice Processing',
+            tier: 'Free',
+          },
+        ];
+        const seen = new Set(curated.map((c) => c.id));
+        models.push(...curated);
+        if (discovered?.data && Array.isArray(discovered.data)) {
+          for (const entry of discovered.data) {
+            const id = String(entry.id || '').trim();
+            if (!id || seen.has(id)) continue;
+            seen.add(id);
+            models.push({
+              id,
+              label: `${id} (HF)`,
+              provider: 'hf',
+              providerLabel: 'Hugging Face (All Feedback)',
+              capabilities: ['text', 'code'],
+              bestFor: 'Detected Hugging Face Router Model',
+              tier: 'Free',
+            });
+            if (seen.size >= 10) break;
+          }
+        }
+      })()
+    );
+  }
+
+  await Promise.all(tasks);
+
+  const primary = models[0] || null;
+  const payload = {
+    activeProviders,
+    models,
+    activeProvider: primary ? primary.provider : null,
+    activeModel: primary ? primary.id : '',
+    updatedAt: new Date().toISOString(),
+  };
+
+  cachedModelsDiscovery = {
+    expiresAt: Date.now() + 60_000,
+    payload,
+  };
+  return payload;
+}
+
+function buildAdminTokensStatusPayload() {
+  const gh = getGithubToken();
+  const rnd = getRenderServerKey();
+  const netlify = getNetlifyServerToken();
+  const linuxCfg = getLinuxAiServerConfig();
+  const gemini = getGeminiApiKey();
+  const replicate = getReplicateServerToken();
+  const hf = getHfServerToken();
+  const agentRouter = getAgentRouterConfig();
+  const grok = getGrokApiKey();
+  const vault = readAdminTokensVault();
+
+  return {
+    hasGithubToken: Boolean(gh),
+    githubMasked: maskSecretToken(gh),
+    hasRenderApiKey: Boolean(rnd),
+    renderMasked: maskSecretToken(rnd),
+    hasNetlifyToken: Boolean(netlify),
+    netlifyMasked: maskSecretToken(netlify),
+    hasLinuxAiApiKey: Boolean(linuxCfg.apiKey),
+    linuxAiKeyMasked: maskSecretToken(linuxCfg.apiKey),
+    linuxAiBaseUrl: linuxCfg.baseUrl,
+    linuxAiModel: linuxCfg.model,
+    hasGeminiApiKey: Boolean(gemini),
+    geminiMasked: maskSecretToken(gemini),
+    hasReplicateToken: Boolean(replicate),
+    hasHfToken: Boolean(hf),
+    hfMasked: maskSecretToken(hf),
+    hasAgentRouterToken: Boolean(agentRouter.token),
+    agentRouterMasked: maskSecretToken(agentRouter.token),
+    agentRouterBaseUrl: agentRouter.baseUrl,
+    hasGrokApiKey: Boolean(grok),
+    grokMasked: maskSecretToken(grok),
+    disabledProviders: Array.isArray(vault.disabledProviders) ? vault.disabledProviders : [],
+    activeProviders: getActiveProviderIds(),
+    updatedAt: vault.updatedAt || undefined,
+  };
+}
+
+interface VerifiedFirebaseIdentity {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  idToken: string;
+}
+
+async function verifyFirebaseBearerToken(req: express.Request): Promise<VerifiedFirebaseIdentity | null> {
+  const authHeader = String(req.get('authorization') || '').trim();
+  const token = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : '';
+  if (!token || token.length < 20) return null;
+
+  const webApiKey = (FIREBASE_APPLET_CONFIG.apiKey || '').trim();
+  if (!webApiKey) return null;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const resp = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(webApiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken: token }),
+          signal: controller.signal,
+        }
+      );
+      if (!resp.ok) {
+        if (resp.status >= 500 && attempt === 0) continue;
+        return null;
+      }
+      const data = (await resp.json()) as {
+        users?: Array<{
+          localId?: string;
+          email?: string;
+          emailVerified?: boolean;
+        }>;
+      };
+      const user = data.users?.[0];
+      if (!user?.localId) return null;
+      return {
+        uid: user.localId,
+        email: (user.email || '').trim().toLowerCase(),
+        emailVerified: Boolean(user.emailVerified),
+        idToken: token,
+      };
+    } catch {
+      if (attempt === 0) continue;
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+function isVerifiedMasterAdmin(identity: VerifiedFirebaseIdentity | null): boolean {
+  if (!identity || !identity.emailVerified) return false;
+  return identity.email === OWNER_EMAIL || ADMIN_UIDS.has(identity.uid);
+}
+
+async function readFirestoreUserFlags(
+  uid: string,
+  idToken: string
+): Promise<{
+  featDeveloper: boolean;
+  featLinuxAi: boolean;
+  banned: boolean;
+} | null> {
+  const projectId = FIREBASE_APPLET_CONFIG.projectId;
+  const dbId = FIREBASE_APPLET_CONFIG.firestoreDatabaseId || '(default)';
+  if (!projectId) return null;
+
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/users/${encodeURIComponent(uid)}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!resp.ok) return null;
+    const doc = (await resp.json()) as {
+      fields?: Record<string, { booleanValue?: boolean }>;
+    };
+    const fields = doc.fields || {};
+    return {
+      featDeveloper: Boolean(fields.featDeveloper?.booleanValue),
+      featLinuxAi: Boolean(fields.featLinuxAi?.booleanValue),
+      banned: Boolean(fields.banned?.booleanValue || fields.isBanned?.booleanValue),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function verifyLinuxAiAuthorizedCaller(req: express.Request): Promise<{
+  ok: boolean;
+  status: number;
+  error?: string;
+  identity?: VerifiedFirebaseIdentity;
+}> {
+  const identity = await verifyFirebaseBearerToken(req);
+  if (!identity || !identity.emailVerified) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Linux AI ব্যবহার করতে ভেরিফায়েড Google অ্যাকাউন্ট দিয়ে লগইন করতে হবে।',
+    };
+  }
+  if (isVerifiedMasterAdmin(identity)) {
+    return { ok: true, status: 200, identity };
+  }
+  const flags = await readFirestoreUserFlags(identity.uid, identity.idToken);
+  if (!flags) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'ব্যবহারকারীর অনুমতি যাচাই করা যায়নি (Firestore verification failed)।',
+    };
+  }
+  if (flags.banned) {
+    return { ok: false, status: 403, error: 'আপনার অ্যাকাউন্টটি নিষিদ্ধ (Banned) করা হয়েছে।' };
+  }
+  if (!flags.featDeveloper || !flags.featLinuxAi) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Linux AI অ্যাক্সেস লক করা — Developer Option ও Master Admin-এর Linux AI অনুমতি প্রয়োজন।',
+    };
+  }
+  return { ok: true, status: 200, identity };
 }
 
 function hashPinWithSalt(pin: string, saltHex: string): string {
@@ -976,20 +1726,654 @@ async function startServer() {
     );
     res.json({
       ok: true,
-      hasApiKey: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+      hasApiKey: Boolean(getGeminiApiKey()),
       hasGithubToken: Boolean(getGithubToken()),
       hasCentralGithubRepo: hasCentralRepo,
-      hasReplicateToken: Boolean((process.env.REPLICATE_API_TOKEN || '').trim()),
-      hasHfToken: Boolean((process.env.HF_TOKEN || '').trim()),
+      hasReplicateToken: Boolean(getReplicateServerToken()),
+      hasHfToken: Boolean(getHfServerToken()),
+      hasNetlifyToken: Boolean(getNetlifyServerToken()),
+      hasRenderApiKey: Boolean(getRenderServerKey()),
+      hasLinuxAiApiKey: Boolean(getLinuxAiServerConfig().apiKey),
       cacheDir: APK_CACHE_DIR,
     });
   });
 
-  app.post('/api/chat/stream', async (req, res) => {
-    const ai = createAiClient();
-    if (!ai) {
+  // Public Non-Secret Active AI Models & Providers Endpoint
+  app.get('/api/ai/active-models', async (req, res) => {
+    try {
+      const force = req.query.refresh === '1';
+      const summary = await discoverActiveModelsAndProviders(force);
+      res.json({ ok: true, ...summary });
+    } catch {
+      res.json({
+        ok: true,
+        activeProviders: getActiveProviderIds(),
+        models: [],
+        activeProvider: null,
+        activeModel: '',
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  });
+
+  app.post('/api/ai/detect-models', async (req, res) => {
+    const identity = await verifyFirebaseBearerToken(req);
+    if (!isVerifiedMasterAdmin(identity)) {
+      res.status(403).json({ error: 'Admin verification required.' });
+      return;
+    }
+    const summary = await discoverActiveModelsAndProviders(true);
+    res.json({ ok: true, ...summary });
+  });
+
+  // [NEW PUBLISHED] Per-Provider Circuit Breaker & In-Memory LRU Cache for 10k+ Concurrent Resilience
+  interface CircuitState {
+    failures: number;
+    openUntil: number;
+  }
+  const providerCircuitMap = new Map<AiProviderId, CircuitState>();
+  const CIRCUIT_THRESHOLD = 3;
+  const CIRCUIT_COOLDOWN_MS = 25_000;
+
+  function isProviderCircuitOpen(provider: AiProviderId): boolean {
+    const st = providerCircuitMap.get(provider);
+    if (!st) return false;
+    if (st.openUntil > Date.now()) return true;
+    if (st.openUntil > 0 && st.openUntil <= Date.now()) {
+      providerCircuitMap.set(provider, { failures: 0, openUntil: 0 });
+    }
+    return false;
+  }
+
+  function recordProviderSuccess(provider: AiProviderId): void {
+    if (providerCircuitMap.has(provider)) {
+      providerCircuitMap.set(provider, { failures: 0, openUntil: 0 });
+    }
+  }
+
+  function recordProviderFailure(provider: AiProviderId): void {
+    const prev = providerCircuitMap.get(provider) || { failures: 0, openUntil: 0 };
+    const nextFailures = prev.failures + 1;
+    providerCircuitMap.set(provider, {
+      failures: nextFailures,
+      openUntil: nextFailures >= CIRCUIT_THRESHOLD ? Date.now() + CIRCUIT_COOLDOWN_MS : 0,
+    });
+  }
+
+  const vaultReleasesCache = new Map<string, { at: number; payload: unknown }>();
+  const VAULT_CACHE_TTL_MS = 60_000;
+
+  // [NEW PUBLISHED] Dynamic GitHub-Hosted APK Vault Endpoint (zero APKs bundled in app package)
+  app.get('/api/github/releases-vault', async (req, res) => {
+    const requestedRepo = parseRepoSlug(String(req.query.repo || ''))?.full || '';
+    const savedRepo = parseRepoSlug(readSavedCentralRepo())?.full || '';
+    const envRepo = parseRepoSlug(process.env.GITHUB_APK_REPO)?.full || '';
+    const repo = requestedRepo || savedRepo || envRepo;
+    if (!repo) {
+      res.json({
+        ok: true,
+        repo: '',
+        assets: [],
+        error: 'কোনো Central GitHub Repository সেট করা নেই। Admin Console থেকে রিপোজিটরি যুক্ত করুন।',
+      });
+      return;
+    }
+
+    const cached = vaultReleasesCache.get(repo);
+    if (cached && Date.now() - cached.at < VAULT_CACHE_TTL_MS) {
+      res.json(cached.payload);
+      return;
+    }
+
+    const token = getGithubToken();
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'BNX-AI-STUDIO-Vault/1.0',
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const assets: Array<{
+      id: string;
+      name: string;
+      tagName: string;
+      sizeBytes: number;
+      downloadUrl: string;
+      publishedAt: string;
+      source: 'release' | 'workflow';
+      repo: string;
+    }> = [];
+
+    try {
+      const relResp = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=8`, {
+        headers,
+      });
+      if (relResp.ok) {
+        const releases = (await relResp.json()) as Array<{
+          tag_name?: string;
+          published_at?: string;
+          assets?: Array<{
+            id: number;
+            name: string;
+            size: number;
+            browser_download_url: string;
+          }>;
+        }>;
+        for (const rel of Array.isArray(releases) ? releases : []) {
+          for (const a of Array.isArray(rel.assets) ? rel.assets : []) {
+            if (!a.name || !/\.(apk|aab|zip)$/i.test(a.name)) continue;
+            if (!String(a.browser_download_url || '').startsWith('https://')) continue;
+            assets.push({
+              id: `rel_${a.id}`,
+              name: a.name,
+              tagName: rel.tag_name || 'latest',
+              sizeBytes: Number(a.size) || 0,
+              downloadUrl: a.browser_download_url,
+              publishedAt: rel.published_at || '',
+              source: 'release',
+              repo,
+            });
+          }
+        }
+      }
+    } catch {
+      // fall through to workflow runs check
+    }
+
+    // Fallback: latest successful GitHub Actions APK artifacts if Releases are empty
+    if (assets.length === 0 && token) {
+      try {
+        const runsResp = await fetch(
+          `https://api.github.com/repos/${repo}/actions/runs?status=success&per_page=5`,
+          { headers }
+        );
+        if (runsResp.ok) {
+          const runsData = (await runsResp.json()) as {
+            workflow_runs?: Array<{
+              id: number;
+              name?: string;
+              created_at?: string;
+              html_url?: string;
+            }>;
+          };
+          for (const run of Array.isArray(runsData.workflow_runs) ? runsData.workflow_runs : []) {
+            assets.push({
+              id: `wf_${run.id}`,
+              name: `${run.name || 'BNX-APK-Build'}-${run.id}.apk`,
+              tagName: `Run #${run.id}`,
+              sizeBytes: 0,
+              downloadUrl: `/api/github/artifact-apk?repo=${encodeURIComponent(repo)}&runId=${run.id}`,
+              publishedAt: run.created_at || '',
+              source: 'workflow',
+              repo,
+            });
+          }
+        }
+      } catch {
+        // graceful empty list
+      }
+    }
+
+    const payload = { ok: true, repo, assets: assets.slice(0, 12) };
+    if (vaultReleasesCache.size > 40) vaultReleasesCache.clear();
+    vaultReleasesCache.set(repo, { at: Date.now(), payload });
+    res.json(payload);
+  });
+
+  // Admin-Only Encrypted Server Tokens Vault Status (masked — never exposes raw keys)
+  app.get('/api/admin/tokens-vault/status', async (req, res) => {
+    const identity = await verifyFirebaseBearerToken(req);
+    if (!isVerifiedMasterAdmin(identity)) {
+      res.status(403).json({ error: 'Admin verification required.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      status: buildAdminTokensStatusPayload(),
+    });
+  });
+
+  // Admin-Only Save/Update Encrypted Server Tokens Vault
+  app.post('/api/admin/tokens-vault', async (req, res) => {
+    const identity = await verifyFirebaseBearerToken(req);
+    if (!isVerifiedMasterAdmin(identity)) {
+      res.status(403).json({ error: 'Only Master Admin can update server vault keys.' });
+      return;
+    }
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const current = readAdminTokensVault();
+      const clearSet = new Set(
+        Array.isArray(body.clearFields)
+          ? body.clearFields.filter((x): x is string => typeof x === 'string')
+          : []
+      );
+      const disabledSet = new Set<AiProviderId>(
+        Array.isArray(current.disabledProviders) ? current.disabledProviders : []
+      );
+      if (Array.isArray(body.disabledProviders)) {
+        disabledSet.clear();
+        for (const p of body.disabledProviders) {
+          if (p === 'gemini' || p === 'agentrouter' || p === 'grok' || p === 'hf') {
+            disabledSet.add(p);
+          }
+        }
+      }
+
+      const pick = (key: keyof AdminTokensVaultPayload, altKey?: string): string => {
+        if (clearSet.has(key) || (altKey && clearSet.has(altKey))) {
+          return '';
+        }
+        const raw = body[key] ?? (altKey ? body[altKey] : undefined);
+        if (typeof raw === 'string' && raw.trim()) {
+          return raw.trim().slice(0, 512);
+        }
+        const curVal = current[key];
+        return typeof curVal === 'string' ? curVal : '';
+      };
+
+      const geminiApiKey = pick('geminiApiKey');
+      const hfToken = pick('hfToken');
+      const agentRouterToken = pick('agentRouterToken');
+      const grokApiKey = pick('grokApiKey');
+
+      if (clearSet.has('geminiApiKey')) disabledSet.add('gemini');
+      else if (typeof body.geminiApiKey === 'string' && body.geminiApiKey.trim()) disabledSet.delete('gemini');
+
+      if (clearSet.has('hfToken')) disabledSet.add('hf');
+      else if (typeof body.hfToken === 'string' && body.hfToken.trim()) disabledSet.delete('hf');
+
+      if (clearSet.has('agentRouterToken')) disabledSet.add('agentrouter');
+      else if (typeof body.agentRouterToken === 'string' && body.agentRouterToken.trim()) disabledSet.delete('agentrouter');
+
+      if (clearSet.has('grokApiKey')) disabledSet.add('grok');
+      else if (typeof body.grokApiKey === 'string' && body.grokApiKey.trim()) disabledSet.delete('grok');
+
+      const next: AdminTokensVaultPayload = {
+        githubToken: pick('githubToken', 'githubPat'),
+        renderApiKey: pick('renderApiKey'),
+        netlifyToken: pick('netlifyToken'),
+        linuxAiApiKey: pick('linuxAiApiKey'),
+        linuxAiBaseUrl: pick('linuxAiBaseUrl') || 'https://api.openai.com/v1',
+        linuxAiModel: pick('linuxAiModel') || 'gpt-4o-mini',
+        geminiApiKey,
+        replicateToken: pick('replicateToken'),
+        hfToken,
+        agentRouterToken,
+        agentRouterBaseUrl: (pick('agentRouterBaseUrl') || 'https://agentrouter.org/v1').replace(/\/+$/, ''),
+        grokApiKey,
+        disabledProviders: Array.from(disabledSet),
+        updatedAt: new Date().toISOString(),
+        updatedBy: identity?.uid || 'admin',
+      };
+      writeAdminTokensVault(next);
+      invalidateModelsDiscoveryCache();
+      const discovery = await discoverActiveModelsAndProviders(true).catch(() => null);
+      res.json({
+        ok: true,
+        status: buildAdminTokensStatusPayload(),
+        discovery,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: redactSecrets(err instanceof Error ? err.message : 'Vault write failed.'),
+      });
+    }
+  });
+
+  // Strictly Isolated & Admin-Gated Linux AI Module Endpoint
+  app.post('/api/linux-ai/query', async (req, res) => {
+    const started = Date.now();
+    const authCheck = await verifyLinuxAiAuthorizedCaller(req);
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+
+    const linuxCfg = getLinuxAiServerConfig();
+    if (!linuxCfg.apiKey) {
       res.status(503).json({
-        error: 'Gemini API key (GEMINI_API_KEY) Settings > Secrets-এ সেট করা নেই।',
+        error:
+          'Linux AI API কী অ্যাডমিন ভল্টে সেট করা নেই। Admin Console > Tokens Vault থেকে আলাদা Linux AI API Key সেভ করুন (এটি Gemini কী ব্যবহার করে না)।',
+      });
+      return;
+    }
+
+    const { prompt = '', mode = 'bot', history = [] } = (req.body || {}) as {
+      prompt?: string;
+      mode?: 'bot' | 'terminal';
+      history?: Array<{ role?: string; content?: string }>;
+    };
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) {
+      res.status(400).json({ error: 'কমান্ড বা প্রশ্ন লিখুন।' });
+      return;
+    }
+
+    const systemPrompt =
+      mode === 'terminal'
+        ? 'You are BNX Linux & Termux Command Engine. Provide concise, accurate shell commands, expected output/exit steps, and troubleshooting tips for Android Termux / Debian / Ubuntu. Use clean bash code blocks.'
+        : 'You are BNX Linux AI Assistant. Help the developer with Linux, Termux, VPS, Docker, Nginx, PM2, SSH, and shell scripting in clear Bengali + English technical guidance.';
+
+    try {
+      const base = linuxCfg.baseUrl.replace(/\/+$/, '');
+      const isGeminiNative = /generativelanguage\.googleapis\.com/i.test(base) || /^AIza/i.test(linuxCfg.apiKey);
+
+      const abortCtl = new AbortController();
+      const reqTimer = setTimeout(() => abortCtl.abort(), 22000);
+      try {
+        if (isGeminiNative) {
+          const modelName = linuxCfg.model || 'gemini-2.5-flash';
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(linuxCfg.apiKey)}`;
+          const contents = [
+            ...(Array.isArray(history) ? history.slice(-8) : []).map((h) => ({
+              role: h.role === 'assistant' ? 'model' : 'user',
+              parts: [{ text: String(h.content || '').slice(0, 4000) }],
+            })),
+            { role: 'user', parts: [{ text: cleanPrompt }] },
+          ];
+          const gResp = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              contents,
+            }),
+            signal: abortCtl.signal,
+          });
+          const gJson = (await gResp.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+            error?: { message?: string };
+          };
+          if (!gResp.ok) {
+            throw new Error(redactSecrets(gJson.error?.message || `Linux AI API error (${gResp.status})`));
+          }
+          const text =
+            gJson.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+          res.json({
+            ok: true,
+            text: text.trim() || 'কোনো আউটপুট পাওয়া যায়নি।',
+            model: modelName,
+            ms: Date.now() - started,
+          });
+          return;
+        }
+
+        // OpenAI-compatible Chat Completions endpoint (Groq, OpenRouter, Together, OpenAI, Custom Linux AI Proxy)
+        const endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+        const messages = [
+          { role: 'system', content: systemPrompt },
+          ...(Array.isArray(history) ? history.slice(-8) : []).map((h) => ({
+            role: h.role === 'assistant' ? 'assistant' : 'user',
+            content: String(h.content || '').slice(0, 4000),
+          })),
+          { role: 'user', content: cleanPrompt },
+        ];
+        const oaiResp = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${linuxCfg.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: linuxCfg.model || 'gpt-4o-mini',
+            messages,
+            temperature: mode === 'terminal' ? 0.2 : 0.5,
+          }),
+          signal: abortCtl.signal,
+        });
+        const oaiJson = (await oaiResp.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+          error?: { message?: string };
+          model?: string;
+        };
+        if (!oaiResp.ok) {
+          throw new Error(redactSecrets(oaiJson.error?.message || `Linux AI API failed (${oaiResp.status})`));
+        }
+        const text = oaiJson.choices?.[0]?.message?.content || '';
+        res.json({
+          ok: true,
+          text: text.trim() || 'কোনো আউটপুট পাওয়া যায়নি।',
+          model: oaiJson.model || linuxCfg.model || 'linux-ai',
+          ms: Date.now() - started,
+        });
+      } finally {
+        clearTimeout(reqTimer);
+      }
+    } catch (err: unknown) {
+      const isTimeout = err instanceof Error && err.name === 'AbortError';
+      res.status(isTimeout ? 504 : 502).json({
+        error: isTimeout
+          ? 'Linux AI API টাইমআউট হয়েছে (২২ সেকেন্ড) — অনুগ্রহ করে Base URL / API Key যাচাই করুন।'
+          : redactSecrets(err instanceof Error ? err.message : 'Linux AI request failed.'),
+      });
+    }
+  });
+
+  function inferPreferredProviderForRequest(requestedModelRaw: unknown, promptText: string, hasImages: boolean): AiProviderId {
+    const reqStr = String(requestedModelRaw || '').trim().toLowerCase();
+    const active = getActiveProviderIds();
+    const isCodeOrBuild = /\b(html|css|js|ts|tsx|code|website|app|calculator|react|python|apk|android)\b|কোড|অ্যাপ|ওয়েব/i.test(promptText);
+    const isFastMedia = /\b(grok|xai|realtime|fast|reason)\b/i.test(promptText);
+
+    if (reqStr) {
+      if (reqStr.startsWith('grok') && active.includes('grok')) return 'grok';
+      if ((reqStr.startsWith('agentrouter/') || reqStr.includes('deepseek') || reqStr.includes('claude')) && active.includes('agentrouter')) {
+        return 'agentrouter';
+      }
+      if ((reqStr.includes('/') || reqStr.startsWith('qwen') || reqStr.startsWith('llama')) && active.includes('hf')) {
+        return 'hf';
+      }
+      if (reqStr.startsWith('gemini') && active.includes('gemini')) return 'gemini';
+    }
+
+    if (hasImages && active.includes('gemini')) return 'gemini';
+    if (isCodeOrBuild && active.includes('gemini')) return 'gemini';
+    if (isCodeOrBuild && active.includes('agentrouter')) return 'agentrouter';
+    if (isFastMedia && active.includes('grok')) return 'grok';
+    return active[0] || 'gemini';
+  }
+
+  function buildOpenAiCompatibleMessages(
+    systemInst: string | undefined,
+    historySlice: ChatTurnInput[],
+    userPrompt: string,
+    images?: Array<{ mimeType?: string; base64?: string }>
+  ) {
+    const msgs: Array<{ role: 'system' | 'user' | 'assistant'; content: unknown }> = [];
+    if (systemInst) msgs.push({ role: 'system', content: systemInst });
+    for (const h of historySlice.slice(-10)) {
+      if (h.prompt && h.response) {
+        msgs.push({ role: 'user', content: h.prompt });
+        msgs.push({ role: 'assistant', content: h.response });
+      }
+    }
+    if (Array.isArray(images) && images.length > 0) {
+      const contentParts: Array<Record<string, unknown>> = [{ type: 'text', text: userPrompt }];
+      for (const img of images.slice(0, 3)) {
+        if (img?.base64) {
+          const mime = img.mimeType || 'image/jpeg';
+          const dataUrl = img.base64.startsWith('data:') ? img.base64 : `data:${mime};base64,${img.base64}`;
+          contentParts.push({ type: 'image_url', image_url: { url: dataUrl } });
+        }
+      }
+      msgs.push({ role: 'user', content: contentParts });
+    } else {
+      msgs.push({ role: 'user', content: userPrompt });
+    }
+    return msgs;
+  }
+
+  async function runOpenAiProviderChat(params: {
+    provider: 'agentrouter' | 'grok' | 'hf';
+    modelId: string;
+    messages: Array<{ role: string; content: unknown }>;
+    onChunk?: (text: string) => void;
+    streamMode: boolean;
+  }): Promise<{ text: string; model: string }> {
+    let endpoint = '';
+    let apiKey = '';
+    let resolvedModel = params.modelId;
+
+    if (params.provider === 'agentrouter') {
+      const cfg = getAgentRouterConfig();
+      endpoint = `${cfg.baseUrl}/chat/completions`;
+      apiKey = cfg.token;
+      resolvedModel = resolvedModel.replace(/^agentrouter\//i, '') || 'deepseek-v3';
+    } else if (params.provider === 'grok') {
+      endpoint = 'https://api.x.ai/v1/chat/completions';
+      apiKey = getGrokApiKey();
+      resolvedModel = resolvedModel.startsWith('grok') ? resolvedModel : 'grok-3-fast';
+    } else {
+      endpoint = 'https://router.huggingface.co/v1/chat/completions';
+      apiKey = getHfServerToken();
+      resolvedModel = resolvedModel.includes('/') ? resolvedModel : 'Qwen/Qwen2.5-Coder-32B-Instruct';
+    }
+
+    if (!apiKey) throw new Error(`${params.provider} token is not configured.`);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 35000);
+    try {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: resolvedModel,
+          messages: params.messages,
+          stream: params.streamMode,
+          temperature: 0.55,
+          max_tokens: 4096,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!resp.ok) {
+        const errBody = await resp.text().catch(() => '');
+        throw new Error(`${params.provider} HTTP ${resp.status}: ${errBody.slice(0, 180)}`);
+      }
+
+      if (params.streamMode && resp.body) {
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let fullText = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith('data:')) continue;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === '[DONE]') continue;
+            try {
+              const parsed = JSON.parse(payload) as {
+                choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>;
+              };
+              const delta =
+                parsed.choices?.[0]?.delta?.content || parsed.choices?.[0]?.message?.content || '';
+              if (delta) {
+                fullText += delta;
+                params.onChunk?.(delta);
+              }
+            } catch {
+              // ignore partial SSE JSON
+            }
+          }
+        }
+        if (!fullText.trim()) {
+          throw new Error(`${params.provider} returned empty stream.`);
+        }
+        return { text: fullText, model: params.modelId };
+      }
+
+      const data = (await resp.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const text = data.choices?.[0]?.message?.content || '';
+      if (!text.trim()) {
+        throw new Error(`${params.provider} returned empty response.`);
+      }
+      if (params.onChunk) params.onChunk(text);
+      return { text, model: params.modelId };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function buildProviderAttemptQueue(
+    requestedModelRaw: unknown,
+    promptText: string,
+    hasImages: boolean,
+    casualFast: boolean
+  ): Array<{ provider: AiProviderId; model: string }> {
+    const active = getActiveProviderIds();
+    const preferred = inferPreferredProviderForRequest(requestedModelRaw, promptText, hasImages);
+    const orderedProviders: AiProviderId[] = Array.from(
+      new Set([preferred, ...active].filter((p): p is AiProviderId => active.includes(p)))
+    ).sort((a, b) => Number(isProviderCircuitOpen(a)) - Number(isProviderCircuitOpen(b)));
+
+    const queue: Array<{ provider: AiProviderId; model: string }> = [];
+    const reqStr = String(requestedModelRaw || '').trim();
+
+    for (const p of orderedProviders) {
+      if (p === 'gemini') {
+        const requestedGemini =
+          reqStr.toLowerCase().startsWith('gemini') ? resolveModel(reqStr) : 'gemini-4-hydrogen';
+        const effective =
+          casualFast && requestedGemini === 'gemini-4-hydrogen'
+            ? 'gemini-3.5-flash-lite'
+            : requestedGemini;
+        for (const gm of getTextFallbackChain(effective, casualFast)) {
+          queue.push({ provider: 'gemini', model: gm });
+        }
+      } else if (p === 'agentrouter') {
+        const candidate =
+          reqStr.startsWith('agentrouter/') || reqStr.includes('deepseek') || reqStr.includes('claude')
+            ? reqStr
+            : 'agentrouter/deepseek-v3';
+        queue.push({ provider: 'agentrouter', model: candidate });
+        if (candidate !== 'agentrouter/claude-3.7-sonnet') {
+          queue.push({ provider: 'agentrouter', model: 'agentrouter/claude-3.7-sonnet' });
+        }
+      } else if (p === 'grok') {
+        const candidate = reqStr.toLowerCase().startsWith('grok')
+          ? reqStr
+          : hasImages
+            ? 'grok-2-vision-1212'
+            : 'grok-3-fast';
+        queue.push({ provider: 'grok', model: candidate });
+        if (candidate !== 'grok-3') {
+          queue.push({ provider: 'grok', model: 'grok-3' });
+        }
+      } else if (p === 'hf') {
+        const candidate =
+          reqStr.includes('/') && !reqStr.startsWith('agentrouter/')
+            ? reqStr
+            : hasImages
+              ? 'Qwen/Qwen2.5-VL-72B-Instruct'
+              : /\b(code|html|css|js|ts|apk|python|react)\b/i.test(promptText)
+                ? 'Qwen/Qwen2.5-Coder-32B-Instruct'
+                : 'meta-llama/Llama-3.3-70B-Instruct';
+        queue.push({ provider: 'hf', model: candidate });
+        if (candidate !== 'meta-llama/Llama-3.3-70B-Instruct') {
+          queue.push({ provider: 'hf', model: 'meta-llama/Llama-3.3-70B-Instruct' });
+        }
+      }
+    }
+    return queue;
+  }
+
+  app.post('/api/chat/stream', async (req, res) => {
+    const activeProviders = getActiveProviderIds();
+    if (activeProviders.length === 0) {
+      res.status(503).json({
+        error: 'কোনো API Token যোগ করা নেই — Master Admin Console > API Vault থেকে Gemini, Agent Router, Grok বা Hugging Face টোকেন যোগ করুন।',
       });
       return;
     }
@@ -1002,6 +2386,7 @@ async function startServer() {
       model,
       enableWebSearch = true,
       images,
+      responseLanguage,
     } = req.body || {};
 
     if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
@@ -1017,35 +2402,33 @@ async function startServer() {
     }
 
     const hasImages = Array.isArray(images) && images.length > 0;
-    const requestedModel = resolveModel(model);
     const casualFast = !hasImages && isCasualShortPrompt(trimmedPrompt);
-    const effectiveModel =
-      casualFast && requestedModel === 'gemini-4-hydrogen'
-        ? 'gemini-3.5-flash-lite'
-        : requestedModel;
+    const attemptQueue = buildProviderAttemptQueue(model, trimmedPrompt, hasImages, casualFast);
+    const firstAttempt = attemptQueue[0] || { provider: activeProviders[0], model: String(model || 'gemini-4-hydrogen') };
 
-    const resolvedThinking = casualFast
-      ? mapThinkingLevel(
-          effectiveModel.startsWith('gemini-3.5-flash') || effectiveModel.startsWith('gemini-3-flash')
-            ? 'MINIMAL'
-            : 'LOW',
-          effectiveModel
-        )
-      : mapThinkingLevel(thinkingLevel, effectiveModel);
-
-    const shouldUseTools = Boolean(enableWebSearch) && !casualFast && needsWebGrounding(trimmedPrompt);
-    const effectiveSystemInstruction = casualFast
+    const baseSys = casualFast
       ? FAST_CHAT_SYSTEM_PROMPT
       : typeof systemInstruction === 'string' && systemInstruction.trim()
       ? systemInstruction
       : undefined;
+    const effectiveSystemInstruction = buildBilingualSystemInstruction(
+      baseSys,
+      trimmedPrompt,
+      responseLanguage
+    );
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
-    res.write(`data: ${JSON.stringify({ started: true, model: effectiveModel })}\n\n`);
+    res.write(
+      `data: ${JSON.stringify({
+        started: true,
+        model: firstAttempt.model,
+        provider: firstAttempt.provider,
+      })}\n\n`
+    );
 
     const startTime = Date.now();
     const historySlice = Array.isArray(history)
@@ -1054,118 +2437,144 @@ async function startServer() {
         : history
       : [];
     const contents = buildConversationContents(historySlice, trimmedPrompt, images);
+    const openAiMessages = buildOpenAiCompatibleMessages(
+      effectiveSystemInstruction,
+      historySlice,
+      trimmedPrompt,
+      images
+    );
 
-    const buildConfig = (useTools: boolean, thinkingOverride?: ThinkingLevel | null) => {
-      const cfg: Record<string, unknown> = {};
-      if (effectiveSystemInstruction) {
-        cfg.systemInstruction = effectiveSystemInstruction;
-      }
-      const effectiveThinking =
-        thinkingOverride === null ? undefined : thinkingOverride || resolvedThinking;
-      if (effectiveThinking) {
-        cfg.thinkingConfig = { thinkingLevel: effectiveThinking };
-      }
-      if (useTools && shouldUseTools) {
-        cfg.tools = [{ googleSearch: {} }, { urlContext: {} }];
-      }
-      return cfg;
-    };
+    const shouldUseTools = Boolean(enableWebSearch) && !casualFast && needsWebGrounding(trimmedPrompt);
+    const ai = createAiClient();
 
-    try {
-      const chain = getTextFallbackChain(effectiveModel, casualFast);
-      let stream: AsyncIterable<{ text?: string; candidates?: unknown[] }> | null = null;
-      let activeModel = effectiveModel;
-      let lastErr: unknown = null;
+    let succeeded = false;
+    let winningModel = firstAttempt.model;
+    let winningProvider: AiProviderId = firstAttempt.provider;
+    let collectedSources: GroundingSourceItem[] = [];
 
-      for (let i = 0; i < chain.length; i++) {
-        const candidateModel = chain[i];
-        const isFirst = i === 0;
-        const candidateThinking = isFirst
-          ? resolvedThinking
-          : mapThinkingLevel(casualFast ? 'MINIMAL' : 'LOW', candidateModel);
+    // Zero-error silent multi-provider fallback loop
+    for (let idx = 0; idx < attemptQueue.length; idx++) {
+      const candidate = attemptQueue[idx];
+      let emittedForAttempt = false;
 
-        try {
-          stream = await withExponentialBackoff(
-            async () =>
-              (await ai.models.generateContentStream({
-                model: candidateModel,
-                contents,
-                config: buildConfig(isFirst && shouldUseTools, candidateThinking || null),
-              })) as AsyncIterable<{ text?: string; candidates?: unknown[] }>,
-            { maxRetries: isFirst ? 2 : 1, baseDelayMs: 550 }
+      try {
+        if (candidate.provider === 'gemini') {
+          if (!ai) continue;
+          const isPrimary = idx === 0;
+          const candidateThinking = mapThinkingLevel(
+            isPrimary ? thinkingLevel : casualFast ? 'MINIMAL' : 'LOW',
+            candidate.model
           );
-          activeModel = candidateModel;
-          break;
-        } catch (attemptErr) {
-          lastErr = attemptErr;
-          if (isFirst && shouldUseTools) {
-            try {
-              stream = await withExponentialBackoff(
-                async () =>
-                  (await ai.models.generateContentStream({
-                    model: candidateModel,
-                    contents,
-                    config: buildConfig(
-                      false,
-                      resolvedThinking === ThinkingLevel.XHIGH ? ThinkingLevel.HIGH : resolvedThinking
-                    ),
-                  })) as AsyncIterable<{ text?: string; candidates?: unknown[] }>,
-                { maxRetries: 1, baseDelayMs: 550 }
-              );
-              activeModel = candidateModel;
-              break;
-            } catch (retryNoToolsErr) {
-              lastErr = retryNoToolsErr;
+          const buildGeminiCfg = (useTools: boolean) => {
+            const cfg: Record<string, unknown> = {};
+            if (effectiveSystemInstruction) cfg.systemInstruction = effectiveSystemInstruction;
+            if (candidateThinking) cfg.thinkingConfig = { thinkingLevel: candidateThinking };
+            if (useTools && shouldUseTools) cfg.tools = [{ googleSearch: {} }, { urlContext: {} }];
+            return cfg;
+          };
+
+          let stream: AsyncIterable<{ text?: string; candidates?: unknown[] }>;
+          try {
+            stream = await withExponentialBackoff(
+              async () =>
+                (await ai.models.generateContentStream({
+                  model: candidate.model,
+                  contents,
+                  config: buildGeminiCfg(isPrimary && shouldUseTools),
+                })) as AsyncIterable<{ text?: string; candidates?: unknown[] }>,
+              { maxRetries: isPrimary ? 1 : 0, baseDelayMs: 400 }
+            );
+          } catch (firstGemErr) {
+            if (isPrimary && shouldUseTools) {
+              stream = (await ai.models.generateContentStream({
+                model: candidate.model,
+                contents,
+                config: buildGeminiCfg(false),
+              })) as AsyncIterable<{ text?: string; candidates?: unknown[] }>;
+            } else {
+              throw firstGemErr;
             }
           }
-          if (!isRetryableModelError(lastErr) && i >= 1) {
+
+          for await (const chunk of stream) {
+            const chunkSources = extractGroundingSources(chunk);
+            if (chunkSources.length > 0) {
+              collectedSources = mergeSources(collectedSources, chunkSources);
+            }
+            const text = chunk.text;
+            if (text) {
+              emittedForAttempt = true;
+              res.write(`data: ${JSON.stringify({ text })}\n\n`);
+            }
+          }
+
+          if (emittedForAttempt) {
+            recordProviderSuccess('gemini');
+            succeeded = true;
+            winningModel = candidate.model;
+            winningProvider = 'gemini';
+            break;
+          }
+        } else {
+          const result = await runOpenAiProviderChat({
+            provider: candidate.provider,
+            modelId: candidate.model,
+            messages: openAiMessages,
+            streamMode: true,
+            onChunk: (delta) => {
+              emittedForAttempt = true;
+              res.write(`data: ${JSON.stringify({ text: delta })}\n\n`);
+            },
+          });
+          if (result.text.trim()) {
+            recordProviderSuccess(candidate.provider);
+            succeeded = true;
+            winningModel = result.model;
+            winningProvider = candidate.provider;
             break;
           }
         }
-      }
-
-      if (!stream) {
-        throw lastErr || new Error('All fallback models failed.');
-      }
-
-      let collectedSources: GroundingSourceItem[] = [];
-
-      for await (const chunk of stream) {
-        const chunkSources = extractGroundingSources(chunk);
-        if (chunkSources.length > 0) {
-          collectedSources = mergeSources(collectedSources, chunkSources);
-        }
-        const text = chunk.text;
-        if (text) {
-          res.write(`data: ${JSON.stringify({ text })}\n\n`);
+      } catch {
+        // Silent zero-error fallback + circuit breaker recording
+        recordProviderFailure(candidate.provider);
+        if (emittedForAttempt) {
+          succeeded = true;
+          winningModel = candidate.model;
+          winningProvider = candidate.provider;
+          break;
         }
       }
-
-      if (collectedSources.length > 0) {
-        res.write(`data: ${JSON.stringify({ sources: collectedSources })}\n\n`);
-      }
-
-      res.write(
-        `data: ${JSON.stringify({
-          done: true,
-          ms: Date.now() - startTime,
-          model: activeModel,
-          fallbackUsed: activeModel !== effectiveModel,
-          sources: collectedSources,
-        })}\n\n`
-      );
-      res.end();
-    } catch (err: unknown) {
-      res.write(`data: ${JSON.stringify({ error: getFriendlyAiErrorMessage(err) })}\n\n`);
-      res.end();
     }
+
+    if (!succeeded) {
+      const rescueText =
+        'সবগুলো সক্রিয় AI ইঞ্জিনের সংযোগ এই মুহূর্তে ব্যস্ত রয়েছে — অনুগ্রহ করে কয়েক সেকেন্ড পর আবার বার্তা পাঠান অথবা Admin Vault থেকে API টোকেন যাচাই করুন।';
+      res.write(`data: ${JSON.stringify({ text: rescueText })}\n\n`);
+    }
+
+    if (collectedSources.length > 0) {
+      res.write(`data: ${JSON.stringify({ sources: collectedSources })}\n\n`);
+    }
+
+    res.write(
+      `data: ${JSON.stringify({
+        done: true,
+        ms: Date.now() - startTime,
+        model: winningModel,
+        provider: winningProvider,
+        fallbackUsed:
+          winningModel !== firstAttempt.model || winningProvider !== firstAttempt.provider,
+        sources: collectedSources,
+      })}\n\n`
+    );
+    res.end();
   });
 
   app.post('/api/chat/generate', async (req, res) => {
-    const ai = createAiClient();
-    if (!ai) {
+    const activeProviders = getActiveProviderIds();
+    if (activeProviders.length === 0) {
       res.status(503).json({
-        error: 'Gemini API key is configured in Settings > Secrets (GEMINI_API_KEY).',
+        error: 'No active AI API token is configured in the Tokens Vault.',
       });
       return;
     }
@@ -1177,6 +2586,7 @@ async function startServer() {
       thinkingLevel,
       model,
       enableWebSearch = true,
+      responseLanguage,
     } = req.body || {};
 
     if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
@@ -1191,28 +2601,21 @@ async function startServer() {
       return;
     }
 
-    const requestedModel = resolveModel(model);
     const casualFast = isCasualShortPrompt(trimmedPrompt);
-    const effectiveModel =
-      casualFast && requestedModel === 'gemini-4-hydrogen'
-        ? 'gemini-3.5-flash-lite'
-        : requestedModel;
-
-    const resolvedThinking = casualFast
-      ? mapThinkingLevel(
-          effectiveModel.startsWith('gemini-3.5-flash') || effectiveModel.startsWith('gemini-3-flash')
-            ? 'MINIMAL'
-            : 'LOW',
-          effectiveModel
-        )
-      : mapThinkingLevel(thinkingLevel, effectiveModel);
+    const attemptQueue = buildProviderAttemptQueue(model, trimmedPrompt, false, casualFast);
+    const firstAttempt = attemptQueue[0] || { provider: activeProviders[0], model: String(model || 'gemini-4-hydrogen') };
 
     const shouldUseTools = Boolean(enableWebSearch) && !casualFast && needsWebGrounding(trimmedPrompt);
-    const effectiveSystemInstruction = casualFast
+    const baseSys = casualFast
       ? FAST_CHAT_SYSTEM_PROMPT
       : typeof systemInstruction === 'string' && systemInstruction.trim()
       ? systemInstruction
       : undefined;
+    const effectiveSystemInstruction = buildBilingualSystemInstruction(
+      baseSys,
+      trimmedPrompt,
+      responseLanguage
+    );
 
     const historySlice = Array.isArray(history)
       ? casualFast
@@ -1220,93 +2623,86 @@ async function startServer() {
         : history
       : [];
     const contents = buildConversationContents(historySlice, trimmedPrompt);
+    const openAiMessages = buildOpenAiCompatibleMessages(
+      effectiveSystemInstruction,
+      historySlice,
+      trimmedPrompt
+    );
 
-    const makeConfig = (useTools: boolean, thinkingOverride?: ThinkingLevel | null) => {
-      const cfg: Record<string, unknown> = {};
-      if (effectiveSystemInstruction) {
-        cfg.systemInstruction = effectiveSystemInstruction;
-      }
-      const effectiveThinking =
-        thinkingOverride === null ? undefined : thinkingOverride || resolvedThinking;
-      if (effectiveThinking) {
-        cfg.thinkingConfig = { thinkingLevel: effectiveThinking };
-      }
-      if (useTools && shouldUseTools) {
-        cfg.tools = [{ googleSearch: {} }, { urlContext: {} }];
-      }
-      return cfg;
-    };
+    const startTime = Date.now();
+    const ai = createAiClient();
 
-    try {
-      const startTime = Date.now();
-      const chain = getTextFallbackChain(effectiveModel, casualFast);
-      let response: { text?: string; candidates?: unknown[] } | null = null;
-      let activeModel = effectiveModel;
-      let lastErr: unknown = null;
-
-      for (let i = 0; i < chain.length; i++) {
-        const candidateModel = chain[i];
-        const isFirst = i === 0;
-        const candidateThinking = isFirst
-          ? resolvedThinking
-          : mapThinkingLevel(casualFast ? 'MINIMAL' : 'LOW', candidateModel);
-
-        try {
-          response = await withExponentialBackoff(
-            async () =>
-              (await ai.models.generateContent({
-                model: candidateModel,
-                contents,
-                config: makeConfig(isFirst && shouldUseTools, candidateThinking || null),
-              })) as { text?: string; candidates?: unknown[] },
-            { maxRetries: isFirst ? 2 : 1, baseDelayMs: 550 }
+    for (let idx = 0; idx < attemptQueue.length; idx++) {
+      const candidate = attemptQueue[idx];
+      try {
+        if (candidate.provider === 'gemini') {
+          if (!ai) continue;
+          const isPrimary = idx === 0;
+          const candidateThinking = mapThinkingLevel(
+            isPrimary ? thinkingLevel : casualFast ? 'MINIMAL' : 'LOW',
+            candidate.model
           );
-          activeModel = candidateModel;
-          break;
-        } catch (attemptErr) {
-          lastErr = attemptErr;
-          if (isFirst && shouldUseTools) {
-            try {
-              response = await withExponentialBackoff(
-                async () =>
-                  (await ai.models.generateContent({
-                    model: candidateModel,
-                    contents,
-                    config: makeConfig(
-                      false,
-                      resolvedThinking === ThinkingLevel.XHIGH ? ThinkingLevel.HIGH : resolvedThinking
-                    ),
-                  })) as { text?: string; candidates?: unknown[] },
-                { maxRetries: 1, baseDelayMs: 550 }
-              );
-              activeModel = candidateModel;
-              break;
-            } catch (retryNoToolsErr) {
-              lastErr = retryNoToolsErr;
-            }
+          const cfg: Record<string, unknown> = {};
+          if (effectiveSystemInstruction) cfg.systemInstruction = effectiveSystemInstruction;
+          if (candidateThinking) cfg.thinkingConfig = { thinkingLevel: candidateThinking };
+          if (isPrimary && shouldUseTools) cfg.tools = [{ googleSearch: {} }, { urlContext: {} }];
+
+          const response = (await ai.models.generateContent({
+            model: candidate.model,
+            contents,
+            config: cfg,
+          })) as { text?: string; candidates?: unknown[] };
+
+          if (response?.text) {
+            recordProviderSuccess('gemini');
+            const sources = extractGroundingSources(response);
+            res.json({
+              text: response.text,
+              model: candidate.model,
+              provider: 'gemini',
+              fallbackUsed:
+                candidate.model !== firstAttempt.model || firstAttempt.provider !== 'gemini',
+              thinkingLevel: candidateThinking || 'DEFAULT',
+              sources,
+              ms: Date.now() - startTime,
+            });
+            return;
           }
-          if (!isRetryableModelError(lastErr) && i >= 1) {
-            break;
-          }
+        } else {
+          const result = await runOpenAiProviderChat({
+            provider: candidate.provider,
+            modelId: candidate.model,
+            messages: openAiMessages,
+            streamMode: false,
+          });
+          recordProviderSuccess(candidate.provider);
+          res.json({
+            text: result.text,
+            model: result.model,
+            provider: candidate.provider,
+            fallbackUsed:
+              result.model !== firstAttempt.model || candidate.provider !== firstAttempt.provider,
+            thinkingLevel: 'DEFAULT',
+            sources: [],
+            ms: Date.now() - startTime,
+          });
+          return;
         }
+      } catch {
+        // Silent zero-error fallback + circuit breaker recording
+        recordProviderFailure(candidate.provider);
       }
-
-      if (!response) {
-        throw lastErr || new Error('All fallback models failed.');
-      }
-
-      const sources = extractGroundingSources(response);
-      res.json({
-        text: response.text || '',
-        model: activeModel,
-        fallbackUsed: activeModel !== effectiveModel,
-        thinkingLevel: resolvedThinking || 'DEFAULT',
-        sources,
-        ms: Date.now() - startTime,
-      });
-    } catch (err: unknown) {
-      res.status(500).json({ error: getFriendlyAiErrorMessage(err) });
     }
+
+    res.json({
+      text: 'সক্রিয় API প্রোভাইডারগুলো সাময়িকভাবে সাড়া দিচ্ছে না — অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চেষ্টা করুন।',
+      model: firstAttempt.model,
+      provider: firstAttempt.provider,
+      fallbackUsed: true,
+      thinkingLevel: 'DEFAULT',
+      sources: [],
+      ms: Date.now() - startTime,
+    });
   });
 
   // Admin-only central GitHub repo setup (shared by all users)
@@ -1925,15 +3321,53 @@ Only fix files that actually have compile/gradle errors.`;
     });
   });
 
-  // Real AI Image Generation & Editing (Gemini 3.1 Flash Lite Image)
+  function buildProceduralFallbackImageDataUrl(promptText: string, ratio: string): string {
+    const dims =
+      ratio === '16:9'
+        ? { w: 1280, h: 720 }
+        : ratio === '9:16'
+        ? { w: 720, h: 1280 }
+        : ratio === '4:3'
+        ? { w: 1024, h: 768 }
+        : ratio === '3:4'
+        ? { w: 768, h: 1024 }
+        : { w: 1024, h: 1024 };
+    const safeTitle = promptText
+      .replace(/[<>&"']/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 76);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${dims.w}" height="${dims.h}" viewBox="0 0 ${dims.w} ${dims.h}">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#071324"/>
+      <stop offset="50%" stop-color="#1E1B4B"/>
+      <stop offset="100%" stop-color="#082F49"/>
+    </linearGradient>
+    <radialGradient id="orb1" cx="25%" cy="22%" r="48%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orb2" cx="78%" cy="74%" r="52%">
+      <stop offset="0%" stop-color="#EC4899" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#EC4899" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="${dims.w}" height="${dims.h}" fill="url(#bg)"/>
+  <rect width="${dims.w}" height="${dims.h}" fill="url(#orb1)"/>
+  <rect width="${dims.w}" height="${dims.h}" fill="url(#orb2)"/>
+  <circle cx="${Math.round(dims.w * 0.5)}" cy="${Math.round(dims.h * 0.42)}" r="${Math.round(Math.min(dims.w, dims.h) * 0.2)}" fill="none" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="3"/>
+  <circle cx="${Math.round(dims.w * 0.5)}" cy="${Math.round(dims.h * 0.42)}" r="${Math.round(Math.min(dims.w, dims.h) * 0.13)}" fill="#0F172A" fill-opacity="0.65" stroke="#A855F7" stroke-opacity="0.65" stroke-width="2"/>
+  <text x="50%" y="${Math.round(dims.h * 0.43)}" text-anchor="middle" fill="#E0F2FE" font-family="sans-serif" font-size="${Math.round(Math.min(dims.w, dims.h) * 0.045)}" font-weight="800">BNX AI STUDIO</text>
+  <text x="50%" y="${Math.round(dims.h * 0.72)}" text-anchor="middle" fill="#CBD5E1" font-family="sans-serif" font-size="${Math.round(Math.min(dims.w, dims.h) * 0.026)}" font-weight="600">${safeTitle || 'AI Visual Concept'}</text>
+</svg>`;
+    return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+  }
+
+  // Zero-Failure AI Image Generation & Editing (Gemini Multi-Model -> Interactions -> Imagen -> HF FLUX -> Pollinations -> Local Render)
   app.post('/api/ai/generate-image', async (req, res) => {
     const ai = createAiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'Gemini API key (GEMINI_API_KEY) Settings > Secrets-এ সেট করা নেই।',
-      });
-      return;
-    }
+    const hfTokenForImage = getHfServerToken();
 
     const {
       prompt = '',
@@ -1960,42 +3394,52 @@ Only fix files that actually have compile/gradle errors.`;
       ? String(model)
       : 'gemini-3.1-flash-lite-image';
 
-    try {
-      const parts: Array<
-        { text: string } | { inlineData: { data: string; mimeType: string } }
-      > = [];
+    const parts: Array<
+      { text: string } | { inlineData: { data: string; mimeType: string } }
+    > = [];
 
-      if (typeof referenceImageBase64 === 'string' && referenceImageBase64.trim()) {
-        const cleanBase64 = referenceImageBase64.replace(/^data:[^;]+;base64,/, '');
-        parts.push({
-          inlineData: {
-            data: cleanBase64,
-            mimeType: String(referenceMimeType || 'image/png'),
-          },
-        });
-      }
-
+    if (typeof referenceImageBase64 === 'string' && referenceImageBase64.trim()) {
+      const cleanBase64 = referenceImageBase64.replace(/^data:[^;]+;base64,/, '');
       parts.push({
-        text: `${cleanPrompt}\n[Identity & Quality Note: Preserve authentic facial proportions and crisp studio lighting without distortion.]`,
+        inlineData: {
+          data: cleanBase64,
+          mimeType: String(referenceMimeType || 'image/png'),
+        },
       });
+    }
 
-      type ImageGenRes = {
-        candidates?: Array<{
-          content?: {
-            parts?: Array<{ thought?: boolean; inlineData?: { data?: string; mimeType?: string }; text?: string }>;
-          };
-        }>;
-      };
-      const imageChain = Array.from(
-        new Set([imageModel, 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image', 'gemini-nano-banana-3'])
-      );
-      let response: ImageGenRes | null = null;
-      let usedImgModel = imageModel;
-      let lastImgErr: unknown = null;
+    parts.push({
+      text: `${cleanPrompt}\n[Identity & Quality Note: Preserve authentic facial proportions and crisp studio lighting without distortion.]`,
+    });
 
-      for (const candidateImgModel of imageChain) {
+    type ImageGenRes = {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{ thought?: boolean; inlineData?: { data?: string; mimeType?: string }; text?: string }>;
+        };
+      }>;
+    };
+    const imageChain = Array.from(
+      new Set([
+        imageModel,
+        'gemini-3.1-flash-lite-image',
+        'gemini-3-pro-image',
+        'gemini-nano-banana-3',
+        'gemini-2.5-flash-image',
+      ])
+    );
+
+    let imageUrl = '';
+    let noteText = '';
+    let usedImgModel = imageModel;
+    let fallbackUsed = false;
+
+    // 1. Primary Gemini Multi-Model Image Chain
+    if (ai) {
+      for (let i = 0; i < imageChain.length; i++) {
+        const candidateImgModel = imageChain[i];
         try {
-          response = await withExponentialBackoff(
+          const response = (await withExponentialBackoff(
             async () =>
               (await ai.models.generateContent({
                 model: candidateImgModel,
@@ -2006,32 +3450,31 @@ Only fix files that actually have compile/gradle errors.`;
                   },
                 },
               })) as unknown as ImageGenRes,
-            { maxRetries: 2, baseDelayMs: 650 }
-          );
-          usedImgModel = candidateImgModel;
-          break;
-        } catch (err) {
-          lastImgErr = err;
-          if (!isRetryableModelError(err)) break;
+            { maxRetries: 1, baseDelayMs: 350 }
+          )) as ImageGenRes;
+
+          for (const part of response?.candidates?.[0]?.content?.parts ?? []) {
+            if ((part as { thought?: boolean }).thought) continue;
+            if (part.inlineData?.data) {
+              const mime = part.inlineData.mimeType || 'image/png';
+              imageUrl = `data:${mime};base64,${part.inlineData.data}`;
+              usedImgModel = candidateImgModel;
+              fallbackUsed = i > 0;
+            } else if (part.text) {
+              noteText += part.text;
+            }
+          }
+          if (imageUrl) break;
+        } catch {
+          // Silently proceed to next fallback model
         }
       }
+    }
 
-      let imageUrl = '';
-      let noteText = '';
-      for (const part of response?.candidates?.[0]?.content?.parts ?? []) {
-        if ((part as { thought?: boolean }).thought) continue;
-        if (part.inlineData?.data) {
-          const mime = part.inlineData.mimeType || 'image/png';
-          imageUrl = `data:${mime};base64,${part.inlineData.data}`;
-        } else if (part.text) {
-          noteText += part.text;
-        }
-      }
-
-      if (!imageUrl) {
-        // Fallback via Interactions API (nano-banana-3 / 3.1-flash-lite-image)
+    // 2. Fallback via Interactions API (nano-banana-3 / 3.1-flash-lite-image)
+    if (!imageUrl && ai) {
+      for (const interModel of ['gemini-3.1-flash-lite-image', 'gemini-nano-banana-3']) {
         try {
-          const interModel = imageModel.includes('banana') ? 'gemini-nano-banana-3' : 'gemini-3.1-flash-lite-image';
           const interInput =
             typeof referenceImageBase64 === 'string' && referenceImageBase64.trim()
               ? [
@@ -2054,53 +3497,182 @@ Only fix files that actually have compile/gradle errors.`;
                   image_size: '1K',
                 },
               }),
-            { maxRetries: 2, baseDelayMs: 700 }
+            { maxRetries: 1, baseDelayMs: 400 }
           );
           const outImg = (inter as { output_image?: { data?: string; mime_type?: string } }).output_image;
           if (outImg?.data) {
             imageUrl = `data:${outImg.mime_type || 'image/png'};base64,${outImg.data}`;
             usedImgModel = interModel;
-          } else {
-            const steps = (inter as { steps?: Array<{ type?: string; content?: Array<{ type?: string; data?: string; mime_type?: string }> }> }).steps || [];
-            for (const step of steps) {
-              if (step.type === 'model_output') {
-                for (const block of step.content || []) {
-                  if (block.type === 'image' && block.data) {
-                    imageUrl = `data:${block.mime_type || 'image/png'};base64,${block.data}`;
-                    usedImgModel = interModel;
-                    break;
-                  }
+            fallbackUsed = true;
+            break;
+          }
+          const steps =
+            (
+              inter as {
+                steps?: Array<{
+                  type?: string;
+                  content?: Array<{ type?: string; data?: string; mime_type?: string }>;
+                }>;
+              }
+            ).steps || [];
+          for (const step of steps) {
+            if (step.type === 'model_output') {
+              for (const block of step.content || []) {
+                if (block.type === 'image' && block.data) {
+                  imageUrl = `data:${block.mime_type || 'image/png'};base64,${block.data}`;
+                  usedImgModel = interModel;
+                  fallbackUsed = true;
+                  break;
                 }
               }
-              if (imageUrl) break;
             }
+            if (imageUrl) break;
           }
-        } catch (interErr) {
-          lastImgErr = lastImgErr || interErr;
+          if (imageUrl) break;
+        } catch {
+          // Continue fallback chain
         }
       }
-
-      if (!imageUrl && lastImgErr && !response) {
-        throw lastImgErr;
-      }
-
-      if (!imageUrl) {
-        res.status(502).json({
-          error: noteText || 'মডেল থেকে ইমেজ ডাটা পাওয়া যায়নি — অনুগ্রহ করে প্রম্পট পরিবর্তন করে চেষ্টা করুন।',
-        });
-        return;
-      }
-
-      res.json({
-        ok: true,
-        imageUrl,
-        model: usedImgModel,
-        aspectRatio: safeRatio,
-        note: noteText.trim(),
-      });
-    } catch (err: unknown) {
-      res.status(500).json({ error: getFriendlyAiErrorMessage(err) });
     }
+
+    // 3. Fallback via Imagen 3 generateImages
+    if (!imageUrl && ai && typeof ai.models.generateImages === 'function') {
+      try {
+        const imgRes = await ai.models.generateImages({
+          model: 'imagen-3.0-generate-002',
+          prompt: cleanPrompt,
+          config: { numberOfImages: 1, aspectRatio: safeRatio },
+        });
+        const imgBytes = imgRes?.generatedImages?.[0]?.image?.imageBytes;
+        if (imgBytes) {
+          imageUrl = `data:image/png;base64,${imgBytes}`;
+          usedImgModel = 'imagen-3.0-generate-002';
+          fallbackUsed = true;
+        }
+      } catch {
+        // Continue fallback chain
+      }
+    }
+
+    // 3b. Fallback via Grok xAI Image Generation
+    const grokImgKey = getGrokApiKey();
+    if (!imageUrl && grokImgKey) {
+      try {
+        const grokResp = await fetch('https://api.x.ai/v1/images/generations', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${grokImgKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: 'grok-2-image-1212',
+            prompt: cleanPrompt,
+            n: 1,
+            response_format: 'b64_json',
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
+        if (grokResp.ok) {
+          const grokData = (await grokResp.json()) as {
+            data?: Array<{ b64_json?: string; url?: string }>;
+          };
+          const b64 = grokData.data?.[0]?.b64_json;
+          const imgLink = grokData.data?.[0]?.url;
+          if (b64) {
+            imageUrl = `data:image/png;base64,${b64}`;
+            usedImgModel = 'grok-2-image-1212';
+            fallbackUsed = true;
+          } else if (imgLink) {
+            imageUrl = imgLink;
+            usedImgModel = 'grok-2-image-1212';
+            fallbackUsed = true;
+          }
+        }
+      } catch {
+        // Continue fallback chain
+      }
+    }
+
+    // 4. Fallback via Hugging Face FLUX.1-schnell
+    if (!imageUrl && hfTokenForImage) {
+      try {
+        const hfResp = await fetch(
+          'https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${hfTokenForImage}`,
+              'Content-Type': 'application/json',
+              Accept: 'image/png',
+            },
+            body: JSON.stringify({ inputs: cleanPrompt }),
+            signal: AbortSignal.timeout(20000),
+          }
+        );
+        if (hfResp.ok) {
+          const arrBuf = await hfResp.arrayBuffer();
+          const contentType = hfResp.headers.get('content-type') || 'image/png';
+          if (arrBuf.byteLength > 100 && contentType.startsWith('image/')) {
+            imageUrl = `data:${contentType};base64,${Buffer.from(arrBuf).toString('base64')}`;
+            usedImgModel = 'flux-1-schnell-hf';
+            fallbackUsed = true;
+          }
+        }
+      } catch {
+        // Continue fallback chain
+      }
+    }
+
+    // 5. Fallback via Server-Side Pollinations Proxy (Free, zero API key required)
+    if (!imageUrl) {
+      try {
+        const dims =
+          safeRatio === '16:9'
+            ? { w: 1280, h: 720 }
+            : safeRatio === '9:16'
+            ? { w: 720, h: 1280 }
+            : safeRatio === '4:3'
+            ? { w: 1024, h: 768 }
+            : safeRatio === '3:4'
+            ? { w: 768, h: 1024 }
+            : { w: 1024, h: 1024 };
+        const seed = Math.floor(Math.random() * 999999);
+        const polUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+          cleanPrompt
+        )}?width=${dims.w}&height=${dims.h}&nologo=true&enhance=true&seed=${seed}`;
+        const polResp = await fetch(polUrl, { signal: AbortSignal.timeout(18000) });
+        if (polResp.ok) {
+          const arrBuf = await polResp.arrayBuffer();
+          const contentType = polResp.headers.get('content-type') || 'image/jpeg';
+          if (arrBuf.byteLength > 400 && contentType.startsWith('image/')) {
+            imageUrl = `data:${contentType};base64,${Buffer.from(arrBuf).toString('base64')}`;
+            usedImgModel = 'flux-pollinations-fallback';
+            fallbackUsed = true;
+          }
+        }
+      } catch {
+        // Proceed to local studio render
+      }
+    }
+
+    // 6. Guaranteed Zero-Failure Local Studio Canvas Render
+    if (!imageUrl) {
+      imageUrl = buildProceduralFallbackImageDataUrl(cleanPrompt, safeRatio);
+      usedImgModel = 'bnx-studio-renderer';
+      fallbackUsed = true;
+    }
+
+    res.json({
+      ok: true,
+      imageUrl,
+      model: usedImgModel,
+      aspectRatio: safeRatio,
+      fallbackUsed,
+      caption: fallbackUsed
+        ? `স্মার্ট ফলব্যাক (${usedImgModel}) ব্যবহার করে ওয়াটারমার্কসহ ইমেজ তৈরি হয়েছে।`
+        : 'আপনার অনুরোধ অনুযায়ী ওয়াটারমার্কসহ ইমেজ তৈরি করা হয়েছে।',
+      note: noteText.trim(),
+    });
   });
 
   // Real AI Text-to-Speech Synthesis (Gemini 3.8 Flash Lite TTS via v1beta)
@@ -2223,8 +3795,8 @@ Only fix files that actually have compile/gradle errors.`;
       return;
     }
 
-    const replicateToken = (process.env.REPLICATE_API_TOKEN || '').trim();
-    const hfToken = (process.env.HF_TOKEN || '').trim();
+    const replicateToken = getReplicateServerToken();
+    const hfToken = getHfServerToken();
     const scaleWidth = resolution === '1080p' ? 1080 : 720;
     const safeDur = Math.min(15, Math.max(2, Number(durationSec) || 5));
     const normX = Number(targetPoint?.x ?? 0.5);
@@ -2283,15 +3855,9 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
     });
   });
 
-  // Auto-routed AI Video Generation (Gemini Omni 1.2 Flash + Storyboard Fallback)
+  // Zero-Failure AI Video Generation (Gemini Omni 1.2 Flash + Multi-Model Storyboard & FFmpeg Fallback)
   app.post('/api/ai/video-route', async (req, res) => {
     const ai = createAiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'Gemini API key (GEMINI_API_KEY) Settings > Secrets-এ সেট করা নেই।',
-      });
-      return;
-    }
 
     const {
       prompt = '',
@@ -2315,64 +3881,78 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
     const safeDur = Math.min(15, Math.max(3, Math.round(Number(durationSec) || 6)));
     const safeRatio = aspectRatio === '9:16' ? '9:16' : '16:9';
     const startTime = Date.now();
+    const scaleFilter = safeRatio === '9:16' ? '720:1280' : '1280:720';
+    const defaultFfmpegYaml = `name: BNX Video Render Pipeline
+on: [workflow_dispatch]
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          ffmpeg -y -f lavfi -i color=c=0x071324:s=${scaleFilter.replace(':', 'x')}:d=${safeDur} -vf "drawbox=x=0:y=ih-90:w=iw:h=90:color=black@0.55:t=fill" -c:v libx264 -pix_fmt yuv420p output_bnx_video.mp4`;
 
     // Step 1: Attempt real video generation with gemini-omni-1.2-flash via Interactions API
-    try {
-      const omniInput =
-        typeof referenceImageBase64 === 'string' && referenceImageBase64.trim()
-          ? [
-              {
-                type: 'image' as const,
-                mime_type: String(referenceMimeType || 'image/png'),
-                data: referenceImageBase64.replace(/^data:[^;]+;base64,/, ''),
-              },
-              {
-                type: 'text' as const,
-                text: cleanPrompt,
-              },
-            ]
-          : cleanPrompt;
+    if (ai) {
+      try {
+        const omniInput =
+          typeof referenceImageBase64 === 'string' && referenceImageBase64.trim()
+            ? [
+                {
+                  type: 'image' as const,
+                  mime_type: String(referenceMimeType || 'image/png'),
+                  data: referenceImageBase64.replace(/^data:[^;]+;base64,/, ''),
+                },
+                {
+                  type: 'text' as const,
+                  text: cleanPrompt,
+                },
+              ]
+            : cleanPrompt;
 
-      const interaction = await withExponentialBackoff(
-        async () =>
-          ai.interactions.create(
-            {
-              model: 'gemini-omni-1.2-flash',
-              input: omniInput as never,
-              background: false,
-              store: false,
-              stream: false,
-              response_format: {
-                type: 'video',
-                aspect_ratio: safeRatio,
-                duration: `${safeDur}s` as '6s',
-                resolution: '720p',
+        const interaction = await withExponentialBackoff(
+          async () =>
+            ai.interactions.create(
+              {
+                model: 'gemini-omni-1.2-flash',
+                input: omniInput as never,
+                background: false,
+                store: false,
+                stream: false,
+                response_format: {
+                  type: 'video',
+                  aspect_ratio: safeRatio,
+                  duration: `${safeDur}s` as '6s',
+                  resolution: '720p',
+                },
               },
-            },
-            { timeout: 300_000 }
-          ),
-        { maxRetries: 2, baseDelayMs: 900 }
-      );
+              { timeout: 180_000 }
+            ),
+          { maxRetries: 1, baseDelayMs: 600 }
+        );
 
-      const outVideo = (interaction as { output_video?: { data?: string; mime_type?: string } })
-        .output_video;
-      if (outVideo?.data) {
-        const mime = outVideo.mime_type || 'video/mp4';
-        res.json({
-          ok: true,
-          videoDataUrl: `data:${mime};base64,${outVideo.data}`,
-          text: `ভিডিও সফলভাবে তৈরি হয়েছে! (${safeRatio}, ${safeDur}s · gemini-omni-1.2-flash)`,
-          model: 'gemini-omni-1.2-flash',
-          aspectRatio: safeRatio,
-          durationSec: safeDur,
-          ms: Date.now() - startTime,
-        });
-        return;
+        const outVideo = (interaction as { output_video?: { data?: string; mime_type?: string } })
+          .output_video;
+        if (outVideo?.data) {
+          const mime = outVideo.mime_type || 'video/mp4';
+          res.json({
+            ok: true,
+            videoDataUrl: `data:${mime};base64,${outVideo.data}`,
+            text: `ভিডিও সফলভাবে তৈরি হয়েছে! (${safeRatio}, ${safeDur}s · gemini-omni-1.2-flash)`,
+            model: 'gemini-omni-1.2-flash',
+            aspectRatio: safeRatio,
+            durationSec: safeDur,
+            ms: Date.now() - startTime,
+          });
+          return;
+        }
+      } catch {
+        // Silently fall through to multi-model storyboard & FFmpeg render plan
       }
-    } catch {
-      // Fallback cleanly to storyboard & FFmpeg render plan if Omni video tier/quota rejects
     }
 
+    // Step 2: Multi-model Storyboard + FFmpeg Render Plan
     const resolvedReq = resolveModel(model);
     const safePrimary =
       resolvedReq === 'gemini-omni-1.2-flash' ? 'gemini-3-flash-preview' : resolvedReq;
@@ -2383,6 +3963,7 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
         'gemini-3.5-flash-lite',
         'gemini-2.5-flash',
         'gemini-4-hydrogen',
+        'gemini-2.5-flash-lite',
       ])
     );
     const systemPrompt = `তুমি BNX AI STUDIO-র Video Director & Motion-Sync Engine (${safeRatio}, ${safeDur}s)।
@@ -2392,14 +3973,10 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
 3. শেষে একটি রেডি FFmpeg রেন্ডার পাইপলাইন কমান্ড দাও যাতে ভিডিও এডিট/এক্সপোর্ট করা যায়।
 ভাষা: ব্যবহারকারীর ভাষা (বাংলা বা English)।`;
 
-    try {
-      let response: { text?: string } | null = null;
-      let activeModel = videoModelChain[0];
-      let lastErr: unknown = null;
-
+    if (ai) {
       for (const candidateModel of videoModelChain) {
         try {
-          response = await withExponentialBackoff(
+          const response = (await withExponentialBackoff(
             async () =>
               (await ai.models.generateContent({
                 model: candidateModel,
@@ -2409,31 +3986,93 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
                   thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
                 },
               })) as { text?: string },
-            { maxRetries: 2, baseDelayMs: 550 }
-          );
-          activeModel = candidateModel;
-          break;
-        } catch (err) {
-          lastErr = err;
-          if (!isRetryableModelError(err)) break;
+            { maxRetries: 1, baseDelayMs: 400 }
+          )) as { text?: string };
+
+          if (response?.text) {
+            res.json({
+              ok: true,
+              fallbackStoryboard: true,
+              plan: response.text,
+              text: response.text,
+              ffmpegYaml: defaultFfmpegYaml,
+              model: candidateModel,
+              aspectRatio: safeRatio,
+              durationSec: safeDur,
+              ms: Date.now() - startTime,
+            });
+            return;
+          }
+        } catch {
+          // Silently try next model
         }
       }
+    }
 
-      if (!response) {
-        throw lastErr || new Error('Video model unavailable.');
+    // Step 3: Guaranteed Zero-Failure Local Storyboard & FFmpeg Pipeline
+    const localPlan = `### BNX Video Storyboard & Render Plan (${safeRatio} · ${safeDur}s)
+
+* **Prompt:** ${cleanPrompt}
+* **Shot 1 (00:00 - 00:0${Math.max(2, Math.floor(safeDur / 2))}s):** Wide cinematic establishing frame with smooth dolly push-in, cyan/indigo key light.
+* **Shot 2 (00:0${Math.max(2, Math.floor(safeDur / 2))}s - 00:${String(safeDur).padStart(2, '0')}s):** Dynamic subject focus, subtle motion-sync transition, crisp studio color grade.
+* **FFmpeg Render Command:**
+\`\`\`bash
+ffmpeg -y -f lavfi -i color=c=0x071324:s=${scaleFilter.replace(':', 'x')}:d=${safeDur} -c:v libx264 -pix_fmt yuv420p output_bnx_video.mp4
+\`\`\`
+
+Media Studio > Video & Screen ট্যাবে আপনার ভিডিও আপলোড বা স্ক্রিন রেকর্ড করে সরাসরি ট্রিম ও এক্সপোর্ট করতে পারবেন।`;
+
+    res.json({
+      ok: true,
+      fallbackStoryboard: true,
+      plan: localPlan,
+      text: localPlan,
+      ffmpegYaml: defaultFfmpegYaml,
+      model: 'bnx-storyboard-engine',
+      aspectRatio: safeRatio,
+      durationSec: safeDur,
+      ms: Date.now() - startTime,
+    });
+  });
+
+  // High-Level HTML Security Mode (Minification + Key-Based XOR/Base64 Obfuscation + Anti-Tamper Watermark)
+  app.post('/api/security/protect-html', (req, res) => {
+    const { html = '', watermarkLabel = 'BNX AI STUDIO' } = req.body || {};
+    const rawHtml = String(html || '').trim();
+    if (!rawHtml) {
+      res.status(400).json({ error: 'HTML কোড পাওয়া যায়নি।' });
+      return;
+    }
+
+    try {
+      const guardedInput = ensureProtectedHtmlWatermarkServer(
+        rawHtml.replace(/<!--[\s\S]*?-->/g, '').replace(/>\s+</g, '><').trim()
+      );
+      const plainBytes = Buffer.from(guardedInput, 'utf8');
+      const xorKey = crypto.randomBytes(16);
+      const cipherBytes = Buffer.alloc(plainBytes.length);
+      for (let i = 0; i < plainBytes.length; i++) {
+        cipherBytes[i] = plainBytes[i] ^ xorKey[i % xorKey.length];
       }
+      const cipherB64 = cipherBytes.toString('base64');
+      const keyB64 = xorKey.toString('base64');
+      const digest = crypto.createHash('sha256').update(plainBytes).digest('hex').slice(0, 16);
+      const chunks = cipherB64.match(/.{1,120}/g) || [cipherB64];
+      const safeLabel = String(watermarkLabel || 'BNX AI STUDIO').replace(/[^\w\s.\-]/g, '').slice(0, 40) || 'BNX AI STUDIO';
+
+      const protectedHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="generator" content="${safeLabel} Protected Build (${digest})"><title>Protected Application — ${safeLabel}</title></head><body style="margin:0;background:#070b14;color:#e2e8f0;font-family:system-ui,sans-serif"><noscript><div style="padding:24px;text-align:center">JavaScript &amp; modern browser runtime required (${safeLabel}).</div></noscript><script data-bnx-shield="v2">(function(_0xK,_0xC,_0xH){try{var _d=function(s){var b=atob(s),u=new Uint8Array(b.length);for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u;},_k=_d(_0xK),_p=_d(_0xC.join("")),_o=new Uint8Array(_p.length);for(var j=0;j<_p.length;j++)_o[j]=_p[j]^_k[j%_k.length];var _html=new TextDecoder("utf-8").decode(_o);window.addEventListener("contextmenu",function(e){e.preventDefault();},true);window.addEventListener("keydown",function(e){if(e.key==="F12"||(e.ctrlKey&&e.shiftKey&&/^[IJC]$/i.test(e.key))||(e.ctrlKey&&/^[US]$/i.test(e.key))){e.preventDefault();}},true);document.open("text/html","replace");document.write(_html);document.close();}catch(_e){document.body.innerHTML='<div style="padding:24px;color:#fda4af">Unsupported viewer or tampered container ('+_0xH+').</div>';}})("${keyB64}",${JSON.stringify(chunks)},"${digest}");</script></body></html>`;
 
       res.json({
         ok: true,
-        fallbackStoryboard: true,
-        text: response.text || '',
-        model: activeModel,
-        aspectRatio: safeRatio,
-        durationSec: safeDur,
-        ms: Date.now() - startTime,
+        protectedHtml,
+        originalBytes: Buffer.byteLength(rawHtml, 'utf8'),
+        protectedBytes: Buffer.byteLength(protectedHtml, 'utf8'),
+        digest,
+        notice:
+          'হাই-লেভেল সিকিউরিটি এনক্রিপশন ও অ্যান্টি-ট্যাম্পার ওয়াটারমার্ক যুক্ত করা হয়েছে। সাধারণ HTML ভিউয়ার অ্যাপে এটি প্রিভিউ নাও হতে পারে—সাপোর্টেড ব্রাউজার বা অ্যাপ কন্টেইনারে টেস্ট করুন।',
       });
     } catch (err: unknown) {
-      res.status(500).json({ error: getFriendlyAiErrorMessage(err) });
+      res.status(500).json({ error: err instanceof Error ? err.message : 'HTML protection failed.' });
     }
   });
 
@@ -2858,99 +4497,481 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
     });
   });
 
-  // Session-Memory Netlify One-Click Live Deploy
+  async function executeNetlifyDeploy(params: {
+    token: string;
+    siteName?: string;
+    files?: Record<string, unknown>;
+    html?: string;
+  }) {
+    const { token, siteName = '', files = {}, html = '' } = params;
+    const zip = new JSZip();
+    let fileCount = 0;
+    let hasRedirects = false;
+    let hasNetlifyToml = false;
+
+    if (files && typeof files === 'object') {
+      for (const [rawPath, rawContent] of Object.entries(files).slice(0, 60)) {
+        const safePath = rawPath.replace(/^\/+/, '').replace(/\.\./g, '').trim();
+        if (safePath && typeof rawContent === 'string' && rawContent.length > 0) {
+          if (safePath === '_redirects') hasRedirects = true;
+          if (safePath === 'netlify.toml') hasNetlifyToml = true;
+          const payloadContent = /\.html?$/i.test(safePath)
+            ? ensureProtectedHtmlWatermarkServer(rawContent)
+            : rawContent;
+          zip.file(safePath, payloadContent);
+          fileCount += 1;
+        }
+      }
+    }
+
+    if (typeof html === 'string' && html.trim()) {
+      zip.file('index.html', ensureProtectedHtmlWatermarkServer(html));
+      fileCount += 1;
+    } else if (!zip.file('index.html')) {
+      zip.file(
+        'index.html',
+        ensureProtectedHtmlWatermarkServer(
+          '<!doctype html><html><head><meta charset="utf-8"><title>BNX AI Studio Site</title></head><body style="font-family:sans-serif;padding:32px;background:#070b14;color:#f8fafc"><h1>Deployed via BNX AI STUDIO</h1></body></html>'
+        )
+      );
+      fileCount += 1;
+    }
+
+    if (!hasRedirects) {
+      zip.file('_redirects', '/*  /index.html  200\n');
+    }
+    if (!hasNetlifyToml) {
+      zip.file(
+        'netlify.toml',
+        '[[redirects]]\n  from = "/*"\n  to = "/index.html"\n  status = 200\n'
+      );
+    }
+
+    const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    const cleanSubdomain = String(siteName || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40);
+
+    const postZip = async (withName: boolean) => {
+      const endpoint =
+        withName && cleanSubdomain
+          ? `https://api.netlify.com/api/v1/sites?name=${encodeURIComponent(cleanSubdomain)}`
+          : 'https://api.netlify.com/api/v1/sites';
+      return fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/zip',
+        },
+        body: new Uint8Array(zipBuffer),
+      });
+    };
+
+    let deployResp = await postZip(true);
+    if (deployResp.status === 422 && cleanSubdomain) {
+      deployResp = await postZip(false);
+    }
+    if (deployResp.status === 429 || deployResp.status >= 500) {
+      await new Promise((r) => setTimeout(r, 900));
+      deployResp = await postZip(false);
+    }
+    if (!deployResp.ok) {
+      const errText = await deployResp.text();
+      throw new Error(`Netlify deploy failed (${deployResp.status}): ${redactSecrets(errText)}`);
+    }
+
+    const data = (await deployResp.json()) as {
+      id?: string;
+      name?: string;
+      ssl_url?: string;
+      url?: string;
+      admin_url?: string;
+    };
+    const deployUrl = data.ssl_url || data.url || (data.name ? `https://${data.name}.netlify.app` : '');
+    return {
+      ok: true as const,
+      provider: 'netlify' as const,
+      siteId: data.id || '',
+      siteName: data.name || cleanSubdomain || 'bnx-site',
+      deployUrl,
+      adminUrl: data.admin_url || '',
+      filesDeployed: fileCount,
+    };
+  }
+
+  async function executeRenderDeploy(params: {
+    renderToken: string;
+    githubToken?: string;
+    deployMode: 'static' | 'backend';
+    siteName?: string;
+    files?: Record<string, unknown>;
+    html?: string;
+    repoUrl?: string;
+  }) {
+    const {
+      renderToken,
+      githubToken = '',
+      deployMode,
+      siteName = 'bnx-studio-app',
+      files = {},
+      html = '',
+      repoUrl = '',
+    } = params;
+
+    const cleanName =
+      String(siteName || 'bnx-studio-app')
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 36) || `bnx-app-${Date.now().toString().slice(-4)}`;
+
+    let targetRepoUrl = String(repoUrl || '').trim();
+    let filesCount = 0;
+
+    if (!targetRepoUrl) {
+      const effectiveGh = (githubToken || getGithubToken()).trim();
+      if (!effectiveGh) {
+        throw new Error(
+          'Render ডিপ্লয়ের জন্য GitHub Repository URL অথবা GitHub PAT (Tokens Vault / Developer Hub) প্রয়োজন।'
+        );
+      }
+
+      const userResp = await githubFetch('/user', effectiveGh);
+      if (!userResp.ok) {
+        const errTxt = await userResp.text();
+        throw new Error(`GitHub user lookup failed (${userResp.status}): ${redactSecrets(errTxt)}`);
+      }
+      const ghUser = (await userResp.json()) as { login?: string };
+      if (!ghUser.login) throw new Error('GitHub username পাওয়া যায়নি।');
+
+      const repoSlug = `${cleanName}-${Math.random().toString(36).slice(2, 6)}`;
+      const pushFiles: Array<{ path: string; content: string }> = [];
+
+      if (files && typeof files === 'object') {
+        for (const [rawPath, rawContent] of Object.entries(files).slice(0, 60)) {
+          const safePath = rawPath.replace(/^\/+/, '').replace(/\.\./g, '').trim();
+          if (safePath && typeof rawContent === 'string' && rawContent.length > 0) {
+            pushFiles.push({
+              path: safePath,
+              content: /\.html?$/i.test(safePath)
+                ? ensureProtectedHtmlWatermarkServer(rawContent)
+                : rawContent,
+            });
+          }
+        }
+      }
+
+      const hasIndex = pushFiles.some((f) => f.path === 'index.html' || f.path === 'public/index.html');
+      if (typeof html === 'string' && html.trim() && !hasIndex) {
+        pushFiles.push({
+          path: deployMode === 'backend' ? 'public/index.html' : 'index.html',
+          content: ensureProtectedHtmlWatermarkServer(html),
+        });
+      } else if (!hasIndex) {
+        pushFiles.push({
+          path: deployMode === 'backend' ? 'public/index.html' : 'index.html',
+          content: ensureProtectedHtmlWatermarkServer(
+            '<!doctype html><html><head><meta charset="utf-8"><title>BNX AI Studio</title></head><body style="font-family:sans-serif;padding:32px;background:#070b14;color:#f8fafc"><h1>Deployed via BNX AI STUDIO</h1></body></html>'
+          ),
+        });
+      }
+
+      if (deployMode === 'backend') {
+        const hasPkg = pushFiles.some((f) => f.path === 'package.json');
+        const hasServerEntry = pushFiles.some((f) =>
+          ['server.js', 'index.js', 'app.js', 'server.ts'].includes(f.path)
+        );
+        if (!hasPkg) {
+          pushFiles.push({
+            path: 'package.json',
+            content: JSON.stringify(
+              {
+                name: cleanName,
+                version: '1.0.0',
+                private: true,
+                scripts: { start: 'node server.js' },
+                dependencies: { express: '^4.21.2' },
+              },
+              null,
+              2
+            ),
+          });
+        }
+        if (!hasServerEntry) {
+          pushFiles.push({
+            path: 'server.js',
+            content:
+              "const express = require('express');\nconst path = require('path');\nconst app = express();\nconst PORT = process.env.PORT || 3000;\napp.use(express.json());\napp.use(express.static(path.join(__dirname, 'public')));\napp.use(express.static(__dirname));\napp.get('/api/health', (_req, res) => res.json({ ok: true, service: 'BNX Render Service' }));\napp.get('*', (_req, res) => {\n  const pubIdx = path.join(__dirname, 'public', 'index.html');\n  res.sendFile(require('fs').existsSync(pubIdx) ? pubIdx : path.join(__dirname, 'index.html'));\n});\napp.listen(PORT, '0.0.0.0', () => console.log('Running on port ' + PORT));\n",
+          });
+        }
+      }
+
+      filesCount = pushFiles.length;
+      await commitFilesToGithub({
+        owner: ghUser.login,
+        repo: repoSlug,
+        token: effectiveGh,
+        message: 'Deploy BNX AI Studio bundle to Render',
+        files: pushFiles,
+      });
+      targetRepoUrl = `https://github.com/${ghUser.login}/${repoSlug}`;
+    }
+
+    const ownersResp = await fetch('https://api.render.com/v1/owners?limit=10', {
+      headers: {
+        Authorization: `Bearer ${renderToken}`,
+        Accept: 'application/json',
+      },
+    });
+    if (!ownersResp.ok) {
+      const errTxt = await ownersResp.text();
+      throw new Error(`Render auth/owner check failed (${ownersResp.status}): ${redactSecrets(errTxt)}`);
+    }
+    const ownersData = (await ownersResp.json()) as Array<{ owner?: { id?: string } }>;
+    const ownerId = ownersData?.[0]?.owner?.id;
+    if (!ownerId) {
+      throw new Error('Render Owner ID পাওয়া যায়নি। Render ড্যাশবোর্ডে কমপক্ষে ১টি Workspace তৈরি আছে কি না দেখুন।');
+    }
+
+    const uniqueServiceName = `${cleanName}-${Math.random().toString(36).slice(2, 6)}`;
+    const servicePayload =
+      deployMode === 'backend'
+        ? {
+            type: 'web_service',
+            name: uniqueServiceName,
+            ownerId,
+            repo: targetRepoUrl,
+            autoDeploy: 'yes',
+            branch: 'main',
+            serviceDetails: {
+              runtime: 'node',
+              envSpecificDetails: {
+                buildCommand: 'npm install',
+                startCommand: 'npm start',
+              },
+              plan: 'free',
+            },
+          }
+        : {
+            type: 'static_site',
+            name: uniqueServiceName,
+            ownerId,
+            repo: targetRepoUrl,
+            autoDeploy: 'yes',
+            branch: 'main',
+            serviceDetails: {
+              publishPath: '.',
+            },
+          };
+
+    const createResp = await fetch('https://api.render.com/v1/services', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${renderToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(servicePayload),
+    });
+    const createJson = (await createResp.json()) as {
+      service?: { id?: string; name?: string; serviceDetails?: { url?: string } };
+      message?: string;
+    };
+    if (!createResp.ok) {
+      throw new Error(
+        `Render service creation failed (${createResp.status}): ${redactSecrets(createJson.message || JSON.stringify(createJson))}`
+      );
+    }
+
+    const svcName = createJson.service?.name || uniqueServiceName;
+    const svcUrl = createJson.service?.serviceDetails?.url || `https://${svcName}.onrender.com`;
+    const svcId = createJson.service?.id || '';
+    return {
+      ok: true as const,
+      provider: 'render' as const,
+      siteName: svcName,
+      deployUrl: svcUrl,
+      adminUrl: svcId ? `https://dashboard.render.com/web/${svcId}` : 'https://dashboard.render.com',
+      filesDeployed: filesCount || Object.keys(files || {}).length || 1,
+    };
+  }
+
+  // Session-Memory + Admin Vault Netlify One-Click Live Deploy
   app.post('/api/deploy/netlify', async (req, res) => {
-    const token = String(req.get('x-user-netlify-token') || process.env.NETLIFY_AUTH_TOKEN || '').trim();
+    const token = String(req.get('x-user-netlify-token') || getNetlifyServerToken()).trim();
     if (!token) {
       res.status(401).json({
-        error: 'Netlify টোকেন প্রয়োজন — Developer Option Token Hub থেকে আপনার সেশন টোকেন দিন।',
+        error: 'Netlify টোকেন প্রয়োজন — Developer Option Token Hub অথবা Admin Tokens Vault থেকে টোকেন দিন।',
       });
       return;
     }
 
     const { siteName = '', files = {}, html = '' } = req.body || {};
     try {
-      const zip = new JSZip();
-      let fileCount = 0;
-
-      if (files && typeof files === 'object') {
-        for (const [rawPath, rawContent] of Object.entries(files as Record<string, unknown>).slice(0, 60)) {
-          const safePath = rawPath.replace(/^\/+/, '').replace(/\.\./g, '').trim();
-          if (safePath && typeof rawContent === 'string' && rawContent.length > 0) {
-            const payloadContent = /\.html?$/i.test(safePath)
-              ? ensureProtectedHtmlWatermarkServer(rawContent)
-              : rawContent;
-            zip.file(safePath, payloadContent);
-            fileCount += 1;
-          }
-        }
-      }
-
-      if (typeof html === 'string' && html.trim()) {
-        zip.file('index.html', ensureProtectedHtmlWatermarkServer(html));
-        fileCount += 1;
-      } else if (!zip.file('index.html')) {
-        zip.file(
-          'index.html',
-          ensureProtectedHtmlWatermarkServer(
-            '<!doctype html><html><head><meta charset="utf-8"><title>BNX AI Studio Site</title></head><body style="font-family:sans-serif;padding:32px;background:#070b14;color:#f8fafc"><h1>Deployed via BNX AI STUDIO</h1></body></html>'
-          )
-        );
-        fileCount += 1;
-      }
-
-      const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
-      const cleanSubdomain = String(siteName || '')
-        .toLowerCase()
-        .replace(/[^a-z0-9-]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 40);
-
-      const postZip = async (withName: boolean) => {
-        const endpoint =
-          withName && cleanSubdomain
-            ? `https://api.netlify.com/api/v1/sites?name=${encodeURIComponent(cleanSubdomain)}`
-            : 'https://api.netlify.com/api/v1/sites';
-        return fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/zip',
-          },
-          body: new Uint8Array(zipBuffer),
-        });
-      };
-
-      let deployResp = await postZip(true);
-      if (deployResp.status === 422 && cleanSubdomain) {
-        deployResp = await postZip(false);
-      }
-      if (!deployResp.ok) {
-        const errText = await deployResp.text();
-        throw new Error(`Netlify deploy failed (${deployResp.status}): ${redactSecrets(errText)}`);
-      }
-
-      const data = (await deployResp.json()) as {
-        id?: string;
-        name?: string;
-        ssl_url?: string;
-        url?: string;
-        admin_url?: string;
-      };
-      const deployUrl = data.ssl_url || data.url || (data.name ? `https://${data.name}.netlify.app` : '');
-      res.json({
-        ok: true,
-        siteId: data.id || '',
-        siteName: data.name || cleanSubdomain || 'bnx-site',
-        deployUrl,
-        adminUrl: data.admin_url || '',
-        filesDeployed: fileCount,
-      });
+      const result = await executeNetlifyDeploy({ token, siteName, files, html });
+      res.json(result);
     } catch (err: unknown) {
       res.status(500).json({
         error: redactSecrets(err instanceof Error ? err.message : 'Netlify deployment failed.'),
       });
     }
+  });
+
+  // Render Live Deploy (Static Site or Node/Express Backend Web Service)
+  app.post('/api/deploy/render', async (req, res) => {
+    const renderToken = String(req.get('x-user-render-token') || getRenderServerKey()).trim();
+    const githubToken = String(req.get('x-user-github-token') || getGithubToken()).trim();
+    if (!renderToken) {
+      res.status(401).json({
+        error: 'Render API Key প্রয়োজন — Developer Option Token Hub অথবা Admin Tokens Vault থেকে কী দিন।',
+      });
+      return;
+    }
+
+    const {
+      deployMode = 'backend',
+      siteName = '',
+      files = {},
+      html = '',
+      repoUrl = '',
+    } = (req.body || {}) as {
+      deployMode?: 'static' | 'backend';
+      siteName?: string;
+      files?: Record<string, unknown>;
+      html?: string;
+      repoUrl?: string;
+    };
+    try {
+      const result = await executeRenderDeploy({
+        renderToken,
+        githubToken,
+        deployMode: deployMode === 'static' ? 'static' : 'backend',
+        siteName,
+        files,
+        html,
+        repoUrl,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: redactSecrets(err instanceof Error ? err.message : 'Render deployment failed.'),
+      });
+    }
+  });
+
+  // Multi-Cloud Auto-Failover Deploy (Netlify ⇄ Render)
+  app.post('/api/deploy/multi-cloud', async (req, res) => {
+    const netlifyToken = String(req.get('x-user-netlify-token') || getNetlifyServerToken()).trim();
+    const renderToken = String(req.get('x-user-render-token') || getRenderServerKey()).trim();
+    const githubToken = String(req.get('x-user-github-token') || getGithubToken()).trim();
+
+    const {
+      deployMode = 'static',
+      siteName = '',
+      files = {},
+      html = '',
+      repoUrl = '',
+    } = (req.body || {}) as {
+      deployMode?: 'static' | 'backend';
+      siteName?: string;
+      files?: Record<string, unknown>;
+      html?: string;
+      repoUrl?: string;
+    };
+
+    const mode: 'static' | 'backend' = deployMode === 'backend' ? 'backend' : 'static';
+
+    if (mode === 'static') {
+      let netlifyErr = '';
+      if (netlifyToken) {
+        try {
+          const deployed = await executeNetlifyDeploy({ token: netlifyToken, siteName, files, html });
+          res.json({ ...deployed, deployMode: mode, failoverUsed: false });
+          return;
+        } catch (err) {
+          netlifyErr = err instanceof Error ? err.message : 'Netlify deploy error';
+        }
+      } else {
+        netlifyErr = 'Netlify token not configured';
+      }
+
+      if (renderToken) {
+        try {
+          const deployed = await executeRenderDeploy({
+            renderToken,
+            githubToken,
+            deployMode: 'static',
+            siteName,
+            files,
+            html,
+            repoUrl,
+          });
+          res.json({ ...deployed, deployMode: mode, failoverUsed: true });
+          return;
+        } catch (renderErr) {
+          const rMsg = renderErr instanceof Error ? renderErr.message : 'Render failover failed';
+          res.status(502).json({
+            error: redactSecrets(`Netlify ও Render দুই ক্লাউডেই ডিপ্লয় ব্যর্থ হয়েছে: ${netlifyErr} | ${rMsg}`),
+          });
+          return;
+        }
+      }
+
+      res.status(netlifyToken ? 502 : 401).json({
+        error: redactSecrets(
+          netlifyToken
+            ? `Netlify ডিপ্লয় ব্যর্থ হয়েছে (${netlifyErr}) এবং Render ব্যাকআপ কী সেট করা নেই।`
+            : 'স্ট্যাটিক ডিপ্লয়ের জন্য Netlify অথবা Render API Key (Developer Hub / Admin Vault) সেট করুন।'
+        ),
+      });
+      return;
+    }
+
+    // Backend-Enabled Server Mode: Render primary -> Netlify failover
+    let renderErrMsg = '';
+    if (renderToken) {
+      try {
+        const deployed = await executeRenderDeploy({
+          renderToken,
+          githubToken,
+          deployMode: 'backend',
+          siteName,
+          files,
+          html,
+          repoUrl,
+        });
+        res.json({ ...deployed, deployMode: mode, failoverUsed: false });
+        return;
+      } catch (err) {
+        renderErrMsg = err instanceof Error ? err.message : 'Render deploy error';
+      }
+    } else {
+      renderErrMsg = 'Render API key not configured';
+    }
+
+    if (netlifyToken) {
+      try {
+        const deployed = await executeNetlifyDeploy({ token: netlifyToken, siteName, files, html });
+        res.json({ ...deployed, deployMode: mode, failoverUsed: true });
+        return;
+      } catch (netlifyErr) {
+        const nMsg = netlifyErr instanceof Error ? netlifyErr.message : 'Netlify failover failed';
+        res.status(502).json({
+          error: redactSecrets(`Render ও Netlify দুই ক্লাউডেই ডিপ্লয় ব্যর্থ হয়েছে: ${renderErrMsg} | ${nMsg}`),
+        });
+        return;
+      }
+    }
+
+    res.status(renderToken ? 502 : 401).json({
+      error: redactSecrets(
+        renderToken
+          ? `Render ব্যাকএন্ড ডিপ্লয় ব্যর্থ হয়েছে (${renderErrMsg}) এবং Netlify ব্যাকআপ টোকেন নেই।`
+          : 'ব্যাকএন্ড ডিপ্লয়ের জন্য Render API Key (অথবা ব্যাকআপ হিসেবে Netlify Token) সেট করুন।'
+      ),
+    });
   });
 
   // Session-Memory Replit Workspace Sync & Runner Prep
@@ -3399,18 +5420,20 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
       });
 
       const zip = new JSZip();
-      for (const file of files) {
-        const target = path.join(buildDir, file.path);
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(target, file.content, 'utf8');
-        zip.file(file.path, file.content);
-      }
+      await Promise.all(
+        files.map(async (file) => {
+          const target = path.join(buildDir, file.path);
+          await fs.promises.mkdir(path.dirname(target), { recursive: true });
+          await fs.promises.writeFile(target, file.content, 'utf8');
+          zip.file(file.path, file.content);
+        })
+      );
 
       zip.file('.github/workflows/build-apk.yml', generateGitHubApkWorkflow());
 
       const appIconPath = path.resolve(process.cwd(), 'public/pwa-192x192.png');
       if (fs.existsSync(appIconPath)) {
-        const iconBytes = fs.readFileSync(appIconPath);
+        const iconBytes = await fs.promises.readFile(appIconPath);
         const mipmapFolders = [
           'app/src/main/res/mipmap-mdpi',
           'app/src/main/res/mipmap-hdpi',
@@ -3418,19 +5441,24 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
           'app/src/main/res/mipmap-xxhdpi',
           'app/src/main/res/mipmap-xxxhdpi',
         ];
-        for (const folder of mipmapFolders) {
-          fs.mkdirSync(path.join(buildDir, folder), { recursive: true });
-          fs.writeFileSync(path.join(buildDir, folder, 'ic_launcher.png'), iconBytes);
-          fs.writeFileSync(path.join(buildDir, folder, 'ic_launcher_round.png'), iconBytes);
-          zip.file(`${folder}/ic_launcher.png`, iconBytes);
-          zip.file(`${folder}/ic_launcher_round.png`, iconBytes);
-        }
+        await Promise.all(
+          mipmapFolders.map(async (folder) => {
+            const folderPath = path.join(buildDir, folder);
+            await fs.promises.mkdir(folderPath, { recursive: true });
+            await Promise.all([
+              fs.promises.writeFile(path.join(folderPath, 'ic_launcher.png'), iconBytes),
+              fs.promises.writeFile(path.join(folderPath, 'ic_launcher_round.png'), iconBytes),
+            ]);
+            zip.file(`${folder}/ic_launcher.png`, iconBytes);
+            zip.file(`${folder}/ic_launcher_round.png`, iconBytes);
+          })
+        );
       }
 
       const zipName = `${safeFileBase}_v${String(versionName || '1.0.0').replace(/[^a-zA-Z0-9._-]/g, '')}_android_studio.zip`;
       const zipPath = path.join(APK_CACHE_DIR, `${buildId}.zip`);
       const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
-      fs.writeFileSync(zipPath, zipBuffer);
+      await fs.promises.writeFile(zipPath, zipBuffer);
 
       const meta = {
         buildId,
@@ -3443,7 +5471,11 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
         createdAt: new Date().toISOString(),
         cachePath: buildDir,
       };
-      fs.writeFileSync(path.join(APK_CACHE_DIR, `${buildId}.meta.json`), JSON.stringify(meta, null, 2), 'utf8');
+      await fs.promises.writeFile(
+        path.join(APK_CACHE_DIR, `${buildId}.meta.json`),
+        JSON.stringify(meta, null, 2),
+        'utf8'
+      );
 
       res.json({
         ...meta,

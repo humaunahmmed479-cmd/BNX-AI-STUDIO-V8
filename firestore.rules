@@ -73,6 +73,10 @@ service cloud.firestore {
           'watermarkOpacity',
           'watermarkLock',
           'uiVisibility',
+          'packagePrices',
+          'paymentGateway',
+          'socialLinks',
+          'otaUpdate',
           'updatedAt',
           'updatedBy'
         ]) &&
@@ -92,6 +96,10 @@ service cloud.firestore {
         (!('watermarkOpacity' in data) || (data.watermarkOpacity is number && data.watermarkOpacity >= 0.05 && data.watermarkOpacity <= 0.9)) &&
         (!('watermarkLock' in data) || data.watermarkLock is bool) &&
         (!('uiVisibility' in data) || (data.uiVisibility is map && data.uiVisibility.size() <= 20)) &&
+        (!('packagePrices' in data) || (data.packagePrices is map && data.packagePrices.size() <= 12)) &&
+        (!('paymentGateway' in data) || (data.paymentGateway is map && data.paymentGateway.size() <= 10)) &&
+        (!('socialLinks' in data) || (data.socialLinks is map && data.socialLinks.size() <= 8)) &&
+        (!('otaUpdate' in data) || (data.otaUpdate is map && data.otaUpdate.size() <= 10)) &&
         data.updatedAt is timestamp &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128;
     }
@@ -131,6 +139,7 @@ service cloud.firestore {
           'balance',
           'proExpiresAt',
           'proExpiryDate',
+          'redeemedTxId',
           'deviceId',
           'featPhoto',
           'featVideo',
@@ -140,6 +149,7 @@ service cloud.firestore {
           'featAiCommand',
           'featAiApp',
           'featDisplayOver',
+          'featLinuxAi',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -156,6 +166,7 @@ service cloud.firestore {
         (!('balance' in data) || (data.balance is number && data.balance >= 0 && data.balance <= 10000000)) &&
         (!('proExpiresAt' in data) || (data.proExpiresAt is string && data.proExpiresAt.size() <= 24)) &&
         (!('proExpiryDate' in data) || (data.proExpiryDate is string && data.proExpiryDate.size() <= 24)) &&
+        (!('redeemedTxId' in data) || (data.redeemedTxId is string && data.redeemedTxId.size() <= 128)) &&
         (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128)) &&
         (!('featPhoto' in data) || data.featPhoto is bool) &&
         (!('featVideo' in data) || data.featVideo is bool) &&
@@ -165,6 +176,7 @@ service cloud.firestore {
         (!('featAiCommand' in data) || data.featAiCommand is bool) &&
         (!('featAiApp' in data) || data.featAiApp is bool) &&
         (!('featDisplayOver' in data) || data.featDisplayOver is bool) &&
+        (!('featLinuxAi' in data) || data.featLinuxAi is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -225,7 +237,7 @@ service cloud.firestore {
         (!('lastInstallUrl' in data) || (data.lastInstallUrl is string && data.lastInstallUrl.size() <= 512)) &&
         (!('lastBuiltAt' in data) || (data.lastBuiltAt is string && data.lastBuiltAt.size() <= 80)) &&
         (!('liveDeployUrl' in data) || (data.liveDeployUrl is string && data.liveDeployUrl.size() <= 512)) &&
-        (!('deployProvider' in data) || (data.deployProvider is string && data.deployProvider in ['github', 'netlify', 'replit'])) &&
+        (!('deployProvider' in data) || (data.deployProvider is string && data.deployProvider in ['github', 'netlify', 'replit', 'render'])) &&
         (!('files' in data) || (data.files is map && data.files.size() <= 10)) &&
         (!('chatContext' in data) || (data.chatContext is list && data.chatContext.size() <= 8)) &&
         data.createdAt is timestamp;
@@ -325,6 +337,168 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAdminTokensConfig(data) {
+      return data.keys().hasAll(['githubPat', 'renderApiKey', 'netlifyToken', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'githubPat',
+          'renderApiKey',
+          'netlifyToken',
+          'linuxAiApiKey',
+          'linuxAiBaseUrl',
+          'linuxAiModel',
+          'geminiApiKey',
+          'replicateToken',
+          'hfToken',
+          'agentRouterToken',
+          'agentRouterBaseUrl',
+          'grokApiKey',
+          'disabledProviders',
+          'updatedBy',
+          'updatedAt'
+        ]) &&
+        data.githubPat is string && data.githubPat.size() <= 512 &&
+        data.renderApiKey is string && data.renderApiKey.size() <= 512 &&
+        data.netlifyToken is string && data.netlifyToken.size() <= 512 &&
+        (!('linuxAiApiKey' in data) || (data.linuxAiApiKey is string && data.linuxAiApiKey.size() <= 512)) &&
+        (!('linuxAiBaseUrl' in data) || (data.linuxAiBaseUrl is string && data.linuxAiBaseUrl.size() <= 512)) &&
+        (!('linuxAiModel' in data) || (data.linuxAiModel is string && data.linuxAiModel.size() <= 160)) &&
+        (!('geminiApiKey' in data) || (data.geminiApiKey is string && data.geminiApiKey.size() <= 512)) &&
+        (!('replicateToken' in data) || (data.replicateToken is string && data.replicateToken.size() <= 512)) &&
+        (!('hfToken' in data) || (data.hfToken is string && data.hfToken.size() <= 512)) &&
+        (!('agentRouterToken' in data) || (data.agentRouterToken is string && data.agentRouterToken.size() <= 512)) &&
+        (!('agentRouterBaseUrl' in data) || (data.agentRouterBaseUrl is string && data.agentRouterBaseUrl.size() <= 512)) &&
+        (!('grokApiKey' in data) || (data.grokApiKey is string && data.grokApiKey.size() <= 512)) &&
+        (!('disabledProviders' in data) || (data.disabledProviders is list && data.disabledProviders.size() <= 8)) &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSmsTransaction(data) {
+      return data.keys().hasAll(['trxId', 'amount', 'method', 'used', 'verified', 'createdAt']) &&
+        data.keys().hasOnly([
+          'trxId',
+          'amount',
+          'method',
+          'sender',
+          'recipientNumber',
+          'rawMessage',
+          'message',
+          'receivedAtMs',
+          'used',
+          'verified',
+          'verifiedByUid',
+          'verifiedAt',
+          'packageId',
+          'packagePriceBdt',
+          'createdAt'
+        ]) &&
+        data.trxId is string && data.trxId.size() >= 3 && data.trxId.size() <= 80 &&
+        data.amount is number && data.amount >= 1 && data.amount <= 1000000 &&
+        data.method is string && data.method in ['bKash', 'Nagad'] &&
+        (!('sender' in data) || (data.sender is string && data.sender.size() <= 80)) &&
+        (!('recipientNumber' in data) || (data.recipientNumber is string && data.recipientNumber.size() <= 64)) &&
+        (!('rawMessage' in data) || (data.rawMessage is string && data.rawMessage.size() <= 600)) &&
+        (!('message' in data) || (data.message is string && data.message.size() <= 600)) &&
+        (!('receivedAtMs' in data) || (data.receivedAtMs is number && data.receivedAtMs >= 0)) &&
+        data.used is bool &&
+        data.verified is bool &&
+        (!('verifiedByUid' in data) || (data.verifiedByUid is string && data.verifiedByUid.size() <= 128)) &&
+        (!('verifiedAt' in data) || data.verifiedAt is timestamp) &&
+        (!('packageId' in data) || (data.packageId is string && data.packageId in ['starter_7d', 'pro_30d', 'lifetime_elite'])) &&
+        (!('packagePriceBdt' in data) || (data.packagePriceBdt is number && data.packagePriceBdt >= 1 && data.packagePriceBdt <= 1000000)) &&
+        data.createdAt is timestamp;
+    }
+
+    function expectedPackagePriceForLimit(dailyLimit) {
+      return exists(/databases/$(database)/documents/appConfig/global) &&
+        ('packagePrices' in get(/databases/$(database)/documents/appConfig/global).data)
+        ? (
+            dailyLimit == 1000 && ('lifetimeBdt' in get(/databases/$(database)/documents/appConfig/global).data.packagePrices)
+              ? get(/databases/$(database)/documents/appConfig/global).data.packagePrices.lifetimeBdt
+              : (dailyLimit == 500 && ('pro30dBdt' in get(/databases/$(database)/documents/appConfig/global).data.packagePrices)
+                ? get(/databases/$(database)/documents/appConfig/global).data.packagePrices.pro30dBdt
+                : (dailyLimit == 250 && ('starter7dBdt' in get(/databases/$(database)/documents/appConfig/global).data.packagePrices)
+                  ? get(/databases/$(database)/documents/appConfig/global).data.packagePrices.starter7dBdt
+                  : -1))
+          )
+        : (dailyLimit == 1000 ? 1499 : (dailyLimit == 500 ? 399 : (dailyLimit == 250 ? 149 : -1)));
+    }
+
+    function isValidVipTransaction(data) {
+      return data.keys().hasAll(['userEmail', 'trxId', 'planId', 'proDays', 'createdBy', 'createdAt', 'redeemed']) &&
+        data.keys().hasOnly(['userEmail', 'trxId', 'planId', 'proDays', 'createdBy', 'createdAt', 'redeemed', 'redeemedByUid', 'redeemedAt']) &&
+        data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 180 &&
+        data.trxId is string && data.trxId.size() >= 3 && data.trxId.size() <= 80 &&
+        data.planId is string && data.planId in ['starter_7d', 'pro_30d', 'lifetime_elite'] &&
+        data.proDays is number && data.proDays >= 1 && data.proDays <= 36500 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.redeemed is bool &&
+        (!('redeemedByUid' in data) || (data.redeemedByUid is string && data.redeemedByUid.size() <= 128)) &&
+        (!('redeemedAt' in data) || data.redeemedAt is timestamp);
+    }
+
+    function isValidConnectedRepo(data) {
+      return data.keys().hasAll(['ownerUid', 'ownerName', 'ownerEmail', 'repoFullName', 'defaultBranch', 'privateRepo', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'ownerName', 'ownerEmail', 'repoFullName', 'defaultBranch', 'privateRepo', 'updatedAt']) &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120 &&
+        data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 180 &&
+        data.repoFullName is string && data.repoFullName.size() >= 3 && data.repoFullName.size() <= 160 &&
+        data.defaultBranch is string && data.defaultBranch.size() >= 1 && data.defaultBranch.size() <= 64 &&
+        data.privateRepo is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRequest(data) {
+      return data.keys().hasAll([
+          'uid',
+          'userEmail',
+          'userName',
+          'planId',
+          'planLabel',
+          'amountLabel',
+          'method',
+          'senderAccount',
+          'trxId',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'userEmail',
+          'userName',
+          'planId',
+          'planLabel',
+          'amountLabel',
+          'method',
+          'senderAccount',
+          'trxId',
+          'status',
+          'reviewedBy',
+          'reviewedAt',
+          'adminNote',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid is string && isValidId(data.uid) &&
+        data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 180 &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        data.planId is string && data.planId in ['starter_7d', 'pro_30d', 'lifetime_elite'] &&
+        data.planLabel is string && data.planLabel.size() >= 1 && data.planLabel.size() <= 80 &&
+        data.amountLabel is string && data.amountLabel.size() >= 1 && data.amountLabel.size() <= 64 &&
+        data.method is string && data.method in ['bKash', 'Nagad', 'Rocket', 'Binance/USDT', 'PayPal'] &&
+        data.senderAccount is string && data.senderAccount.size() >= 3 && data.senderAccount.size() <= 120 &&
+        data.trxId is string && data.trxId.size() >= 4 && data.trxId.size() <= 80 &&
+        data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
+        (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128)) &&
+        (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
+        (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // 1. Global App Config: signed-in users can read, ONLY Admin can write
@@ -356,6 +530,10 @@ service cloud.firestore {
           'watermarkOpacity',
           'watermarkLock',
           'uiVisibility',
+          'packagePrices',
+          'paymentGateway',
+          'socialLinks',
+          'otaUpdate',
           'updatedAt',
           'updatedBy'
         ]);
@@ -392,6 +570,7 @@ service cloud.firestore {
         (!('featAiCommand' in incoming()) || incoming().featAiCommand == false) &&
         (!('featAiApp' in incoming()) || incoming().featAiApp == false) &&
         (!('featDisplayOver' in incoming()) || incoming().featDisplayOver == false) &&
+        (!('featLinuxAi' in incoming()) || incoming().featLinuxAi == false) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isEmailVerified() && isValidId(uid) &&
@@ -411,6 +590,43 @@ service cloud.firestore {
               'deviceId',
               'updatedAt'
             ])
+          ) ||
+          (
+            isOwner(uid) &&
+            existing().banned == false &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'role',
+              'isPro',
+              'dailyLimit',
+              'proExpiresAt',
+              'proExpiryDate',
+              'redeemedTxId',
+              'updatedAt'
+            ]) &&
+            incoming().redeemedTxId is string &&
+            isValidId(incoming().redeemedTxId) &&
+            incoming().role == 'PRO' &&
+            incoming().isPro == true &&
+            incoming().dailyLimit >= 1 &&
+            incoming().dailyLimit <= 1000 &&
+            (
+              (
+                exists(/databases/$(database)/documents/vip_transactions/$(incoming().redeemedTxId)) &&
+                get(/databases/$(database)/documents/vip_transactions/$(incoming().redeemedTxId)).data.redeemed == false &&
+                get(/databases/$(database)/documents/vip_transactions/$(incoming().redeemedTxId)).data.userEmail == request.auth.token.email.lower() &&
+                getAfter(/databases/$(database)/documents/vip_transactions/$(incoming().redeemedTxId)).data.redeemed == true &&
+                getAfter(/databases/$(database)/documents/vip_transactions/$(incoming().redeemedTxId)).data.redeemedByUid == request.auth.uid
+              ) ||
+              (
+                exists(/databases/$(database)/documents/sms_transactions/$(incoming().redeemedTxId)) &&
+                get(/databases/$(database)/documents/sms_transactions/$(incoming().redeemedTxId)).data.used == false &&
+                get(/databases/$(database)/documents/sms_transactions/$(incoming().redeemedTxId)).data.createdAt >= request.time - duration.value(24, 'h') &&
+                get(/databases/$(database)/documents/sms_transactions/$(incoming().redeemedTxId)).data.amount == expectedPackagePriceForLimit(incoming().dailyLimit) &&
+                getAfter(/databases/$(database)/documents/sms_transactions/$(incoming().redeemedTxId)).data.used == true &&
+                getAfter(/databases/$(database)/documents/sms_transactions/$(incoming().redeemedTxId)).data.verified == true &&
+                getAfter(/databases/$(database)/documents/sms_transactions/$(incoming().redeemedTxId)).data.verifiedByUid == request.auth.uid
+              )
+            )
           )
         );
       allow delete: if isAdmin() && isValidId(uid);
@@ -636,6 +852,170 @@ service cloud.firestore {
           'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(vaultId);
+    }
+
+    // 10. Admin Integration Tokens Vault (Admin-Only)
+    match /admin_config/{configId} {
+      allow get, list: if isAdmin() && isValidId(configId);
+      allow create: if isAdmin() && isValidId(configId) &&
+        isValidAdminTokensConfig(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(configId) &&
+        isValidAdminTokensConfig(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'githubPat',
+          'renderApiKey',
+          'netlifyToken',
+          'linuxAiApiKey',
+          'linuxAiBaseUrl',
+          'linuxAiModel',
+          'geminiApiKey',
+          'replicateToken',
+          'hfToken',
+          'agentRouterToken',
+          'agentRouterBaseUrl',
+          'grokApiKey',
+          'disabledProviders',
+          'updatedBy',
+          'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(configId);
+    }
+
+    // 11. Admin-Registered VIP Payment Transactions (Email + TrxID)
+    match /vip_transactions/{txId} {
+      allow get: if isValidId(txId) && (
+        isAdmin() ||
+        (isEmailVerified() && (resource == null || existing().userEmail == request.auth.token.email.lower()))
+      );
+      allow list: if isAdmin() || (
+        isEmailVerified() && existing().userEmail == request.auth.token.email.lower()
+      );
+      allow create: if isAdmin() && isValidId(txId) &&
+        isValidVipTransaction(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().redeemed == false;
+      allow update: if isValidId(txId) && isValidVipTransaction(incoming()) && (
+        isAdmin() ||
+        (
+          isEmailVerified() &&
+          existing().userEmail == request.auth.token.email.lower() &&
+          existing().redeemed == false &&
+          incoming().redeemed == true &&
+          incoming().redeemedByUid == request.auth.uid &&
+          incoming().redeemedAt == request.time &&
+          incoming().userEmail == existing().userEmail &&
+          incoming().trxId == existing().trxId &&
+          incoming().planId == existing().planId &&
+          incoming().proDays == existing().proDays &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['redeemed', 'redeemedByUid', 'redeemedAt'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(txId);
+    }
+
+    // 12. User-Scoped Connected Repositories (Owner + Admin audit)
+    match /connectedRepos/{repoId} {
+      allow get: if isValidId(repoId) && isSignedIn() && (
+        isAdmin() || resource == null || existing().ownerUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow create: if isEmailVerified() && isValidId(repoId) &&
+        isValidConnectedRepo(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isEmailVerified() && isValidId(repoId) &&
+        isValidConnectedRepo(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || (existing().ownerUid == request.auth.uid && incoming().ownerUid == existing().ownerUid));
+      allow delete: if isValidId(repoId) && isSignedIn() && (isAdmin() || existing().ownerUid == request.auth.uid);
+    }
+
+    // 13. User Payment TrxID Approval Queue (User create pending only; Admin-only approve/reject)
+    match /payment_requests/{reqId} {
+      allow get: if isValidId(reqId) && isSignedIn() && (
+        isAdmin() || resource == null || existing().uid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (isAdmin() || existing().uid == request.auth.uid);
+      allow create: if isEmailVerified() && isValidId(reqId) &&
+        isValidPaymentRequest(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        !('reviewedBy' in incoming()) &&
+        !('reviewedAt' in incoming()) &&
+        !('adminNote' in incoming()) &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.banned == false;
+      allow update: if isAdmin() && isValidId(reqId) &&
+        isValidPaymentRequest(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().trxId == existing().trxId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().status in ['pending', 'approved', 'rejected'] &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'reviewedBy',
+          'reviewedAt',
+          'adminNote',
+          'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(reqId);
+    }
+
+    // 14. Automated bKash/Nagad SMS Transactions (Android SMS Reader -> Instant 24h Verification)
+    match /sms_transactions/{txId} {
+      allow get: if isValidId(txId) && (isAdmin() || isEmailVerified());
+      allow list: if isAdmin() || (
+        isEmailVerified() &&
+        existing().used == false
+      );
+      allow create: if isAdmin() && isValidId(txId) &&
+        isValidSmsTransaction(incoming()) &&
+        incoming().used == false &&
+        incoming().verified == false &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(txId) && isValidSmsTransaction(incoming()) && (
+        isAdmin() ||
+        (
+          isEmailVerified() &&
+          existing().used == false &&
+          existing().createdAt >= request.time - duration.value(24, 'h') &&
+          incoming().used == true &&
+          incoming().verified == true &&
+          incoming().verifiedByUid == request.auth.uid &&
+          incoming().verifiedAt == request.time &&
+          incoming().trxId == existing().trxId &&
+          incoming().amount == existing().amount &&
+          incoming().method == existing().method &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().packagePriceBdt == existing().amount &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'used',
+            'verified',
+            'verifiedByUid',
+            'verifiedAt',
+            'packageId',
+            'packagePriceBdt'
+          ])
+        )
+      );
+      allow delete: if isValidId(txId) && (
+        isAdmin() ||
+        (
+          isEmailVerified() &&
+          existing().used == false &&
+          existing().createdAt < request.time - duration.value(24, 'h')
+        )
+      );
     }
   }
 }

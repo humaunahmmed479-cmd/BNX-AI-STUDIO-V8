@@ -41,6 +41,7 @@ import type {
 } from '../types';
 import { inferProjectCategory } from '../lib/storage';
 import { embedWatermarkInHtml } from '../lib/watermark';
+import type { DeployTargetPayload } from './DeployChoiceModal';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface ProjectsViewProps {
@@ -64,7 +65,8 @@ interface ProjectsViewProps {
   onRenameProject: (id: string, nextTitle: string) => void;
   onSaveBuiltApkProject?: (project: SavedProject) => void;
   onStartPipelinePrompt?: (prompt: string) => void;
-  onUpdateProjectDeploy?: (id: string, liveDeployUrl: string, provider: 'netlify' | 'replit') => void;
+  onUpdateProjectDeploy?: (id: string, liveDeployUrl: string, provider: 'netlify' | 'replit' | 'render') => void;
+  onRequestDeploy?: (target: DeployTargetPayload, projectId?: string) => void;
   onDeleteProject: (id: string) => void;
   onClearProjects: () => void;
   onToast: (msg: string) => void;
@@ -151,6 +153,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   onSaveBuiltApkProject,
   onStartPipelinePrompt,
   onUpdateProjectDeploy,
+  onRequestDeploy,
   onDeleteProject,
   onClearProjects,
   onToast,
@@ -990,7 +993,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                             className="inline-flex items-center gap-1 rounded-md border border-teal-500/35 bg-teal-500/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-teal-600 hover:underline dark:text-teal-300"
                           >
                             <Globe className="h-3 w-3" />
-                            {item.deployProvider === 'replit' ? 'Replit Live' : 'Netlify Live'}
+                            {item.deployProvider === 'replit'
+                              ? 'Replit Live'
+                              : item.deployProvider === 'render'
+                              ? 'Render Live'
+                              : 'Netlify Live'}
                           </a>
                         )}
                         {item.githubRepo && (
@@ -1038,11 +1045,30 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                       <button
                         type="button"
                         disabled={deployingProjectId === item.id}
-                        onClick={() => void handleDeployProjectLive(item, 'netlify')}
+                        onClick={() => {
+                          if (onRequestDeploy) {
+                            const htmlMatch = /```html\r?\n([\s\S]*?)```/i.exec(item.res || '');
+                            const rawHtml = item.embeddedHtml || htmlMatch?.[1] || '';
+                            onRequestDeploy(
+                              {
+                                title: displayTitle,
+                                siteName: displayTitle,
+                                html: rawHtml,
+                                files: item.files || (rawHtml ? { 'index.html': rawHtml } : {}),
+                                repoUrl: item.githubRepo
+                                  ? `https://github.com/${item.githubRepo}`
+                                  : undefined,
+                              },
+                              item.id
+                            );
+                          } else {
+                            void handleDeployProjectLive(item, 'netlify');
+                          }
+                        }}
                         className="inline-flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-lg border border-teal-500/40 bg-teal-500/10 px-2.5 text-[11px] font-bold text-teal-700 hover:bg-teal-500/20 disabled:opacity-50 dark:text-teal-300"
                       >
                         <Rocket className="h-3 w-3" />
-                        {deployingProjectId === item.id ? 'Deploying…' : 'Netlify'}
+                        {deployingProjectId === item.id ? 'Deploying…' : 'Deploy Live'}
                       </button>
                     )}
                     {item.lastInstallUrl && (
@@ -1673,11 +1699,31 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   <button
                     type="button"
                     disabled={deployingProjectId === inspectProject.id}
-                    onClick={() => void handleDeployProjectLive(inspectProject, 'netlify')}
+                    onClick={() => {
+                      if (onRequestDeploy) {
+                        const htmlMatch = /```html\r?\n([\s\S]*?)```/i.exec(inspectProject.res || '');
+                        const rawHtml = inspectProject.embeddedHtml || htmlMatch?.[1] || '';
+                        onRequestDeploy(
+                          {
+                            title: inspectProject.title || 'BNX App',
+                            siteName: inspectProject.title || 'bnx-app',
+                            html: rawHtml,
+                            files:
+                              inspectProject.files || (rawHtml ? { 'index.html': rawHtml } : {}),
+                            repoUrl: inspectProject.githubRepo
+                              ? `https://github.com/${inspectProject.githubRepo}`
+                              : undefined,
+                          },
+                          inspectProject.id
+                        );
+                      } else {
+                        void handleDeployProjectLive(inspectProject, 'netlify');
+                      }
+                    }}
                     className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-teal-500/40 bg-teal-500/10 px-3 text-xs font-bold text-teal-700 dark:text-teal-300"
                   >
                     <Rocket className="h-3.5 w-3.5" />
-                    Deploy Netlify
+                    Deploy Live (Netlify / Render)
                   </button>
                   <button
                     type="button"

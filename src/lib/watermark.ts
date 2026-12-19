@@ -5,84 +5,121 @@ function shortStamp(uid?: string): string {
   return (clean.slice(0, 6) || 'BNX').toUpperCase();
 }
 
+function encodeUtf8Base64(input: string): string {
+  try {
+    const bytes = new TextEncoder().encode(input);
+    let bin = '';
+    bytes.forEach((b) => {
+      bin += String.fromCharCode(b);
+    });
+    return btoa(bin);
+  } catch {
+    return btoa('BNX AI STUDIO');
+  }
+}
+
 /**
- * Bakes multi-layer anti-tamper watermark directly into canvas pixels:
- * 1) Tiled diagonal watermark across the frame so simple cropping cannot remove it.
- * 2) Corner cryptographic stamp pill baked into pixels.
+ * Bakes a clean, minimalist corner signature directly into generated image pixels
+ * without obstructing the photo with heavy boxes or diagonal lattices.
  */
 export function bakeWatermarkOnCanvas(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   settings: WatermarkSettings,
-  userUid?: string
+  _userUid?: string
 ): void {
-  if (!settings.enabled && !settings.lockTamper) return;
-  const label = (settings.text || 'BNX AI STUDIO').trim().slice(0, 32) || 'BNX AI STUDIO';
-  const uidTag = shortStamp(userUid);
-  const fullStamp = `${label} · ${uidTag}`;
-  const baseAlpha = Math.min(0.65, Math.max(0.12, settings.opacity || 0.24));
+  if (!settings || settings.enabled === false) return;
+
+  const rawLabel = (settings.text || '').trim();
+  const signature =
+    !rawLabel || /^bnx\s+ai\s+studio$/i.test(rawLabel)
+      ? 'By BNX'
+      : rawLabel.slice(0, 32);
+
+  const fontSize = Math.max(12, Math.round(Math.min(width, height) * 0.023));
+  const margin = Math.max(12, Math.round(Math.min(width, height) * 0.022));
 
   ctx.save();
-  const diagFontSize = Math.max(12, Math.round(Math.min(width, height) * 0.032));
-  ctx.font = `700 ${diagFontSize}px sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-
-  if (settings.lockTamper) {
-    // Diagonal repeating lattice
-    const stepX = Math.max(180, Math.round(width * 0.36));
-    const stepY = Math.max(120, Math.round(height * 0.28));
-    for (let y = -height * 0.2; y < height * 1.2; y += stepY) {
-      for (let x = -width * 0.2; x < width * 1.2; x += stepX) {
-        ctx.save();
-        ctx.translate(x, y);
-        ctx.rotate(-0.42);
-        ctx.fillStyle = `rgba(255, 255, 255, ${baseAlpha * 0.72})`;
-        ctx.strokeStyle = `rgba(7, 11, 20, ${baseAlpha * 0.55})`;
-        ctx.lineWidth = Math.max(1, diagFontSize * 0.08);
-        ctx.strokeText(fullStamp, 0, 0);
-        ctx.fillText(fullStamp, 0, 0);
-        ctx.restore();
-      }
-    }
-  }
-
-  // Bottom-right corner stamp baked directly into pixel buffer
-  const badgeFontSize = Math.max(11, Math.round(Math.min(width, height) * 0.026));
-  ctx.font = `700 ${badgeFontSize}px monospace`;
-  const textWidth = ctx.measureText(fullStamp).width;
-  const padX = Math.max(10, Math.round(badgeFontSize * 0.8));
-  const padY = Math.max(6, Math.round(badgeFontSize * 0.45));
-  const boxW = Math.min(width - 16, textWidth + padX * 2);
-  const boxH = badgeFontSize + padY * 2;
-  const bx = Math.max(8, width - boxW - 12);
-  const by = Math.max(8, height - boxH - 12);
-
-  ctx.fillStyle = `rgba(7, 11, 20, ${Math.min(0.78, baseAlpha + 0.35)})`;
-  ctx.fillRect(bx, by, boxW, boxH);
-  ctx.strokeStyle = `rgba(34, 211, 238, ${Math.min(0.8, baseAlpha + 0.3)})`;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(bx, by, boxW, boxH);
-
-  ctx.fillStyle = `rgba(248, 250, 252, ${Math.min(0.95, baseAlpha + 0.62)})`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(fullStamp, bx + boxW / 2, by + boxH / 2, boxW - 8);
+  ctx.font = `600 ${fontSize}px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'bottom';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.52)';
+  ctx.shadowBlur = Math.max(4, Math.round(fontSize * 0.35));
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 1;
+  const alpha = Math.min(0.92, Math.max(0.55, (settings.opacity || 0.24) + 0.5));
+  ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+  ctx.fillText(signature, width - margin, height - margin);
   ctx.restore();
 }
 
+/**
+ * Composites the subtle corner signature onto an image DataURL/URL
+ * before storing, previewing, sharing, or downloading.
+ */
+export async function bakeWatermarkOnImageDataUrl(
+  imageDataUrl: string,
+  settings: WatermarkSettings,
+  userUid?: string
+): Promise<string> {
+  if (!imageDataUrl || typeof document === 'undefined') return imageDataUrl;
+  if (settings && settings.enabled === false) return imageDataUrl;
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const w = Math.max(1, img.naturalWidth || img.width || 1024);
+        const h = Math.max(1, img.naturalHeight || img.height || 1024);
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(imageDataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        bakeWatermarkOnCanvas(
+          ctx,
+          w,
+          h,
+          { ...settings, enabled: settings?.enabled !== false, lockTamper: false },
+          userUid
+        );
+        resolve(canvas.toDataURL('image/png'));
+      } catch {
+        resolve(imageDataUrl);
+      }
+    };
+    img.onerror = () => resolve(imageDataUrl);
+    img.src = imageDataUrl;
+  });
+}
+
+/**
+ * Injects a permanent, self-healing, obfuscated anti-tamper BNX AI STUDIO watermark
+ * (corner badge + bottom footer bar + MutationObserver + interval guard) into HTML output.
+ */
 export function embedWatermarkInHtml(
   html: string,
   settings: WatermarkSettings,
   userUid?: string
 ): string {
-  if (!settings.enabled && !settings.lockTamper) return html;
+  if (!html || typeof html !== 'string') return html;
+  if (/data-bnx-wm-guard="1"/i.test(html)) return html;
+
   const label = (settings.text || 'BNX AI STUDIO').trim().slice(0, 40) || 'BNX AI STUDIO';
   const uidTag = shortStamp(userUid);
-  const watermarkTag = `\n<!-- Protected Watermark: ${label} | ID:${uidTag} -->\n<div data-bnx-watermark="locked" style="position:fixed;right:10px;bottom:10px;z-index:99999;pointer-events:none;font:700 11px/1.2 monospace;padding:5px 9px;border-radius:8px;background:rgba(7,11,20,0.72);color:#e2e8f0;border:1px solid rgba(34,211,238,0.45);user-select:none;">${label} · ${uidTag}</div>\n`;
+  const fullStamp = `${label} · ${uidTag}`;
+  const b64Badge = encodeUtf8Base64(fullStamp);
+  const b64Footer = encodeUtf8Base64(`Built & Protected by ${label} (${uidTag})`);
+
+  const guardScript = `\n<!-- Protected Watermark: ${label} | ID:${uidTag} -->\n<script data-bnx-wm-guard="1">(function(){var b=function(s){try{return decodeURIComponent(escape(atob(s)));}catch(_){return atob(s);}},t1=b("${b64Badge}"),t2=b("${b64Footer}");function ensure(){try{var root=document.body||document.documentElement;if(!root)return;var badge=document.getElementById("bnx-wm-locked");if(!badge){badge=document.createElement("div");badge.id="bnx-wm-locked";badge.setAttribute("data-bnx-watermark","locked");root.appendChild(badge);}badge.textContent=t1;badge.setAttribute("style","position:fixed!important;right:10px!important;bottom:34px!important;z-index:2147483647!important;pointer-events:none!important;display:inline-flex!important;visibility:visible!important;opacity:0.94!important;font:700 11px/1.2 monospace!important;padding:5px 10px!important;border-radius:8px!important;background:rgba(7,11,20,0.82)!important;color:#f8fafc!important;border:1px solid rgba(34,211,238,0.55)!important;user-select:none!important;box-shadow:0 4px 14px rgba(0,0,0,0.35)!important;");var bar=document.getElementById("bnx-wm-footer");if(!bar){bar=document.createElement("div");bar.id="bnx-wm-footer";bar.setAttribute("data-bnx-watermark","footer");root.appendChild(bar);}bar.textContent=t2;bar.setAttribute("style","position:fixed!important;left:0!important;right:0!important;bottom:0!important;z-index:2147483646!important;pointer-events:none!important;display:flex!important;align-items:center!important;justify-content:center!important;visibility:visible!important;opacity:0.92!important;height:24px!important;font:700 10px/1 monospace!important;letter-spacing:0.06em!important;background:rgba(7,11,20,0.88)!important;color:#67e8f9!important;border-top:1px solid rgba(34,211,238,0.35)!important;user-select:none!important;");}catch(_){}}if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",ensure);}else{ensure();}try{new MutationObserver(ensure).observe(document.documentElement,{childList:true,subtree:true,attributes:true});}catch(_){}setInterval(ensure,1800);})();</script>\n`;
+
   if (/<\/body>/i.test(html)) {
-    return html.replace(/<\/body>/i, `${watermarkTag}</body>`);
+    return html.replace(/<\/body>/i, `${guardScript}</body>`);
   }
-  return `${html}${watermarkTag}`;
+  return `${html}${guardScript}`;
 }

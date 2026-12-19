@@ -4,9 +4,15 @@ import {
   Calendar,
   CheckCircle2,
   Copy,
+  Crown,
+  Database,
+  ExternalLink,
   Eye,
+  FolderGit2,
+  Github,
   KeyRound,
   Laptop,
+  Loader2,
   Lock,
   Mail,
   Plus,
@@ -21,13 +27,26 @@ import {
   Square,
   Trash2,
   Volume2,
+  X,
 } from 'lucide-react';
 import type {
+  ActiveProvidersSummary,
   AdminTab,
+  AdminTokensConfig,
+  AdminTokensStatus,
+  AiProviderId,
+  ConnectedRepoRecord,
+  DetectedAiModel,
   MailReplyItem,
+  OtaUpdateConfig,
+  PackagePricingConfig,
+  PaymentGatewayConfig,
+  PaymentRequestRecord,
   ProCodeRecord,
   SecurityAlert,
   SecurityStatusInfo,
+  SmsTransactionRecord,
+  SocialLinksConfig,
   StudioMailItem,
   StudioProfile,
   StudioState,
@@ -37,10 +56,17 @@ import type {
   UserFeatureAccess,
   UserFilter,
   UserRecord,
+  VipTransactionRecord,
 } from '../types';
 import {
+  APP_VERSION_CODE,
+  APP_VERSION_NAME,
   BUILTIN_PROFILES,
   DEFAULT_FEATURE_ACCESS,
+  DEFAULT_OTA_UPDATE,
+  DEFAULT_PACKAGE_PRICES,
+  DEFAULT_PAYMENT_GATEWAY,
+  DEFAULT_SOCIAL_LINKS,
   DEFAULT_VISIBILITY_CONFIG,
   MODEL_CATALOG,
   TASK_MODEL_GUIDE,
@@ -48,9 +74,22 @@ import {
   todayStr,
 } from '../lib/storage';
 import {
+  adminListAllConnectedRepos,
+  createSmsTransactionInFirestore,
+  createVipTransactionInFirestore,
+  deleteSmsTransactionInFirestore,
+  deleteVipTransactionInFirestore,
+  getCurrentIdToken,
   getFirebaseProjectInfo,
+  listPaymentRequestsFromFirestore,
+  listSmsTransactionsFromFirestore,
+  listVipTransactionsFromFirestore,
+  loadAdminTokensVault,
+  purgeExpiredSmsTransactionsInFirestore,
+  saveAdminTokensVault,
   subscribeMailReplies,
   syncSecurityVaultMetadataToFirestore,
+  updatePaymentRequestStatusInFirestore,
 } from '../lib/firebase';
 import { sha256Hex } from '../lib/crypto';
 
@@ -71,7 +110,7 @@ interface AdminConsoleSheetProps {
     note: string;
     proExpiresAt?: string;
   }) => Promise<void>;
-  onSyncGlobalConfig?: (override?: Partial<StudioState>) => Promise<void>;
+  onSyncGlobalConfig?: (override?: Partial<StudioState>) => Promise<boolean | void>;
   onSyncUsersFromFirebase?: () => Promise<void>;
   onAdminUpdateUser?: (
     uid: string,
@@ -95,6 +134,9 @@ interface AdminConsoleSheetProps {
   }) => Promise<void>;
   onReplyMail?: (mailId: string, text: string) => Promise<void>;
   onResolveMail?: (mailId: string, resolved: boolean) => Promise<void> | void;
+  activeModels?: DetectedAiModel[];
+  activeProviders?: ActiveProvidersSummary | null;
+  onRefreshActiveModels?: () => Promise<void> | void;
   onSpeakText: (id: string, text: string) => void;
   onStopSpeak: () => void;
   onUpdateState: (updater: (prev: StudioState) => StudioState) => void;
@@ -273,6 +315,9 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
   onSendAdminMail,
   onReplyMail,
   onResolveMail,
+  activeModels = [],
+  activeProviders,
+  onRefreshActiveModels,
   onSpeakText,
   onStopSpeak,
   onUpdateState,
@@ -282,6 +327,12 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
   const fbInfo = getFirebaseProjectInfo();
   const [freeLim, setFreeLim] = useState(String(state.freeDailyLimit));
   const [ann, setAnn] = useState(state.announcement);
+  useEffect(() => {
+    setFreeLim(String(state.freeDailyLimit));
+  }, [state.freeDailyLimit]);
+  useEffect(() => {
+    setAnn(state.announcement);
+  }, [state.announcement]);
   const [newProfName, setNewProfName] = useState('');
   const [newProfModel, setNewProfModel] = useState('gemini-4-hydrogen');
   const [newProfThinking, setNewProfThinking] = useState<'HIGH' | 'XHIGH' | 'MEDIUM'>('HIGH');
@@ -293,12 +344,18 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
   const [pcCode, setPcCode] = useState('');
   const [pcMax, setPcMax] = useState('25');
   const [centralRepo, setCentralRepo] = useState(state.githubRepo || '');
+  useEffect(() => {
+    if (state.githubRepo) setCentralRepo(state.githubRepo);
+  }, [state.githubRepo]);
   const [serverHasGhToken, setServerHasGhToken] = useState<boolean | null>(null);
   const [serverHasGeminiKey, setServerHasGeminiKey] = useState<boolean | null>(null);
   const [savingRepo, setSavingRepo] = useState(false);
 
   // Model Auto-Corrector state
   const [modelCheckInput, setModelCheckInput] = useState(state.selectedModel || 'gemini-4-hydrogen');
+  useEffect(() => {
+    if (state.selectedModel) setModelCheckInput(state.selectedModel);
+  }, [state.selectedModel]);
 
   // Users search & inline edits (balance, limit, PRO expiry, transactions)
   const [userSearch, setUserSearch] = useState('');
@@ -329,6 +386,9 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
 
   // Watermark local editor
   const [wmText, setWmText] = useState(state.watermark?.text || 'BNX AI STUDIO');
+  useEffect(() => {
+    if (state.watermark?.text) setWmText(state.watermark.text);
+  }, [state.watermark?.text]);
 
   // Admin Mail Composer
   const [mailMode, setMailMode] = useState<'broadcast' | 'direct'>('broadcast');
@@ -336,6 +396,236 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
   const [mailSubject, setMailSubject] = useState('');
   const [mailBody, setMailBody] = useState('');
   const [sendingMail, setSendingMail] = useState(false);
+
+  // Tokens Vault Modal & Server Status State
+  const [tokensModalOpen, setTokensModalOpen] = useState(false);
+  const [tokensVault, setTokensVault] = useState<AdminTokensConfig>({
+    githubPat: '',
+    renderApiKey: '',
+    netlifyToken: '',
+    linuxAiApiKey: '',
+    linuxAiBaseUrl: 'https://api.openai.com/v1',
+    linuxAiModel: 'gpt-4o-mini',
+    geminiApiKey: '',
+    agentRouterToken: '',
+    agentRouterBaseUrl: 'https://agentrouter.org/v1',
+    grokApiKey: '',
+    replicateToken: '',
+    hfToken: '',
+    disabledProviders: [],
+  });
+  const [serverTokensStatus, setServerTokensStatus] = useState<AdminTokensStatus | null>(null);
+  const [loadingTokens, setLoadingTokens] = useState(false);
+  const [savingTokens, setSavingTokens] = useState(false);
+  const [detectingModels, setDetectingModels] = useState(false);
+  const [vaultSaveFeedback, setVaultSaveFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  // Quick Transactions Desk (next to Mailbox)
+  const [deskTxUid, setDeskTxUid] = useState('');
+  const [deskTxType, setDeskTxType] = useState<TransactionRecord['type']>('credit');
+  const [deskTxAmount, setDeskTxAmount] = useState('150');
+  const [deskTxNote, setDeskTxNote] = useState('');
+  const [deskTxExpiry, setDeskTxExpiry] = useState('');
+  const [deskTxBusy, setDeskTxBusy] = useState(false);
+
+  // Package Pricing Editor
+  const [priceDraft, setPriceDraft] = useState<PackagePricingConfig>(() => ({
+    ...DEFAULT_PACKAGE_PRICES,
+    ...(state.packagePrices || {}),
+  }));
+  useEffect(() => {
+    if (state.packagePrices) {
+      setPriceDraft({ ...DEFAULT_PACKAGE_PRICES, ...state.packagePrices });
+    }
+  }, [state.packagePrices]);
+
+  // Payment Gateway, Social Links & OTA Update Drafts
+  const [gatewayDraft, setGatewayDraft] = useState<PaymentGatewayConfig>(() => ({
+    ...DEFAULT_PAYMENT_GATEWAY,
+    ...(state.paymentGateway || {}),
+  }));
+  useEffect(() => {
+    if (state.paymentGateway) {
+      setGatewayDraft({ ...DEFAULT_PAYMENT_GATEWAY, ...state.paymentGateway });
+    }
+  }, [state.paymentGateway]);
+
+  const [socialDraft, setSocialDraft] = useState<SocialLinksConfig>(() => ({
+    ...DEFAULT_SOCIAL_LINKS,
+    ...(state.socialLinks || {}),
+  }));
+  useEffect(() => {
+    if (state.socialLinks) {
+      setSocialDraft({ ...DEFAULT_SOCIAL_LINKS, ...state.socialLinks });
+    }
+  }, [state.socialLinks]);
+
+  const [otaDraft, setOtaDraft] = useState<OtaUpdateConfig>(() => ({
+    ...DEFAULT_OTA_UPDATE,
+    ...(state.otaUpdate || {}),
+  }));
+  useEffect(() => {
+    if (state.otaUpdate) {
+      setOtaDraft({ ...DEFAULT_OTA_UPDATE, ...state.otaUpdate });
+    }
+  }, [state.otaUpdate]);
+
+  // Payment Requests Approval Queue
+  const [paymentRequests, setPaymentRequests] = useState<PaymentRequestRecord[]>([]);
+  const [loadingPayReqs, setLoadingPayReqs] = useState(false);
+  const [payActionId, setPayActionId] = useState<string | null>(null);
+
+  // Automated SMS Reader Transactions (sms_transactions)
+  const [smsTransactions, setSmsTransactions] = useState<SmsTransactionRecord[]>([]);
+  const [smsTrxInput, setSmsTrxInput] = useState('');
+  const [smsAmountInput, setSmsAmountInput] = useState('399');
+  const [smsGatewayInput, setSmsGatewayInput] = useState<'bKash' | 'Nagad'>('bKash');
+  const [smsPhoneInput, setSmsPhoneInput] = useState('');
+  const [smsBusy, setSmsBusy] = useState(false);
+
+  // VIP Users & TrxID Modal & State
+  const [vipModalOpen, setVipModalOpen] = useState(false);
+  const [vipEmailInput, setVipEmailInput] = useState('');
+  const [vipTrxInput, setVipTrxInput] = useState('');
+  const [vipPlanInput, setVipPlanInput] = useState<'starter_7d' | 'pro_30d' | 'lifetime_elite'>('pro_30d');
+  const [vipTransactions, setVipTransactions] = useState<VipTransactionRecord[]>([]);
+  const [loadingVipTx, setLoadingVipTx] = useState(false);
+  const [savingVipTx, setSavingVipTx] = useState(false);
+
+  // All Users Connected Repositories
+  const [connectedReposList, setConnectedReposList] = useState<ConnectedRepoRecord[]>([]);
+  const [loadingConnectedRepos, setLoadingConnectedRepos] = useState(false);
+
+  const fetchServerVaultStatus = async (forceRefresh = false) => {
+    try {
+      const idToken = await getCurrentIdToken(forceRefresh);
+      if (!idToken) return null;
+      const r = await fetch('/api/admin/tokens-vault/status', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!r.ok) return null;
+      const j = (await r.json()) as { status?: AdminTokensStatus };
+      if (j.status) {
+        setServerTokensStatus(j.status);
+        return j.status;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  };
+
+  const refreshAdminVaultAndRepos = async () => {
+    if (!firebaseUserActive) return;
+    setLoadingTokens(true);
+    setLoadingVipTx(true);
+    setLoadingConnectedRepos(true);
+    setLoadingPayReqs(true);
+    try {
+      const [vault, txList, smsList, reposList, payList, srvStatus] = await Promise.all([
+        loadAdminTokensVault(),
+        listVipTransactionsFromFirestore(),
+        listSmsTransactionsFromFirestore().catch(() => [] as SmsTransactionRecord[]),
+        adminListAllConnectedRepos(),
+        listPaymentRequestsFromFirestore(true).catch(() => [] as PaymentRequestRecord[]),
+        fetchServerVaultStatus(),
+      ]);
+      setSmsTransactions(smsList);
+      if (vault) {
+        setTokensVault((prev) => ({
+          ...prev,
+          linuxAiBaseUrl: vault.linuxAiBaseUrl || srvStatus?.linuxAiBaseUrl || prev.linuxAiBaseUrl,
+          linuxAiModel: vault.linuxAiModel || srvStatus?.linuxAiModel || prev.linuxAiModel,
+          agentRouterBaseUrl:
+            vault.agentRouterBaseUrl ||
+            srvStatus?.agentRouterBaseUrl ||
+            prev.agentRouterBaseUrl ||
+            'https://agentrouter.org/v1',
+          disabledProviders: Array.isArray(vault.disabledProviders)
+            ? vault.disabledProviders
+            : srvStatus?.disabledProviders || [],
+          updatedAt: vault.updatedAt || srvStatus?.updatedAt,
+        }));
+        if (!srvStatus) {
+          setServerTokensStatus({
+            hasGithubToken: Boolean(vault.githubPat),
+            githubMasked: vault.githubPat ? 'Cloud Saved' : '',
+            hasRenderApiKey: Boolean(vault.renderApiKey),
+            renderMasked: vault.renderApiKey ? 'Cloud Saved' : '',
+            hasNetlifyToken: Boolean(vault.netlifyToken),
+            netlifyMasked: vault.netlifyToken ? 'Cloud Saved' : '',
+            hasLinuxAiApiKey: Boolean(vault.linuxAiApiKey),
+            linuxAiKeyMasked: vault.linuxAiApiKey ? 'Cloud Saved' : '',
+            linuxAiBaseUrl: vault.linuxAiBaseUrl || 'https://api.openai.com/v1',
+            linuxAiModel: vault.linuxAiModel || 'gpt-4o-mini',
+            hasGeminiApiKey: Boolean(vault.geminiApiKey),
+            geminiMasked: vault.geminiApiKey ? 'Cloud Saved' : '',
+            hasAgentRouterToken: Boolean(vault.agentRouterToken),
+            agentRouterMasked: vault.agentRouterToken ? 'Cloud Saved' : '',
+            agentRouterBaseUrl: vault.agentRouterBaseUrl || 'https://agentrouter.org/v1',
+            hasGrokApiKey: Boolean(vault.grokApiKey),
+            grokMasked: vault.grokApiKey ? 'Cloud Saved' : '',
+            hasReplicateToken: Boolean(vault.replicateToken),
+            hasHfToken: Boolean(vault.hfToken),
+            hfMasked: vault.hfToken ? 'Cloud Saved' : '',
+            disabledProviders: vault.disabledProviders || [],
+            updatedAt: vault.updatedAt,
+          });
+        }
+        // Silently hydrate server encrypted vault if Firestore already holds admin tokens and server vault is missing them
+        const idToken = await getCurrentIdToken();
+        if (
+          idToken &&
+          srvStatus &&
+          ((vault.githubPat && !srvStatus.hasGithubToken) ||
+            (vault.renderApiKey && !srvStatus.hasRenderApiKey) ||
+            (vault.netlifyToken && !srvStatus.hasNetlifyToken) ||
+            (vault.linuxAiApiKey && !srvStatus.hasLinuxAiApiKey) ||
+            (vault.geminiApiKey && !srvStatus.hasGeminiApiKey) ||
+            (vault.agentRouterToken && !srvStatus.hasAgentRouterToken) ||
+            (vault.grokApiKey && !srvStatus.hasGrokApiKey) ||
+            (vault.replicateToken && !srvStatus.hasReplicateToken) ||
+            (vault.hfToken && !srvStatus.hasHfToken))
+        ) {
+          const syncResp = await fetch('/api/admin/tokens-vault', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              githubToken: vault.githubPat || '',
+              renderApiKey: vault.renderApiKey || '',
+              netlifyToken: vault.netlifyToken || '',
+              linuxAiApiKey: vault.linuxAiApiKey || '',
+              linuxAiBaseUrl: vault.linuxAiBaseUrl || 'https://api.openai.com/v1',
+              linuxAiModel: vault.linuxAiModel || 'gpt-4o-mini',
+              geminiApiKey: vault.geminiApiKey || '',
+              agentRouterToken: vault.agentRouterToken || '',
+              agentRouterBaseUrl: vault.agentRouterBaseUrl || 'https://agentrouter.org/v1',
+              grokApiKey: vault.grokApiKey || '',
+              replicateToken: vault.replicateToken || '',
+              hfToken: vault.hfToken || '',
+              disabledProviders: vault.disabledProviders || [],
+            }),
+          });
+          if (syncResp.ok) {
+            const syncJson = (await syncResp.json()) as { status?: AdminTokensStatus };
+            if (syncJson.status) setServerTokensStatus(syncJson.status);
+          }
+        }
+      }
+      await onRefreshActiveModels?.();
+      setVipTransactions(txList);
+      setConnectedReposList(reposList);
+      setPaymentRequests(payList);
+    } finally {
+      setLoadingTokens(false);
+      setLoadingVipTx(false);
+      setLoadingConnectedRepos(false);
+      setLoadingPayReqs(false);
+    }
+  };
 
   useEffect(() => {
     fetch('/api/github/config')
@@ -357,6 +647,543 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (firebaseUserActive) {
+      void refreshAdminVaultAndRepos();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firebaseUserActive]);
+
+  const handleSaveTokensVault = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUserActive) {
+      onToast('Firebase-এ সেভ করতে Google দিয়ে লগইন করুন।');
+      return;
+    }
+    setSavingTokens(true);
+    setVaultSaveFeedback(null);
+    try {
+      const idToken = await getCurrentIdToken(true);
+      if (!idToken) throw new Error('Firebase সাইন-ইন টোকেন পাওয়া যায়নি। পুনরায় Google লগইন করুন।');
+
+      const existingFs = (await loadAdminTokensVault().catch(() => null)) || {
+        githubPat: '',
+        renderApiKey: '',
+        netlifyToken: '',
+      };
+
+      const nextDisabled = new Set<AiProviderId>(
+        Array.isArray(tokensVault.disabledProviders)
+          ? tokensVault.disabledProviders
+          : Array.isArray(existingFs.disabledProviders)
+          ? existingFs.disabledProviders
+          : []
+      );
+      if (tokensVault.geminiApiKey?.trim()) nextDisabled.delete('gemini');
+      if (tokensVault.agentRouterToken?.trim()) nextDisabled.delete('agentrouter');
+      if (tokensVault.grokApiKey?.trim()) nextDisabled.delete('grok');
+      if (tokensVault.hfToken?.trim()) nextDisabled.delete('hf');
+
+      const mergedPayload: AdminTokensConfig = {
+        githubPat: tokensVault.githubPat.trim() || existingFs.githubPat || '',
+        renderApiKey: tokensVault.renderApiKey.trim() || existingFs.renderApiKey || '',
+        netlifyToken: tokensVault.netlifyToken.trim() || existingFs.netlifyToken || '',
+        linuxAiApiKey: tokensVault.linuxAiApiKey?.trim() || existingFs.linuxAiApiKey || '',
+        linuxAiBaseUrl:
+          tokensVault.linuxAiBaseUrl?.trim() || existingFs.linuxAiBaseUrl || 'https://api.openai.com/v1',
+        linuxAiModel:
+          tokensVault.linuxAiModel?.trim() || existingFs.linuxAiModel || 'gpt-4o-mini',
+        geminiApiKey: tokensVault.geminiApiKey?.trim() || existingFs.geminiApiKey || '',
+        agentRouterToken:
+          tokensVault.agentRouterToken?.trim() || existingFs.agentRouterToken || '',
+        agentRouterBaseUrl:
+          tokensVault.agentRouterBaseUrl?.trim() ||
+          existingFs.agentRouterBaseUrl ||
+          'https://agentrouter.org/v1',
+        grokApiKey: tokensVault.grokApiKey?.trim() || existingFs.grokApiKey || '',
+        replicateToken: tokensVault.replicateToken?.trim() || existingFs.replicateToken || '',
+        hfToken: tokensVault.hfToken?.trim() || existingFs.hfToken || '',
+        disabledProviders: Array.from(nextDisabled),
+      };
+
+      // Save to BOTH Cloud Firestore (admin_config/tokens) and encrypted server vault in parallel
+      const [fsOutcome, srvOutcome] = await Promise.allSettled([
+        saveAdminTokensVault(mergedPayload),
+        fetch('/api/admin/tokens-vault', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            githubToken: mergedPayload.githubPat,
+            renderApiKey: mergedPayload.renderApiKey,
+            netlifyToken: mergedPayload.netlifyToken,
+            linuxAiApiKey: mergedPayload.linuxAiApiKey || '',
+            linuxAiBaseUrl: mergedPayload.linuxAiBaseUrl || 'https://api.openai.com/v1',
+            linuxAiModel: mergedPayload.linuxAiModel || 'gpt-4o-mini',
+            geminiApiKey: mergedPayload.geminiApiKey || '',
+            agentRouterToken: mergedPayload.agentRouterToken || '',
+            agentRouterBaseUrl: mergedPayload.agentRouterBaseUrl || 'https://agentrouter.org/v1',
+            grokApiKey: mergedPayload.grokApiKey || '',
+            replicateToken: mergedPayload.replicateToken || '',
+            hfToken: mergedPayload.hfToken || '',
+            disabledProviders: mergedPayload.disabledProviders || [],
+          }),
+        }).then(async (r) => {
+          const j = (await r.json()) as { ok?: boolean; status?: AdminTokensStatus; error?: string };
+          if (!r.ok) throw new Error(j.error || `Server vault HTTP ${r.status}`);
+          return j;
+        }),
+      ]);
+
+      const fsOk = fsOutcome.status === 'fulfilled';
+      const srvOk = srvOutcome.status === 'fulfilled';
+
+      if (!fsOk && !srvOk) {
+        const fsErr = fsOutcome.reason instanceof Error ? fsOutcome.reason.message : 'Firestore error';
+        throw new Error(fsErr);
+      }
+
+      const srvJson = srvOk ? srvOutcome.value : null;
+      if (srvJson?.status) {
+        setServerTokensStatus(srvJson.status);
+        setServerHasGhToken(Boolean(srvJson.status.hasGithubToken));
+        setServerHasGeminiKey(Boolean(srvJson.status.hasGeminiApiKey));
+      } else if (fsOk) {
+        setServerTokensStatus({
+          hasGithubToken: Boolean(mergedPayload.githubPat),
+          githubMasked: mergedPayload.githubPat ? 'Firestore Saved' : '',
+          hasRenderApiKey: Boolean(mergedPayload.renderApiKey),
+          renderMasked: mergedPayload.renderApiKey ? 'Firestore Saved' : '',
+          hasNetlifyToken: Boolean(mergedPayload.netlifyToken),
+          netlifyMasked: mergedPayload.netlifyToken ? 'Firestore Saved' : '',
+          hasLinuxAiApiKey: Boolean(mergedPayload.linuxAiApiKey),
+          linuxAiKeyMasked: mergedPayload.linuxAiApiKey ? 'Firestore Saved' : '',
+          linuxAiBaseUrl: mergedPayload.linuxAiBaseUrl || 'https://api.openai.com/v1',
+          linuxAiModel: mergedPayload.linuxAiModel || 'gpt-4o-mini',
+          hasGeminiApiKey: Boolean(mergedPayload.geminiApiKey),
+          geminiMasked: mergedPayload.geminiApiKey ? 'Firestore Saved' : '',
+          hasAgentRouterToken: Boolean(mergedPayload.agentRouterToken),
+          agentRouterMasked: mergedPayload.agentRouterToken ? 'Firestore Saved' : '',
+          agentRouterBaseUrl: mergedPayload.agentRouterBaseUrl || 'https://agentrouter.org/v1',
+          hasGrokApiKey: Boolean(mergedPayload.grokApiKey),
+          grokMasked: mergedPayload.grokApiKey ? 'Firestore Saved' : '',
+          hasReplicateToken: Boolean(mergedPayload.replicateToken),
+          hasHfToken: Boolean(mergedPayload.hfToken),
+          hfMasked: mergedPayload.hfToken ? 'Firestore Saved' : '',
+          disabledProviders: mergedPayload.disabledProviders || [],
+          updatedAt: new Date().toISOString(),
+        });
+      }
+
+      // Clear raw secrets from client React state inputs after vault storage while keeping Base URLs & Model
+      setTokensVault((prev) => ({
+        ...prev,
+        githubPat: '',
+        renderApiKey: '',
+        netlifyToken: '',
+        linuxAiApiKey: '',
+        geminiApiKey: '',
+        agentRouterToken: '',
+        grokApiKey: '',
+        replicateToken: '',
+        hfToken: '',
+        linuxAiBaseUrl: mergedPayload.linuxAiBaseUrl || prev.linuxAiBaseUrl,
+        linuxAiModel: mergedPayload.linuxAiModel || prev.linuxAiModel,
+        agentRouterBaseUrl: mergedPayload.agentRouterBaseUrl || prev.agentRouterBaseUrl,
+        disabledProviders: mergedPayload.disabledProviders || [],
+        updatedAt: srvJson?.status?.updatedAt || new Date().toISOString(),
+      }));
+
+      await onRefreshActiveModels?.();
+
+      const okMsg =
+        fsOk && srvOk
+          ? 'সব API কী ও সেটিংস Cloud Firestore এবং এনক্রিপ্টেড সার্ভার ভল্টে সংরক্ষিত হয়েছে!'
+          : fsOk
+          ? 'Cloud Firestore ভল্টে সেভ হয়েছে (সার্ভার ক্যাশ সিঙ্ক পরবর্তী কলে আপডেট হবে)।'
+          : 'এনক্রিপ্টেড সার্ভার ভল্টে সেভ হয়েছে।';
+      setVaultSaveFeedback({ ok: true, msg: okMsg });
+      onToast(okMsg);
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : 'Tokens Vault সেভ করা যায়নি।';
+      setVaultSaveFeedback({ ok: false, msg: errMsg });
+      onToast(errMsg);
+    } finally {
+      setSavingTokens(false);
+    }
+  };
+
+  const handleSaveProviderToken = async (
+    provider: AiProviderId,
+    tokenValue: string,
+    extraBaseUrl?: string
+  ) => {
+    const cleanToken = tokenValue.trim();
+    if (!cleanToken) {
+      onToast('অনুগ্রহ করে বৈধ API Token লিখুন।');
+      return;
+    }
+    if (!firebaseUserActive) {
+      onToast('টোকেন সংরক্ষণ করতে Google দিয়ে লগইন করুন।');
+      return;
+    }
+    setSavingTokens(true);
+    try {
+      const idToken = await getCurrentIdToken(true);
+      if (!idToken) throw new Error('Firebase সাইন-ইন টোকেন পাওয়া যায়নি।');
+      const existingFs = (await loadAdminTokensVault().catch(() => null)) || {
+        githubPat: '',
+        renderApiKey: '',
+        netlifyToken: '',
+      };
+      const nextDisabled = new Set<AiProviderId>(
+        Array.isArray(existingFs.disabledProviders) ? existingFs.disabledProviders : []
+      );
+      nextDisabled.delete(provider);
+
+      const nextPayload: AdminTokensConfig = {
+        ...existingFs,
+        githubPat: existingFs.githubPat || '',
+        renderApiKey: existingFs.renderApiKey || '',
+        netlifyToken: existingFs.netlifyToken || '',
+        geminiApiKey: provider === 'gemini' ? cleanToken : existingFs.geminiApiKey || '',
+        agentRouterToken:
+          provider === 'agentrouter' ? cleanToken : existingFs.agentRouterToken || '',
+        agentRouterBaseUrl:
+          provider === 'agentrouter'
+            ? extraBaseUrl?.trim() || existingFs.agentRouterBaseUrl || 'https://agentrouter.org/v1'
+            : existingFs.agentRouterBaseUrl || 'https://agentrouter.org/v1',
+        grokApiKey: provider === 'grok' ? cleanToken : existingFs.grokApiKey || '',
+        hfToken: provider === 'hf' ? cleanToken : existingFs.hfToken || '',
+        disabledProviders: Array.from(nextDisabled),
+      };
+
+      const [, srvResp] = await Promise.all([
+        saveAdminTokensVault(nextPayload),
+        fetch('/api/admin/tokens-vault', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            ...(provider === 'gemini' ? { geminiApiKey: cleanToken } : {}),
+            ...(provider === 'agentrouter'
+              ? {
+                  agentRouterToken: cleanToken,
+                  agentRouterBaseUrl:
+                    extraBaseUrl?.trim() || nextPayload.agentRouterBaseUrl || 'https://agentrouter.org/v1',
+                }
+              : {}),
+            ...(provider === 'grok' ? { grokApiKey: cleanToken } : {}),
+            ...(provider === 'hf' ? { hfToken: cleanToken } : {}),
+            disabledProviders: nextPayload.disabledProviders,
+          }),
+        }).then((r) => r.json()),
+      ]);
+
+      if (srvResp?.status) {
+        setServerTokensStatus(srvResp.status);
+        setServerHasGeminiKey(Boolean(srvResp.status.hasGeminiApiKey));
+      }
+      setTokensVault((prev) => ({
+        ...prev,
+        ...(provider === 'gemini' ? { geminiApiKey: '' } : {}),
+        ...(provider === 'agentrouter'
+          ? {
+              agentRouterToken: '',
+              agentRouterBaseUrl:
+                extraBaseUrl?.trim() || prev.agentRouterBaseUrl || 'https://agentrouter.org/v1',
+            }
+          : {}),
+        ...(provider === 'grok' ? { grokApiKey: '' } : {}),
+        ...(provider === 'hf' ? { hfToken: '' } : {}),
+        disabledProviders: nextPayload.disabledProviders,
+      }));
+      await onRefreshActiveModels?.();
+      onToast(`${provider.toUpperCase()} টোকেন অ্যাক্টিভ হয়েছে এবং লাইভ মডেল ডিটেক্ট সম্পন্ন!`);
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'টোকেন অ্যাক্টিভ করা যায়নি।');
+    } finally {
+      setSavingTokens(false);
+    }
+  };
+
+  const handleRemoveProviderToken = async (provider: AiProviderId) => {
+    if (!firebaseUserActive) {
+      onToast('টোকেন রিমুভ করতে Google দিয়ে লগইন করুন।');
+      return;
+    }
+    setSavingTokens(true);
+    try {
+      const idToken = await getCurrentIdToken(true);
+      if (!idToken) throw new Error('Firebase সাইন-ইন টোকেন পাওয়া যায়নি।');
+      const existingFs = (await loadAdminTokensVault().catch(() => null)) || {
+        githubPat: '',
+        renderApiKey: '',
+        netlifyToken: '',
+      };
+      const nextDisabled = new Set<AiProviderId>(
+        Array.isArray(existingFs.disabledProviders) ? existingFs.disabledProviders : []
+      );
+      nextDisabled.add(provider);
+
+      const clearFieldMap: Record<AiProviderId, string> = {
+        gemini: 'geminiApiKey',
+        agentrouter: 'agentRouterToken',
+        grok: 'grokApiKey',
+        hf: 'hfToken',
+      };
+
+      const nextPayload: AdminTokensConfig = {
+        ...existingFs,
+        githubPat: existingFs.githubPat || '',
+        renderApiKey: existingFs.renderApiKey || '',
+        netlifyToken: existingFs.netlifyToken || '',
+        geminiApiKey: provider === 'gemini' ? '' : existingFs.geminiApiKey || '',
+        agentRouterToken: provider === 'agentrouter' ? '' : existingFs.agentRouterToken || '',
+        grokApiKey: provider === 'grok' ? '' : existingFs.grokApiKey || '',
+        hfToken: provider === 'hf' ? '' : existingFs.hfToken || '',
+        disabledProviders: Array.from(nextDisabled),
+      };
+
+      const [, srvResp] = await Promise.all([
+        saveAdminTokensVault(nextPayload),
+        fetch('/api/admin/tokens-vault', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            clearFields: [clearFieldMap[provider]],
+            disabledProviders: nextPayload.disabledProviders,
+          }),
+        }).then((r) => r.json()),
+      ]);
+
+      if (srvResp?.status) {
+        setServerTokensStatus(srvResp.status);
+        setServerHasGeminiKey(Boolean(srvResp.status.hasGeminiApiKey));
+      }
+      setTokensVault((prev) => ({
+        ...prev,
+        ...(provider === 'gemini' ? { geminiApiKey: '' } : {}),
+        ...(provider === 'agentrouter' ? { agentRouterToken: '' } : {}),
+        ...(provider === 'grok' ? { grokApiKey: '' } : {}),
+        ...(provider === 'hf' ? { hfToken: '' } : {}),
+        disabledProviders: nextPayload.disabledProviders,
+      }));
+      await onRefreshActiveModels?.();
+      onToast(`${provider.toUpperCase()} রিমুভ করা হয়েছে — মডেল লিস্ট থেকে সরানো হয়েছে।`);
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'টোকেন রিমুভ করা যায়নি।');
+    } finally {
+      setSavingTokens(false);
+    }
+  };
+
+  const handleDetectModels = async () => {
+    setDetectingModels(true);
+    try {
+      await fetch('/api/ai/detect-models', { method: 'POST' });
+      await onRefreshActiveModels?.();
+      onToast('সব অ্যাক্টিভ API প্রোভাইডারের লাইভ মডেল রিফ্রেশ হয়েছে!');
+    } catch {
+      onToast('মডেল ডিটেকশন ব্যর্থ হয়েছে।');
+    } finally {
+      setDetectingModels(false);
+    }
+  };
+
+  const handleAddSmsRecord = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUserActive) {
+      onToast('Firebase-এ সেভ করতে Google দিয়ে লগইন করুন।');
+      return;
+    }
+    const cleanTrx = smsTrxInput.trim().toUpperCase();
+    const amountNum = Number(smsAmountInput);
+    if (cleanTrx.length < 4 || !Number.isFinite(amountNum) || amountNum <= 0) {
+      onToast('সঠিক TrxID এবং BDT টাকার পরিমাণ লিখুন।');
+      return;
+    }
+    setSmsBusy(true);
+    try {
+      const rec = await createSmsTransactionInFirestore({
+        trxId: cleanTrx,
+        amount: amountNum,
+        method: smsGatewayInput,
+        sender: smsPhoneInput.trim() || undefined,
+      });
+      setSmsTransactions((prev) => [rec, ...prev.filter((x) => x.id !== rec.id)]);
+      setSmsTrxInput('');
+      setSmsPhoneInput('');
+      onToast(`SMS রেকর্ড যুক্ত হয়েছে: ${rec.trxId} · ৳${rec.amount}`);
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'SMS রেকর্ড তৈরি করা যায়নি।');
+    } finally {
+      setSmsBusy(false);
+    }
+  };
+
+  const handlePurgeExpiredSms = async () => {
+    setSmsBusy(true);
+    try {
+      const purged = await purgeExpiredSmsTransactionsInFirestore();
+      const fresh = await listSmsTransactionsFromFirestore();
+      setSmsTransactions(fresh);
+      onToast(purged > 0 ? `${purged}টি মেয়াদোত্তীর্ণ (>24h) SMS মুছে ফেলা হয়েছে।` : 'কোনো মেয়াদোত্তীর্ণ SMS নেই।');
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'Purge ব্যর্থ হয়েছে।');
+    } finally {
+      setSmsBusy(false);
+    }
+  };
+
+  const handleSaveVipTransaction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUserActive) {
+      onToast('Firebase-এ সেভ করতে Google দিয়ে লগইন করুন।');
+      return;
+    }
+    const cleanEmail = vipEmailInput.trim().toLowerCase();
+    const cleanTrx = vipTrxInput.trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      onToast('সঠিক Gmail ঠিকানা লিখুন।');
+      return;
+    }
+    if (cleanTrx.length < 4) {
+      onToast('কমপক্ষে ৪ অক্ষরের Unique Payment TrxID লিখুন।');
+      return;
+    }
+    setSavingVipTx(true);
+    try {
+      const created = await createVipTransactionInFirestore({
+        userEmail: cleanEmail,
+        trxId: cleanTrx,
+        planId: vipPlanInput,
+      });
+      setVipTransactions((prev) => [created, ...prev.filter((x) => x.id !== created.id)]);
+      setVipEmailInput('');
+      setVipTrxInput('');
+      onToast(`${cleanEmail}-এর জন্য TrxID (${cleanTrx}) Firebase-এ সেভ হয়েছে!`);
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'VIP TrxID সেভ করা যায়নি।');
+    } finally {
+      setSavingVipTx(false);
+    }
+  };
+
+  const handleDeleteVipTransaction = async (txDocId: string) => {
+    try {
+      await deleteVipTransactionInFirestore(txDocId);
+      setVipTransactions((prev) => prev.filter((x) => x.id !== txDocId));
+      onToast('VIP TrxID রেকর্ড মুছে ফেলা হয়েছে।');
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'ডিলিট ব্যর্থ হয়েছে।');
+    }
+  };
+
+  const handleReviewPaymentRequest = async (
+    req: PaymentRequestRecord,
+    decision: 'approved' | 'rejected'
+  ) => {
+    if (!firebaseUserActive) {
+      onToast('Firebase-এ আপডেট করতে Google দিয়ে লগইন করুন।');
+      return;
+    }
+    setPayActionId(req.id);
+    try {
+      const reviewer = state.sessionUser?.email || 'Admin';
+      const note =
+        decision === 'approved'
+          ? `Approved by ${reviewer}`
+          : `Rejected by ${reviewer}`;
+      await updatePaymentRequestStatusInFirestore({
+        reqId: req.id,
+        status: decision,
+        adminNote: note,
+      });
+
+      if (decision === 'approved') {
+        const planId: 'starter_7d' | 'pro_30d' | 'lifetime_elite' =
+          req.planId === 'starter_7d' || req.planId === 'lifetime_elite'
+            ? req.planId
+            : 'pro_30d';
+        const days = planId === 'starter_7d' ? 7 : planId === 'pro_30d' ? 30 : 3650;
+        const expiryDate = new Date(Date.now() + days * 24 * 60 * 60 * 1000)
+          .toISOString()
+          .slice(0, 10);
+        const targetQuota = planId === 'lifetime_elite' ? 1000 : planId === 'pro_30d' ? 500 : 250;
+
+        try {
+          const created = await createVipTransactionInFirestore({
+            userEmail: req.userEmail,
+            trxId: req.trxId,
+            planId,
+          });
+          setVipTransactions((prev) => [created, ...prev.filter((x) => x.id !== created.id)]);
+        } catch {
+          // Non-fatal if TrxID already exists in vip_transactions
+        }
+
+        const matchedUser = state.users.find(
+          (u) =>
+            u.uid === req.uid ||
+            u.email.toLowerCase() === req.userEmail.toLowerCase()
+        );
+        if (matchedUser) {
+          onUpdateState((prev) => ({
+            ...prev,
+            users: prev.users.map((x) =>
+              x.uid === matchedUser.uid
+                ? {
+                    ...x,
+                    role: x.role === 'ADMIN' ? 'ADMIN' : 'PRO',
+                    isPro: true,
+                    dailyLimit: Math.max(x.dailyLimit || 100, targetQuota),
+                    proExpiresAt: expiryDate,
+                    proExpiryDate: expiryDate,
+                  }
+                : x
+            ),
+          }));
+          await onAdminUpdateUser?.(matchedUser.uid, {
+            role: 'PRO',
+            isPro: true,
+            dailyLimit: Math.max(matchedUser.dailyLimit || 100, targetQuota),
+            proExpiresAt: expiryDate,
+            proExpiryDate: expiryDate,
+          });
+        }
+        onToast(`${req.userEmail}-এর পেমেন্ট (${req.trxId}) অনুমোদিত ও PRO সক্রিয় হয়েছে!`);
+      } else {
+        onToast(`পেমেন্ট (${req.trxId}) বাতিল করা হয়েছে।`);
+      }
+
+      setPaymentRequests((prev) =>
+        prev.map((item) =>
+          item.id === req.id
+            ? {
+                ...item,
+                status: decision,
+                adminNote: note,
+                reviewedBy: reviewer,
+                reviewedAt: new Date().toISOString(),
+              }
+            : item
+        )
+      );
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'পেমেন্ট রিভিউ আপডেট ব্যর্থ হয়েছে।');
+    } finally {
+      setPayActionId(null);
+    }
+  };
 
   const handleSaveCentralRepo = async () => {
     const clean = centralRepo.trim();
@@ -567,8 +1394,8 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
 
       <div className="flex-1 overflow-y-auto px-4 py-4">
         <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
-          {/* KPI Strip */}
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+          {/* KPI Strip + Tokens Vault & VIP Users Cards */}
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
             {[
               { label: 'Users', val: state.users.length },
               { label: 'PRO / Admin', val: proCount },
@@ -588,6 +1415,55 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                 </div>
               </div>
             ))}
+
+            <button
+              type="button"
+              onClick={() => {
+                setTokensModalOpen(true);
+                if (firebaseUserActive) void refreshAdminVaultAndRepos();
+              }}
+              className="group rounded-2xl border border-indigo-500/40 bg-gradient-to-br from-indigo-500/12 to-cyan-500/10 p-3 text-center transition hover:border-indigo-400 hover:shadow-[0_0_20px_rgba(99,102,241,0.2)]"
+            >
+              <div className="flex items-center justify-center gap-1.5 font-display text-lg font-extrabold text-indigo-500 dark:text-indigo-300">
+                <Database className="h-4 w-4" />
+                <span className="tabular-nums">
+                  {serverTokensStatus
+                    ? [
+                        serverTokensStatus.hasGithubToken,
+                        serverTokensStatus.hasRenderApiKey,
+                        serverTokensStatus.hasNetlifyToken,
+                        serverTokensStatus.hasLinuxAiApiKey,
+                      ].filter(Boolean).length
+                    : [
+                        tokensVault.githubPat,
+                        tokensVault.renderApiKey,
+                        tokensVault.netlifyToken,
+                        tokensVault.linuxAiApiKey,
+                      ].filter((x) => Boolean(x && x.trim())).length}
+                  /4
+                </span>
+              </div>
+              <div className="mt-0.5 text-[11px] font-bold text-indigo-600 dark:text-indigo-200">
+                Tokens Vault
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setVipModalOpen(true);
+                if (firebaseUserActive) void refreshAdminVaultAndRepos();
+              }}
+              className="group rounded-2xl border border-amber-500/40 bg-gradient-to-br from-amber-500/12 to-pink-500/10 p-3 text-center transition hover:border-amber-400 hover:shadow-[0_0_20px_rgba(245,158,11,0.2)]"
+            >
+              <div className="flex items-center justify-center gap-1.5 font-display text-lg font-extrabold text-amber-500 dark:text-amber-300">
+                <Crown className="h-4 w-4" />
+                <span className="tabular-nums">{vipTransactions.length}</span>
+              </div>
+              <div className="mt-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-200">
+                VIP Users
+              </div>
+            </button>
           </div>
 
           {/* Section Tabs */}
@@ -641,11 +1517,13 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       const nextVal = !state.maintenanceMode;
                       onUpdateState((prev) => ({ ...prev, maintenanceMode: nextVal }));
-                      void onSyncGlobalConfig?.({ maintenanceMode: nextVal });
-                      onToast(nextVal ? 'App Locked (Maintenance OFF)' : 'App Online (ON)');
+                      const synced = await onSyncGlobalConfig?.({ maintenanceMode: nextVal });
+                      if (synced !== false) {
+                        onToast(nextVal ? 'App Locked (Maintenance OFF)' : 'App Online (ON)');
+                      }
                     }}
                     className={`min-h-[38px] rounded-xl px-4 text-xs font-bold text-white shadow ${
                       state.maintenanceMode
@@ -672,11 +1550,13 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                       />
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           const nextLim = Math.max(1, Number(freeLim) || 100);
                           onUpdateState((prev) => ({ ...prev, freeDailyLimit: nextLim }));
-                          void onSyncGlobalConfig?.({ freeDailyLimit: nextLim });
-                          onToast('Free daily limit updated');
+                          const synced = await onSyncGlobalConfig?.({ freeDailyLimit: nextLim });
+                          if (synced !== false) {
+                            onToast('Free daily limit updated & saved');
+                          }
                         }}
                         className="min-h-[38px] rounded-xl bg-cyan-600 px-3.5 text-xs font-bold text-white"
                       >
@@ -698,11 +1578,13 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                       />
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           const nextAnn = ann.trim();
                           onUpdateState((prev) => ({ ...prev, announcement: nextAnn }));
-                          void onSyncGlobalConfig?.({ announcement: nextAnn });
-                          onToast('Announcement updated');
+                          const synced = await onSyncGlobalConfig?.({ announcement: nextAnn });
+                          if (synced !== false) {
+                            onToast('Announcement updated & saved');
+                          }
                         }}
                         className="min-h-[38px] rounded-xl bg-cyan-600 px-3.5 text-xs font-bold text-white"
                       >
@@ -771,6 +1653,76 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                 </div>
               </div>
 
+              {/* All Users Connected GitHub Repositories (Master Admin Visibility) */}
+              <div className="space-y-3 rounded-2xl border border-cyan-500/30 bg-white p-4 dark:bg-slate-900/85">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <FolderGit2 className="h-4 w-4 text-cyan-500" />
+                    <h3 className="font-display text-sm font-bold">
+                      All Users Connected GitHub Repositories ({connectedReposList.length})
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loadingConnectedRepos || !firebaseUserActive}
+                    onClick={() => void refreshAdminVaultAndRepos()}
+                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-xs font-semibold hover:border-cyan-500 disabled:opacity-50 dark:border-slate-700"
+                  >
+                    <RotateCw className={`h-3.5 w-3.5 ${loadingConnectedRepos ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </button>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  সব ইউজার তাদের নিজ নিজ GitHub অ্যাকাউন্ট থেকে যে রিপোজিটরিগুলো যুক্ত বা পাবলিশ করেছেন তার পূর্ণ তালিকা (সাধারণ ইউজাররা শুধু নিজেদের রিপো দেখতে পান)।
+                </p>
+
+                {connectedReposList.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-slate-200 py-4 text-center text-xs text-slate-500 dark:border-slate-800">
+                    এখনো কোনো ইউজার GitHub রিপোজিটরি যুক্ত করেননি।
+                  </p>
+                ) : (
+                  <div className="max-h-64 overflow-x-auto overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-[11px] font-bold text-slate-600 dark:bg-slate-950/70 dark:text-slate-300">
+                        <tr>
+                          <th className="px-3 py-2">User Name</th>
+                          <th className="px-3 py-2">Gmail Address</th>
+                          <th className="px-3 py-2">Repository Name</th>
+                          <th className="px-3 py-2 text-right">Branch</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {connectedReposList.map((cr) => (
+                          <tr key={cr.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                            <td className="px-3 py-2 font-semibold text-slate-800 dark:text-slate-100">
+                              {cr.ownerName}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              {cr.ownerEmail}
+                            </td>
+                            <td className="px-3 py-2">
+                              <a
+                                href={`https://github.com/${cr.repoFullName}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 font-mono font-bold text-cyan-600 hover:underline dark:text-cyan-400"
+                              >
+                                <Github className="h-3.5 w-3.5" />
+                                {cr.repoFullName}
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono text-[11px] text-slate-500">
+                              {cr.defaultBranch}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
               {/* Anti-Tamper Multi-Layer Watermark Protection */}
               <div className="space-y-3 rounded-2xl border border-emerald-500/30 bg-white p-4 dark:bg-slate-900/85">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -800,7 +1752,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                   </button>
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  ইমেজ ও ভিডিও এক্সপোর্টের পিক্সেলের ভেতর ডায়াগোনাল + কর্নার ক্রিপ্টোগ্রাফিক ওয়াটারমার্ক এম্বেড থাকে যাতে কেউ সহজে মুছে ফেলতে না পারে।
+                  জেনারেটেড ইমেজের নিচের ডান কোণায় সূক্ষ্ম ও পরিষ্কার “By BNX” সিগনেচার এবং HTML/কোড এক্সপোর্টে প্রোটেক্টেড ওয়াটারমার্ক যুক্ত থাকে।
                 </p>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
@@ -813,14 +1765,16 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                       />
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           const nextWm = {
                             ...state.watermark,
                             text: wmText.trim() || 'BNX AI STUDIO',
                           };
                           onUpdateState((prev) => ({ ...prev, watermark: nextWm }));
-                          void onSyncGlobalConfig?.({ watermark: nextWm });
-                          onToast('Watermark label saved');
+                          const synced = await onSyncGlobalConfig?.({ watermark: nextWm });
+                          if (synced !== false) {
+                            onToast('Watermark label saved');
+                          }
                         }}
                         className="min-h-[36px] rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white"
                       >
@@ -830,7 +1784,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                   </div>
                   <div>
                     <div className="mb-1 flex justify-between text-xs font-semibold">
-                      <span>Opacity &amp; Anti-Crop Lattice</span>
+                      <span>Corner Signature Opacity</span>
                       <span className="font-mono tabular-nums">
                         {Math.round((state.watermark.opacity || 0.24) * 100)}%
                       </span>
@@ -849,17 +1803,23 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                           };
                           onUpdateState((prev) => ({ ...prev, watermark: nextWm }));
                         }}
+                        onMouseUp={() => {
+                          void onSyncGlobalConfig?.({ watermark: state.watermark });
+                        }}
+                        onTouchEnd={() => {
+                          void onSyncGlobalConfig?.({ watermark: state.watermark });
+                        }}
                         className="flex-1 accent-emerald-500"
                       />
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           const nextWm = {
                             ...state.watermark,
                             lockTamper: !state.watermark.lockTamper,
                           };
                           onUpdateState((prev) => ({ ...prev, watermark: nextWm }));
-                          void onSyncGlobalConfig?.({ watermark: nextWm });
+                          await onSyncGlobalConfig?.({ watermark: nextWm });
                         }}
                         className={`min-h-[32px] rounded-lg px-2.5 text-[11px] font-bold ${
                           state.watermark.lockTamper
@@ -867,7 +1827,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                             : 'border border-slate-300 dark:border-slate-700'
                         }`}
                       >
-                        {state.watermark.lockTamper ? 'Lattice On' : 'Corner Only'}
+                        {state.watermark.lockTamper ? 'HTML Guard On' : 'Corner Only'}
                       </button>
                     </div>
                   </div>
@@ -991,6 +1951,184 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                       </button>
                     );
                   })}
+                </div>
+              </div>
+
+              {/* Dynamic Social Media Links Editor */}
+              <div className="space-y-3 rounded-2xl border border-sky-500/30 bg-white p-4 dark:bg-slate-900/85">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-sm font-bold">
+                      Dynamic Official Social Links (YouTube, TikTok, Telegram)
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      এখান থেকে লিংক আপডেট করলে Settings, Support Hub এবং PRO মোডালে সাথে সাথে সিঙ্ক হবে।
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      onUpdateState((prev) => ({ ...prev, socialLinks: socialDraft }));
+                      const synced = await onSyncGlobalConfig?.({ socialLinks: socialDraft });
+                      if (synced !== false) {
+                        onToast('সোশ্যাল মিডিয়া লিংক সেভ ও সিঙ্ক হয়েছে!');
+                      }
+                    }}
+                    className="min-h-[34px] rounded-xl bg-sky-600 px-3.5 text-xs font-bold text-white hover:bg-sky-500"
+                  >
+                    Save &amp; Sync Links
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                      YouTube URL
+                    </label>
+                    <input
+                      value={socialDraft.youtube}
+                      onChange={(e) =>
+                        setSocialDraft((p) => ({ ...p, youtube: e.target.value }))
+                      }
+                      placeholder="https://youtube.com/@..."
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                      TikTok URL
+                    </label>
+                    <input
+                      value={socialDraft.tiktok}
+                      onChange={(e) =>
+                        setSocialDraft((p) => ({ ...p, tiktok: e.target.value }))
+                      }
+                      placeholder="https://tiktok.com/@..."
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                      Telegram URL
+                    </label>
+                    <input
+                      value={socialDraft.telegram}
+                      onChange={(e) =>
+                        setSocialDraft((p) => ({ ...p, telegram: e.target.value }))
+                      }
+                      placeholder="https://t.me/..."
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* App OTA Update Manager */}
+              <div className="space-y-3 rounded-2xl border border-violet-500/35 bg-white p-4 dark:bg-slate-900/85">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-sm font-bold">
+                      App OTA Update Manager (Current Build: {APP_VERSION_NAME} · Code {APP_VERSION_CODE})
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      নতুন ভার্সন কোড ({'>'} {APP_VERSION_CODE}) ও ডাউনলোড APK লিংক সেভ করলে ইউজারদের স্ক্রিনে আপডেট পপআপ দেখাবে।
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOtaDraft((p) => ({ ...p, enabled: !p.enabled }))
+                      }
+                      className={`min-h-[32px] rounded-xl px-3 text-xs font-bold ${
+                        otaDraft.enabled
+                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                          : 'border border-slate-300 text-slate-500 dark:border-slate-700'
+                      }`}
+                    >
+                      {otaDraft.enabled ? 'OTA Active' : 'OTA Off'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        onUpdateState((prev) => ({ ...prev, otaUpdate: otaDraft }));
+                        const synced = await onSyncGlobalConfig?.({ otaUpdate: otaDraft });
+                        if (synced !== false) {
+                          onToast('OTA Update কনফিগারেশন প্রকাশিত হয়েছে!');
+                        }
+                      }}
+                      className="min-h-[34px] rounded-xl bg-violet-600 px-3.5 text-xs font-bold text-white hover:bg-violet-500"
+                    >
+                      Publish OTA
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                      New Version Code
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={otaDraft.versionCode}
+                      onChange={(e) =>
+                        setOtaDraft((p) => ({
+                          ...p,
+                          versionCode: Math.max(1, Number(e.target.value) || APP_VERSION_CODE),
+                        }))
+                      }
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs tabular-nums dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                      Version Name (e.g. v2.5.0)
+                    </label>
+                    <input
+                      value={otaDraft.versionName}
+                      onChange={(e) =>
+                        setOtaDraft((p) => ({ ...p, versionName: e.target.value }))
+                      }
+                      placeholder="v2.5.0"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                      APK Download URL
+                    </label>
+                    <input
+                      value={otaDraft.apkUrl}
+                      onChange={(e) =>
+                        setOtaDraft((p) => ({ ...p, apkUrl: e.target.value }))
+                      }
+                      placeholder="https://github.com/.../BNX.apk"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <input
+                    value={otaDraft.releaseNotes}
+                    onChange={(e) =>
+                      setOtaDraft((p) => ({ ...p, releaseNotes: e.target.value }))
+                    }
+                    placeholder="Release notes (কী কী নতুন ফিচার যুক্ত হয়েছে)…"
+                    className="min-w-[220px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={otaDraft.forceUpdate}
+                      onChange={(e) =>
+                        setOtaDraft((p) => ({ ...p, forceUpdate: e.target.checked }))
+                      }
+                      className="rounded accent-violet-500"
+                    />
+                    Force Mandatory Update
+                  </label>
                 </div>
               </div>
 
@@ -1380,9 +2518,213 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
             </div>
           )}
 
-          {/* API MODELS: TASK ROUTER + AUTO-CORRECTOR */}
+          {/* API MODELS: DYNAMIC MULTI-PROVIDER VAULT + TASK ROUTER + AUTO-CORRECTOR */}
           {state.adminTab === 'models' && (
             <div className="space-y-4">
+              {/* Dynamic Multi-Provider API Token Vault */}
+              <div className="rounded-2xl border border-cyan-500/40 bg-white p-4 dark:bg-slate-900/90">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                      Dynamic API Vault &amp; Multi-Model Providers
+                    </h3>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      শুধু Add করা টোকেনগুলোর প্রোভাইডার ও লাইভ মডেল সক্রিয় থাকবে। Remove করলে সম্পূর্ণভাবে মডেল লিস্ট থেকে সরে যাবে।
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={detectingModels}
+                      onClick={() => void handleDetectModels()}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-cyan-500/45 bg-cyan-500/10 px-3 text-xs font-bold text-cyan-600 hover:bg-cyan-500/20 disabled:opacity-50 dark:text-cyan-300"
+                    >
+                      <RotateCw className={`h-3.5 w-3.5 ${detectingModels ? 'animate-spin' : ''}`} />
+                      {detectingModels ? 'Detecting…' : 'Detect Live Models'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTokensModalOpen(true)}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 text-xs font-bold text-indigo-600 dark:text-indigo-300"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      Full Vault Modal
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {(
+                    [
+                      {
+                        id: 'gemini' as AiProviderId,
+                        title: 'Google Gemini API',
+                        subtitle: 'Multimodal Reasoning, Search & Native Image',
+                        active:
+                          !serverTokensStatus?.disabledProviders?.includes('gemini') &&
+                          (Boolean(activeProviders?.activeProviders?.includes('gemini')) ||
+                            Boolean(serverTokensStatus?.hasGeminiApiKey)),
+                        masked: serverTokensStatus?.geminiMasked || (serverHasGeminiKey ? 'Env Key' : ''),
+                        value: tokensVault.geminiApiKey || '',
+                        placeholder: 'AIzaSy...',
+                        onChange: (val: string) =>
+                          setTokensVault((p) => ({ ...p, geminiApiKey: val })),
+                      },
+                      {
+                        id: 'agentrouter' as AiProviderId,
+                        title: 'Agent Router API (agentrouter)',
+                        subtitle: 'Multi-Agent OpenAI-Compatible Autonomous Routing',
+                        active:
+                          !serverTokensStatus?.disabledProviders?.includes('agentrouter') &&
+                          (Boolean(activeProviders?.activeProviders?.includes('agentrouter')) ||
+                            Boolean(serverTokensStatus?.hasAgentRouterToken)),
+                        masked: serverTokensStatus?.agentRouterMasked || '',
+                        value: tokensVault.agentRouterToken || '',
+                        placeholder: 'ar_... / Bearer token',
+                        onChange: (val: string) =>
+                          setTokensVault((p) => ({ ...p, agentRouterToken: val })),
+                        hasBaseUrl: true,
+                      },
+                      {
+                        id: 'grok' as AiProviderId,
+                        title: 'Grok API (xAI)',
+                        subtitle: 'Grok-3 Reasoning, Vision & Aurora Image Generation',
+                        active:
+                          !serverTokensStatus?.disabledProviders?.includes('grok') &&
+                          (Boolean(activeProviders?.activeProviders?.includes('grok')) ||
+                            Boolean(serverTokensStatus?.hasGrokApiKey)),
+                        masked: serverTokensStatus?.grokMasked || '',
+                        value: tokensVault.grokApiKey || '',
+                        placeholder: 'xai-...',
+                        onChange: (val: string) =>
+                          setTokensVault((p) => ({ ...p, grokApiKey: val })),
+                      },
+                      {
+                        id: 'hf' as AiProviderId,
+                        title: 'Hugging Face API (All Feedback)',
+                        subtitle: 'Full Multimodal: Text, Image, Audio & Code Inference',
+                        active:
+                          !serverTokensStatus?.disabledProviders?.includes('hf') &&
+                          (Boolean(activeProviders?.activeProviders?.includes('hf')) ||
+                            Boolean(serverTokensStatus?.hasHfToken)),
+                        masked: serverTokensStatus?.hfMasked || '',
+                        value: tokensVault.hfToken || '',
+                        placeholder: 'hf_...',
+                        onChange: (val: string) =>
+                          setTokensVault((p) => ({ ...p, hfToken: val })),
+                      },
+                    ]
+                  ).map((prov) => {
+                    const provModels = activeModels.filter((m) => m.provider === prov.id);
+                    return (
+                      <div
+                        key={prov.id}
+                        className={`space-y-2.5 rounded-2xl border p-3.5 transition ${
+                          prov.active
+                            ? 'border-emerald-500/40 bg-emerald-500/5'
+                            : 'border-slate-200 bg-slate-50/75 dark:border-slate-800 dark:bg-slate-950/60'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                              {prov.title}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {prov.subtitle}
+                            </div>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-[10px] font-extrabold ${
+                              prov.active
+                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                                : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                            }`}
+                          >
+                            {prov.active ? `ACTIVE${prov.masked ? ` · ${prov.masked}` : ''}` : 'INACTIVE'}
+                          </span>
+                        </div>
+
+                        {'hasBaseUrl' in prov && prov.hasBaseUrl && (
+                          <input
+                            type="text"
+                            value={tokensVault.agentRouterBaseUrl || ''}
+                            onChange={(e) =>
+                              setTokensVault((p) => ({ ...p, agentRouterBaseUrl: e.target.value }))
+                            }
+                            placeholder="https://agentrouter.org/v1"
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-mono text-[11px] outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900"
+                          />
+                        )}
+
+                        <div className="flex flex-wrap gap-1.5">
+                          <input
+                            type="password"
+                            value={prov.value}
+                            onChange={(e) => prov.onChange(e.target.value)}
+                            placeholder={
+                              prov.active
+                                ? `Configured — নতুন টোকেন দিলে আপডেট হবে`
+                                : prov.placeholder
+                            }
+                            className="min-w-[160px] flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900"
+                          />
+                          <button
+                            type="button"
+                            disabled={savingTokens || !prov.value.trim()}
+                            onClick={() =>
+                              void handleSaveProviderToken(
+                                prov.id,
+                                prov.value,
+                                'hasBaseUrl' in prov && prov.hasBaseUrl
+                                  ? tokensVault.agentRouterBaseUrl
+                                  : undefined
+                              )
+                            }
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-3 text-xs font-bold text-white disabled:opacity-45"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            Add / Save
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingTokens || !prov.active}
+                            onClick={() => void handleRemoveProviderToken(prov.id)}
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-rose-500/40 bg-rose-500/10 px-2.5 text-xs font-bold text-rose-600 hover:bg-rose-500/20 disabled:opacity-40 dark:text-rose-300"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Remove
+                          </button>
+                        </div>
+
+                        {prov.active && provModels.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {provModels.slice(0, 6).map((m) => (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => {
+                                  onUpdateState((prev) => ({ ...prev, selectedModel: m.id }));
+                                  void onSyncGlobalConfig?.({ selectedModel: m.id });
+                                  onToast(`Active Model: ${m.id}`);
+                                }}
+                                className={`rounded-lg border px-2 py-0.5 font-mono text-[10px] font-semibold transition ${
+                                  state.selectedModel === m.id
+                                    ? 'border-cyan-500 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:border-cyan-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                                }`}
+                              >
+                                {m.id}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="rounded-2xl border border-cyan-500/35 bg-white p-4 dark:bg-slate-900/85">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-display text-base font-bold">
@@ -1399,43 +2741,51 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                       ? 'Checking API…'
                       : serverHasGeminiKey
                       ? 'API Key Active (Secrets)'
-                      : 'Set GEMINI_API_KEY in Settings > Secrets'}
+                      : 'Set GEMINI_API_KEY in Vault / Secrets'}
                   </span>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                  অ্যাডমিনের গোপন <code className="font-mono">GEMINI_API_KEY</code> ও <code className="font-mono">GITHUB_TOKEN_APK</code> নিরাপদ <span className="font-semibold">Settings &gt; Secrets</span> থেকে সব ইউজারের জন্য কার্যকর থাকে। এখান থেকে প্রতিটি কাজের জন্য সেরা মডেল সেট করুন:
+                  সক্রিয় প্রোভাইডারগুলোর মধ্য থেকে প্রতিটি কাজের জন্য সেরা মডেল নির্ধারণ করুন (অটো-ফেলওভার সক্রিয়):
                 </p>
 
                 <div className="mt-3 space-y-2.5">
-                  {TASK_MODEL_GUIDE.map((item) => (
-                    <div
-                      key={item.key}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/75 p-3 dark:border-slate-800 dark:bg-slate-950/60"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-bold text-slate-900 dark:text-white">
-                          {item.title}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {item.desc} · Recommended:{' '}
-                          <span className="font-mono text-cyan-600 dark:text-cyan-400">
-                            {item.recommended}
-                          </span>
-                        </div>
-                      </div>
-                      <select
-                        value={state.taskModels[item.key]}
-                        onChange={(e) => handleTaskModelChange(item.key, e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  {TASK_MODEL_GUIDE.map((item) => {
+                    const combinedOptions = Array.from(
+                      new Set([
+                        ...MODEL_CATALOG.map((m) => m.id),
+                        ...activeModels.map((m) => m.id),
+                      ])
+                    );
+                    return (
+                      <div
+                        key={item.key}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/75 p-3 dark:border-slate-800 dark:bg-slate-950/60"
                       >
-                        {MODEL_CATALOG.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.id}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ))}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white">
+                            {item.title}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {item.desc} · Recommended:{' '}
+                            <span className="font-mono text-cyan-600 dark:text-cyan-400">
+                              {item.recommended}
+                            </span>
+                          </div>
+                        </div>
+                        <select
+                          value={state.taskModels[item.key]}
+                          onChange={(e) => handleTaskModelChange(item.key, e.target.value)}
+                          className="rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                        >
+                          {combinedOptions.map((id) => (
+                            <option key={id} value={id}>
+                              {id}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1882,6 +3232,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                                   { key: 'coding', label: 'Coding' },
                                   { key: 'apkBuild', label: 'APK Build' },
                                   { key: 'developer', label: 'Developer' },
+                                  { key: 'linuxAi', label: 'Linux AI' },
                                   { key: 'aiCommand', label: 'AI Command' },
                                   { key: 'aiApp', label: 'AI App' },
                                   { key: 'displayOver', label: 'Display Over' },
@@ -2030,13 +3381,462 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
             </div>
           )}
 
-          {/* PRO CODES */}
+          {/* PRO CODES, PAYMENT GATEWAY, PAYMENT REQUESTS QUEUE & PRICING EDITOR */}
           {state.adminTab === 'pro' && (
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900/85">
-              <h3 className="font-display text-base font-bold">VIP PRO Passcodes</h3>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Codes are SHA-256 hashed locally. Starter passcode: <code className="font-mono">BNX-PRO-2026</code>
-              </p>
+            <div className="space-y-4">
+              {/* Payment Gateway Settings */}
+              <div className="rounded-2xl border border-emerald-500/35 bg-white p-4 dark:bg-slate-900/85">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-base font-bold">
+                      Payment Gateway Settings (bKash / Nagad / Rocket / Binance Pay)
+                    </h3>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      এখানে যে পেমেন্ট নম্বরগুলো সেট করবেন, তা PRO Upgrade মোডালে সব ইউজারের সামনে স্বয়ংক্রিয়ভাবে দেখাবে।
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      onUpdateState((prev) => ({ ...prev, paymentGateway: gatewayDraft }));
+                      const synced = await onSyncGlobalConfig?.({ paymentGateway: gatewayDraft });
+                      if (synced !== false) {
+                        onToast('পেমেন্ট গেটওয়ে নম্বর Firebase-এ সেভ হয়েছে!');
+                      }
+                    }}
+                    className="min-h-[36px] rounded-xl bg-emerald-600 px-4 text-xs font-bold text-white hover:bg-emerald-500"
+                  >
+                    Save Gateway Numbers
+                  </button>
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                      bKash Personal
+                    </label>
+                    <input
+                      value={gatewayDraft.bkash}
+                      onChange={(e) =>
+                        setGatewayDraft((p) => ({ ...p, bkash: e.target.value }))
+                      }
+                      placeholder="017XXXXXXXX"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                      Nagad Personal
+                    </label>
+                    <input
+                      value={gatewayDraft.nagad}
+                      onChange={(e) =>
+                        setGatewayDraft((p) => ({ ...p, nagad: e.target.value }))
+                      }
+                      placeholder="018XXXXXXXX"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                      Rocket Personal
+                    </label>
+                    <input
+                      value={gatewayDraft.rocket}
+                      onChange={(e) =>
+                        setGatewayDraft((p) => ({ ...p, rocket: e.target.value }))
+                      }
+                      placeholder="019XXXXXXXX"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                      Binance Pay ID / Email
+                    </label>
+                    <input
+                      value={gatewayDraft.binancePay}
+                      onChange={(e) =>
+                        setGatewayDraft((p) => ({ ...p, binancePay: e.target.value }))
+                      }
+                      placeholder="Binance Pay ID"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                </div>
+                <input
+                  value={gatewayDraft.instructions}
+                  onChange={(e) =>
+                    setGatewayDraft((p) => ({ ...p, instructions: e.target.value }))
+                  }
+                  placeholder="পেমেন্ট নির্দেশনা (ইউজারের জন্য)…"
+                  className="mt-2.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+
+              {/* Automated Cloud Firestore SMS Transactions (bKash / Nagad 24h Auto-Verify) */}
+              <div className="rounded-2xl border border-emerald-500/35 bg-white p-4 dark:bg-slate-900/85">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-base font-bold">
+                      Automated SMS Reader Transactions ({smsTransactions.length})
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      companion SMS App অথবা নিচের ফর্ম থেকে আসা bKash/Nagad SMS রেকর্ড (২৪ ঘণ্টা মেয়াদ, হুবহু টাকার সাথে ম্যাচ করে অটো-ভেরিফাই হয়)।
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={smsBusy || !firebaseUserActive}
+                      onClick={() => void handlePurgeExpiredSms()}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-bold text-rose-600 hover:bg-rose-500/20 disabled:opacity-50 dark:text-rose-300"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Purge &gt;24h Expired
+                    </button>
+                  </div>
+                </div>
+
+                <form onSubmit={handleAddSmsRecord} className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-5">
+                  <input
+                    value={smsTrxInput}
+                    onChange={(e) => setSmsTrxInput(e.target.value)}
+                    placeholder="TrxID (e.g. BKH82M9K2P)"
+                    className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs uppercase dark:border-slate-700 dark:bg-slate-800 sm:col-span-2"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    value={smsAmountInput}
+                    onChange={(e) => setSmsAmountInput(e.target.value)}
+                    placeholder="BDT (e.g. 399)"
+                    className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <select
+                    value={smsGatewayInput}
+                    onChange={(e) => setSmsGatewayInput(e.target.value as 'bKash' | 'Nagad')}
+                    className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  >
+                    <option value="bKash">bKash</option>
+                    <option value="Nagad">Nagad</option>
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={smsBusy || !firebaseUserActive}
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add SMS Tx
+                  </button>
+                </form>
+
+                {smsTransactions.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-slate-200 py-4 text-center text-xs text-slate-500 dark:border-slate-800">
+                    এখনো কোনো bKash/Nagad SMS লেনদেন পাওয়া যায়নি।
+                  </p>
+                ) : (
+                  <div className="max-h-64 space-y-2 overflow-y-auto">
+                    {smsTransactions.map((sms) => {
+                      const expired = !sms.used && Date.now() - sms.receivedAtMs > 24 * 60 * 60 * 1000;
+                      return (
+                        <div
+                          key={sms.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                              <span className="font-mono text-slate-900 dark:text-white">
+                                {sms.trxId}
+                              </span>
+                              <span className="font-mono text-cyan-600 dark:text-cyan-400">
+                                ৳{sms.amount} · {sms.method}
+                              </span>
+                              <span
+                                className={`rounded px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                                  sms.used || sms.verified
+                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                                    : expired
+                                    ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                                    : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                                }`}
+                              >
+                                {sms.used || sms.verified ? 'Verified' : expired ? 'Expired >24h' : 'Ready (<24h)'}
+                              </span>
+                            </div>
+                            <div className="truncate font-mono text-[10px] text-slate-500">
+                              {sms.verifiedByUid
+                                ? `Claimed by ${sms.verifiedByUid} · ${sms.packageId || ''}`
+                                : new Date(sms.receivedAtMs || Date.now()).toLocaleString()}
+                            </div>
+                          </div>
+                          {!sms.used && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void deleteSmsTransactionInFirestore(sms.id)
+                                  .then(() => {
+                                    setSmsTransactions((p) => p.filter((x) => x.id !== sms.id));
+                                    onToast('SMS রেকর্ড ডিলিট হয়েছে।');
+                                  })
+                                  .catch(() => onToast('ডিলিট করা যায়নি।'))
+                              }
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/35 text-rose-500 hover:bg-rose-500/10"
+                              title="Delete SMS Record"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Payment Requests (TrxID Queue) */}
+              <div className="rounded-2xl border border-cyan-500/35 bg-white p-4 dark:bg-slate-900/85">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-base font-bold">
+                      User Payment Requests &amp; TrxID Queue ({paymentRequests.length})
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      ইউজারের পাঠানো TrxID এক ক্লিকে Approve করলে স্বয়ংক্রিয়ভাবে PRO ও TrxID আনলক হবে।
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loadingPayReqs || !firebaseUserActive}
+                    onClick={() => void refreshAdminVaultAndRepos()}
+                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-xs font-semibold hover:border-cyan-500 disabled:opacity-50 dark:border-slate-700"
+                  >
+                    <RotateCw className={`h-3.5 w-3.5 ${loadingPayReqs ? 'animate-spin' : ''}`} />
+                    Refresh Queue
+                  </button>
+                </div>
+
+                {paymentRequests.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-slate-200 py-5 text-center text-xs text-slate-500 dark:border-slate-800">
+                    এখনো কোনো ইউজার পেমেন্ট রিকোয়েস্ট পাওয়া যায়নি।
+                  </p>
+                ) : (
+                  <div className="max-h-80 space-y-2 overflow-y-auto">
+                    {paymentRequests.map((req) => (
+                      <div
+                        key={req.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                            <span className="font-mono text-slate-900 dark:text-white">
+                              {req.trxId}
+                            </span>
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                                req.status === 'approved'
+                                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                                  : req.status === 'rejected'
+                                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                                  : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                              }`}
+                            >
+                              {req.status}
+                            </span>
+                            <span className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-400">
+                              {req.planLabel} · {req.amountLabel}
+                            </span>
+                          </div>
+                          <div className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            {req.userEmail} · {req.method}: {req.senderAccount} · {req.createdAt}
+                          </div>
+                        </div>
+
+                        {req.status === 'pending' && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={payActionId === req.id}
+                              onClick={() => void handleReviewPaymentRequest(req, 'approved')}
+                              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              disabled={payActionId === req.id}
+                              onClick={() => void handleReviewPaymentRequest(req, 'rejected')}
+                              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-bold text-rose-600 hover:bg-rose-500/20 disabled:opacity-50 dark:text-rose-300"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Live Package Price Editor */}
+              <div className="rounded-2xl border border-amber-500/35 bg-white p-4 dark:bg-slate-900/85">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-base font-bold">
+                      PRO Package Price Editor (BDT &amp; USD)
+                    </h3>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      প্যাকেজ কার্ডের দাম এখান থেকে বাড়ালে বা কমালে সব ইউজারের মেম্বারশিপ কার্ডে সাথে সাথে আপডেট হবে।
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      onUpdateState((prev) => ({ ...prev, packagePrices: priceDraft }));
+                      const synced = await onSyncGlobalConfig?.({ packagePrices: priceDraft });
+                      if (synced !== false) {
+                        onToast('প্যাকেজের মূল্য আপডেট ও সিঙ্ক হয়েছে!');
+                      }
+                    }}
+                    className="min-h-[36px] rounded-xl bg-gradient-to-r from-amber-500 to-pink-500 px-4 text-xs font-bold text-white shadow"
+                  >
+                    Save &amp; Publish Prices
+                  </button>
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+                  {(
+                    [
+                      {
+                        label: '7 Days Starter',
+                        bdtKey: 'starter7dBdt',
+                        usdKey: 'starter7dUsd',
+                        stepBdt: 10,
+                        stepUsd: 0.5,
+                      },
+                      {
+                        label: '30 Days Pro',
+                        bdtKey: 'pro30dBdt',
+                        usdKey: 'pro30dUsd',
+                        stepBdt: 50,
+                        stepUsd: 0.5,
+                      },
+                      {
+                        label: 'Lifetime Elite',
+                        bdtKey: 'lifetimeBdt',
+                        usdKey: 'lifetimeUsd',
+                        stepBdt: 100,
+                        stepUsd: 1,
+                      },
+                    ] as const
+                  ).map((pkg) => (
+                    <div
+                      key={pkg.bdtKey}
+                      className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60"
+                    >
+                      <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                        {pkg.label}
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
+                          <span>BDT (৳)</span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPriceDraft((p) => ({
+                                  ...p,
+                                  [pkg.bdtKey]: Math.max(0, Number(p[pkg.bdtKey]) - pkg.stepBdt),
+                                }))
+                              }
+                              className="h-6 w-6 rounded border border-slate-300 bg-white font-bold dark:border-slate-700 dark:bg-slate-900"
+                            >
+                              -
+                            </button>
+                            <input
+                              type="number"
+                              min={0}
+                              value={priceDraft[pkg.bdtKey]}
+                              onChange={(e) =>
+                                setPriceDraft((p) => ({
+                                  ...p,
+                                  [pkg.bdtKey]: Math.max(0, Number(e.target.value) || 0),
+                                }))
+                              }
+                              className="w-20 rounded border border-slate-300 bg-white px-2 py-0.5 text-center font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-900"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPriceDraft((p) => ({
+                                  ...p,
+                                  [pkg.bdtKey]: Number(p[pkg.bdtKey]) + pkg.stepBdt,
+                                }))
+                              }
+                              className="h-6 w-6 rounded border border-slate-300 bg-white font-bold dark:border-slate-700 dark:bg-slate-900"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
+                          <span>USD ($)</span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPriceDraft((p) => ({
+                                  ...p,
+                                  [pkg.usdKey]: Math.max(
+                                    0,
+                                    Number((Number(p[pkg.usdKey]) - pkg.stepUsd).toFixed(2))
+                                  ),
+                                }))
+                              }
+                              className="h-6 w-6 rounded border border-slate-300 bg-white font-bold dark:border-slate-700 dark:bg-slate-900"
+                            >
+                              -
+                            </button>
+                            <input
+                              type="number"
+                              min={0}
+                              step={0.5}
+                              value={priceDraft[pkg.usdKey]}
+                              onChange={(e) =>
+                                setPriceDraft((p) => ({
+                                  ...p,
+                                  [pkg.usdKey]: Math.max(0, Number(e.target.value) || 0),
+                                }))
+                              }
+                              className="w-20 rounded border border-slate-300 bg-white px-2 py-0.5 text-center font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-900"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPriceDraft((p) => ({
+                                  ...p,
+                                  [pkg.usdKey]: Number((Number(p[pkg.usdKey]) + pkg.stepUsd).toFixed(2)),
+                                }))
+                              }
+                              className="h-6 w-6 rounded border border-slate-300 bg-white font-bold dark:border-slate-700 dark:bg-slate-900"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900/85">
+                <h3 className="font-display text-base font-bold">VIP PRO Passcodes</h3>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Codes are SHA-256 hashed locally. Starter passcode: <code className="font-mono">BNX-PRO-2026</code>
+                </p>
               <div className="mt-3 flex flex-wrap gap-2">
                 <input
                   value={pcCode}
@@ -2103,11 +3903,13 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                 ))}
               </div>
             </div>
+            </div>
           )}
 
-          {/* TWO-WAY MAILBOX: SEND TO ALL / SINGLE USER + USER REPORTS + ALERTS */}
+          {/* TWO-WAY MAILBOX + TRANSACTIONS DESK SIDE-BY-SIDE */}
           {state.adminTab === 'mail' && (
-            <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <div className="space-y-4 lg:col-span-7">
               {/* Send Message Composer */}
               <div className="rounded-2xl border border-cyan-500/35 bg-white p-4 dark:bg-slate-900/85">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -2279,10 +4081,667 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                   </div>
                 )}
               </div>
+              </div>
+
+              {/* Dedicated Transactions & VIP TrxID Desk Directly Next to Mailbox */}
+              <div className="space-y-4 lg:col-span-5">
+                <div className="rounded-2xl border border-indigo-500/35 bg-white p-4 dark:bg-slate-900/85">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Receipt className="h-4 w-4 text-indigo-500" />
+                      <h3 className="font-display text-sm font-bold">
+                        Transactions &amp; Credits Desk
+                      </h3>
+                    </div>
+                    <span className="font-mono text-[10px] font-bold text-indigo-500">
+                      {state.transactions.length} LOGS
+                    </span>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <select
+                      value={deskTxUid}
+                      onChange={(e) => setDeskTxUid(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    >
+                      <option value="">ইউজারের নাম / Gmail নির্বাচন করুন…</option>
+                      {state.users
+                        .filter((u) => u.role !== 'ADMIN')
+                        .map((u) => (
+                          <option key={u.uid} value={u.uid}>
+                            {u.displayName} ({u.email}) · Bal: {u.balance ?? 0}
+                          </option>
+                        ))}
+                    </select>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={deskTxType}
+                        onChange={(e) => setDeskTxType(e.target.value as TransactionRecord['type'])}
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      >
+                        <option value="credit">Credit (+)</option>
+                        <option value="debit">Debit (-)</option>
+                        <option value="pro_grant">PRO Grant</option>
+                        <option value="refund">Refund (+)</option>
+                      </select>
+                      <input
+                        type="number"
+                        min={0}
+                        value={deskTxAmount}
+                        onChange={(e) => setDeskTxAmount(e.target.value)}
+                        placeholder="Amount"
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <input
+                        value={deskTxNote}
+                        onChange={(e) => setDeskTxNote(e.target.value)}
+                        placeholder="Note / Payment Ref…"
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                      <input
+                        type="date"
+                        value={deskTxExpiry}
+                        onChange={(e) => setDeskTxExpiry(e.target.value)}
+                        title="Optional PRO Expiry"
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={deskTxBusy || !deskTxUid}
+                      onClick={() => {
+                        if (!deskTxUid) return;
+                        setDeskTxBusy(true);
+                        void onAddUserTransaction({
+                          uid: deskTxUid,
+                          type: deskTxType,
+                          amount: Math.max(0, Number(deskTxAmount) || 0),
+                          note: deskTxNote.trim() || `${deskTxType.toUpperCase()} via Mailbox Desk`,
+                          proExpiresAt: deskTxExpiry.trim() || undefined,
+                        })
+                          .then(() => {
+                            setDeskTxNote('');
+                            setDeskTxExpiry('');
+                          })
+                          .finally(() => setDeskTxBusy(false));
+                      }}
+                      className="flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 text-xs font-bold text-white hover:bg-indigo-500 disabled:opacity-50"
+                    >
+                      <Receipt className="h-3.5 w-3.5" />
+                      {deskTxBusy ? 'Recording…' : 'Record Transaction'}
+                    </button>
+                  </div>
+
+                  {state.transactions.length > 0 && (
+                    <div className="mt-3 max-h-44 space-y-1.5 overflow-y-auto border-t border-slate-200 pt-2.5 dark:border-slate-800">
+                      {state.transactions.slice(0, 12).map((tx) => (
+                        <div
+                          key={tx.id}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] dark:bg-slate-950/60"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate font-bold text-slate-800 dark:text-slate-100">
+                              {tx.type.toUpperCase()} · {tx.note}
+                            </div>
+                            <div className="truncate font-mono text-[10px] text-slate-500">
+                              UID: {tx.uid}
+                            </div>
+                          </div>
+                          <span className="shrink-0 font-mono font-bold tabular-nums text-indigo-600 dark:text-indigo-300">
+                            {tx.type === 'debit' ? '-' : '+'}
+                            {tx.amount} ({tx.balanceAfter})
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Quick VIP TrxID Approval Box right beside Mailbox */}
+                <div className="rounded-2xl border border-amber-500/35 bg-white p-4 dark:bg-slate-900/85">
+                  <div className="mb-2.5 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Crown className="h-4 w-4 text-amber-500" />
+                      <h3 className="font-display text-sm font-bold">Quick VIP TrxID Approval</h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setVipModalOpen(true)}
+                      className="text-[11px] font-bold text-amber-600 hover:underline dark:text-amber-300"
+                    >
+                      Full Manager ({vipTransactions.length})
+                    </button>
+                  </div>
+                  <form onSubmit={handleSaveVipTransaction} className="space-y-2">
+                    <input
+                      type="email"
+                      value={vipEmailInput}
+                      onChange={(e) => setVipEmailInput(e.target.value)}
+                      placeholder="User Gmail (user@gmail.com)"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        value={vipTrxInput}
+                        onChange={(e) => setVipTrxInput(e.target.value)}
+                        placeholder="Payment TrxID"
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                      <select
+                        value={vipPlanInput}
+                        onChange={(e) =>
+                          setVipPlanInput(e.target.value as 'starter_7d' | 'pro_30d' | 'lifetime_elite')
+                        }
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      >
+                        <option value="starter_7d">7 Days</option>
+                        <option value="pro_30d">30 Days</option>
+                        <option value="lifetime_elite">Lifetime</option>
+                      </select>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={savingVipTx || !firebaseUserActive}
+                      className="flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-pink-500 text-xs font-bold text-white disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {savingVipTx ? 'Saving…' : 'Approve VIP TrxID'}
+                    </button>
+                  </form>
+                </div>
+              </div>
             </div>
           )}
         </div>
       </div>
+
+      {/* Server-Encrypted Tokens Vault Modal (Admin Only) */}
+      {tokensModalOpen && (
+        <div
+          onClick={() => setTokensModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-indigo-500/40 bg-white shadow-2xl dark:border-indigo-500/40 dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-500">
+                  <Database className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="font-display text-base font-bold">
+                    Server Secrets &amp; Linux AI Vault (Admin Only)
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    সার্ভারে AES-256-GCM এনক্রিপ্টেড থাকে — ব্রাউজার বা সাধারণ কোডে কখনো প্রকাশ পায় না
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTokensModalOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveTokensVault} className="flex-1 space-y-3 overflow-y-auto p-5">
+              {/* Dedicated Linux AI API Section */}
+              <div className="space-y-2.5 rounded-2xl border border-emerald-500/35 bg-emerald-500/5 p-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-300">
+                    Linux AI Dedicated API (Isolated from Main Chat)
+                  </span>
+                  <span
+                    className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold ${
+                      serverTokensStatus?.hasLinuxAiApiKey
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                        : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                    }`}
+                  >
+                    {serverTokensStatus?.hasLinuxAiApiKey
+                      ? `Server Active (${serverTokensStatus.linuxAiKeyMasked})`
+                      : 'Not Set'}
+                  </span>
+                </div>
+                <input
+                  type="password"
+                  value={tokensVault.linuxAiApiKey || ''}
+                  onChange={(e) =>
+                    setTokensVault((prev) => ({ ...prev, linuxAiApiKey: e.target.value }))
+                  }
+                  placeholder={
+                    serverTokensStatus?.hasLinuxAiApiKey
+                      ? `Configured (${serverTokensStatus.linuxAiKeyMasked}) — নতুন কী দিলে রিপ্লেস হবে`
+                      : 'sk-... / OpenRouter / Groq / Dedicated Linux AI Key'
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-800"
+                />
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    value={tokensVault.linuxAiBaseUrl || ''}
+                    onChange={(e) =>
+                      setTokensVault((prev) => ({ ...prev, linuxAiBaseUrl: e.target.value }))
+                    }
+                    placeholder="Base URL (https://api.openai.com/v1)"
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <input
+                    type="text"
+                    value={tokensVault.linuxAiModel || ''}
+                    onChange={(e) =>
+                      setTokensVault((prev) => ({ ...prev, linuxAiModel: e.target.value }))
+                    }
+                    placeholder="Model (e.g. gpt-4o-mini, llama-3.3-70b)"
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                    GitHub Personal Access Token (PAT)
+                  </label>
+                  {serverTokensStatus?.hasGithubToken && (
+                    <span className="font-mono text-[10px] font-bold text-emerald-500">
+                      Active ({serverTokensStatus.githubMasked})
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  value={tokensVault.githubPat}
+                  onChange={(e) =>
+                    setTokensVault((prev) => ({ ...prev, githubPat: e.target.value }))
+                  }
+                  placeholder={
+                    serverTokensStatus?.hasGithubToken
+                      ? `Configured (${serverTokensStatus.githubMasked})`
+                      : 'ghp_xxxxxxxxxxxxxxxxxxxx'
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                      Render API Key
+                    </label>
+                    {serverTokensStatus?.hasRenderApiKey && (
+                      <span className="font-mono text-[10px] font-bold text-emerald-500">
+                        {serverTokensStatus.renderMasked}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={tokensVault.renderApiKey}
+                    onChange={(e) =>
+                      setTokensVault((prev) => ({ ...prev, renderApiKey: e.target.value }))
+                    }
+                    placeholder={
+                      serverTokensStatus?.hasRenderApiKey
+                        ? `Active (${serverTokensStatus.renderMasked})`
+                        : 'rnd_xxxxxxxxxxxx'
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                      Netlify API Token
+                    </label>
+                    {serverTokensStatus?.hasNetlifyToken && (
+                      <span className="font-mono text-[10px] font-bold text-emerald-500">
+                        {serverTokensStatus.netlifyMasked}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={tokensVault.netlifyToken}
+                    onChange={(e) =>
+                      setTokensVault((prev) => ({ ...prev, netlifyToken: e.target.value }))
+                    }
+                    placeholder={
+                      serverTokensStatus?.hasNetlifyToken
+                        ? `Active (${serverTokensStatus.netlifyMasked})`
+                        : 'nfp_xxxxxxxxxxxx'
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                      Gemini API Key
+                    </label>
+                    {serverTokensStatus?.hasGeminiApiKey && (
+                      <span className="font-mono text-[10px] font-bold text-emerald-500">
+                        {serverTokensStatus.geminiMasked}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={tokensVault.geminiApiKey || ''}
+                    onChange={(e) =>
+                      setTokensVault((prev) => ({ ...prev, geminiApiKey: e.target.value }))
+                    }
+                    placeholder={
+                      serverTokensStatus?.hasGeminiApiKey
+                        ? `Active (${serverTokensStatus.geminiMasked})`
+                        : 'AIza...'
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                      Hugging Face API (All Feedback)
+                    </label>
+                    {serverTokensStatus?.hasHfToken && (
+                      <span className="font-mono text-[10px] font-bold text-emerald-500">
+                        {serverTokensStatus.hfMasked || 'Active'}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={tokensVault.hfToken || ''}
+                    onChange={(e) =>
+                      setTokensVault((prev) => ({ ...prev, hfToken: e.target.value }))
+                    }
+                    placeholder={serverTokensStatus?.hasHfToken ? 'Active on Server' : 'hf_...'}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                      Agent Router Token
+                    </label>
+                    {serverTokensStatus?.hasAgentRouterToken && (
+                      <span className="font-mono text-[10px] font-bold text-emerald-500">
+                        {serverTokensStatus.agentRouterMasked}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={tokensVault.agentRouterToken || ''}
+                    onChange={(e) =>
+                      setTokensVault((prev) => ({ ...prev, agentRouterToken: e.target.value }))
+                    }
+                    placeholder={
+                      serverTokensStatus?.hasAgentRouterToken
+                        ? `Active (${serverTokensStatus.agentRouterMasked})`
+                        : 'ar_... / OpenAI-compatible'
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                      Grok API Key (xAI)
+                    </label>
+                    {serverTokensStatus?.hasGrokApiKey && (
+                      <span className="font-mono text-[10px] font-bold text-emerald-500">
+                        {serverTokensStatus.grokMasked}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={tokensVault.grokApiKey || ''}
+                    onChange={(e) =>
+                      setTokensVault((prev) => ({ ...prev, grokApiKey: e.target.value }))
+                    }
+                    placeholder={
+                      serverTokensStatus?.hasGrokApiKey
+                        ? `Active (${serverTokensStatus.grokMasked})`
+                        : 'xai-...'
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                  Agent Router Base URL (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={tokensVault.agentRouterBaseUrl || ''}
+                  onChange={(e) =>
+                    setTokensVault((prev) => ({ ...prev, agentRouterBaseUrl: e.target.value }))
+                  }
+                  placeholder="https://agentrouter.org/v1"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+
+              {(serverTokensStatus?.updatedAt || tokensVault.updatedAt) && (
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Last encrypted sync: {serverTokensStatus?.updatedAt || tokensVault.updatedAt}
+                </div>
+              )}
+
+              {vaultSaveFeedback && (
+                <div
+                  className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                    vaultSaveFeedback.ok
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  {vaultSaveFeedback.msg}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setTokensModalOpen(false)}
+                  className="min-h-[40px] rounded-xl border border-slate-300 px-4 text-xs font-semibold dark:border-slate-700"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingTokens || loadingTokens || !firebaseUserActive}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-500 to-cyan-600 px-4 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  {savingTokens ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+                  {savingTokens ? 'Encrypting & Saving…' : 'Save to Server Vault'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* VIP Users & TrxID Approval Modal */}
+      {vipModalOpen && (
+        <div
+          onClick={() => setVipModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-amber-500/40 bg-white shadow-2xl dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 text-amber-500">
+                  <Crown className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="font-display text-base font-bold">VIP Users &amp; Approved TrxID Manager</h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Gmail + Unique Payment TrxID সেভ করলে ইউজার সাথে সাথে TrxID দিয়ে PRO আনলক করতে পারবেন
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVipModalOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-5">
+              <form
+                onSubmit={handleSaveVipTransaction}
+                className="space-y-3 rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4"
+              >
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-700 dark:text-slate-200">
+                      User&apos;s Gmail Address
+                    </label>
+                    <input
+                      type="email"
+                      value={vipEmailInput}
+                      onChange={(e) => setVipEmailInput(e.target.value)}
+                      placeholder="user@gmail.com"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-700 dark:text-slate-200">
+                      Unique Payment Transaction ID (TrxID)
+                    </label>
+                    <input
+                      value={vipTrxInput}
+                      onChange={(e) => setVipTrxInput(e.target.value)}
+                      placeholder="e.g. BNX9A8B7C6"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <select
+                    value={vipPlanInput}
+                    onChange={(e) =>
+                      setVipPlanInput(e.target.value as 'starter_7d' | 'pro_30d' | 'lifetime_elite')
+                    }
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold dark:border-slate-700 dark:bg-slate-800"
+                  >
+                    <option value="starter_7d">7 Days Starter (7 Days)</option>
+                    <option value="pro_30d">30 Days Pro (30 Days)</option>
+                    <option value="lifetime_elite">Lifetime Elite (Zero Expiry)</option>
+                  </select>
+
+                  <button
+                    type="submit"
+                    disabled={savingVipTx || !firebaseUserActive}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-pink-500 px-4 text-xs font-bold text-white shadow disabled:opacity-50"
+                  >
+                    {savingVipTx ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                    {savingVipTx ? 'Saving…' : 'Save to Firebase'}
+                  </button>
+                </div>
+              </form>
+
+              <div>
+                <div className="mb-2 flex items-center justify-between">
+                  <h4 className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                    Saved VIP TrxID Records ({vipTransactions.length})
+                  </h4>
+                  <button
+                    type="button"
+                    disabled={loadingVipTx}
+                    onClick={() => void refreshAdminVaultAndRepos()}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-cyan-500"
+                  >
+                    <RotateCw className={`h-3 w-3 ${loadingVipTx ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </button>
+                </div>
+
+                {vipTransactions.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-slate-200 py-6 text-center text-xs text-slate-500 dark:border-slate-800">
+                    এখনো কোনো VIP TrxID সেভ করা হয়নি।
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {vipTransactions.map((tx) => (
+                      <div
+                        key={tx.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-950/60"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-extrabold text-slate-900 dark:text-white">
+                              {tx.trxId}
+                            </span>
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                                tx.redeemed
+                                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                  : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                              }`}
+                            >
+                              {tx.redeemed ? 'Redeemed' : 'Ready to Redeem'}
+                            </span>
+                            <span className="rounded-md bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-600 dark:text-cyan-300">
+                              {tx.planId === 'lifetime_elite'
+                                ? 'Lifetime'
+                                : tx.planId === 'pro_30d'
+                                ? '30 Days'
+                                : '7 Days'}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            {tx.userEmail} · {tx.createdAt}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteVipTransaction(tx.id)}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-500/35 px-2.5 text-[11px] font-semibold text-rose-500 hover:bg-rose-500/10"
+                        >
+                          <Trash2 className="h-3 w-3" /> Delete
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add User Modal */}
       {newUserModal && (

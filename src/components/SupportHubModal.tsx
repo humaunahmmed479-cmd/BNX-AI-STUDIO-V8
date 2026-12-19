@@ -8,7 +8,8 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { SUPPORT_LINKS } from '../lib/storage';
+import type { SocialLinksConfig } from '../types';
+import { DEFAULT_SOCIAL_LINKS, openSocialUrlWithAppFallback } from '../lib/storage';
 import {
   SupportHeadsetIcon,
   TelegramVectorIcon,
@@ -17,12 +18,14 @@ import {
 } from './BrandIcons';
 
 interface SupportHubModalProps {
+  socialLinks?: SocialLinksConfig;
   onClose: () => void;
   onSendReport: (subject: string, body: string) => Promise<void> | void;
   onOpenStudioBot: () => void;
 }
 
 export const SupportHubModal: React.FC<SupportHubModalProps> = ({
+  socialLinks,
   onClose,
   onSendReport,
   onOpenStudioBot,
@@ -31,6 +34,11 @@ export const SupportHubModal: React.FC<SupportHubModalProps> = ({
   const [body, setBody] = useState('');
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
+
+  const mergedSocial: SocialLinksConfig = {
+    ...DEFAULT_SOCIAL_LINKS,
+    ...(socialLinks || {}),
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,46 +87,43 @@ export const SupportHubModal: React.FC<SupportHubModalProps> = ({
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-5">
-          {/* Official Social Channels */}
+          {/* Official Social Channels (Dynamic Admin-Synced + App Deep-Link Fallback) */}
           <div className="grid grid-cols-3 gap-2.5">
-            <a
-              href={SUPPORT_LINKS.telegram}
-              target="_blank"
-              rel="noopener noreferrer"
+            <button
+              type="button"
+              onClick={() => openSocialUrlWithAppFallback('telegram', mergedSocial.telegram)}
               className="group flex flex-col items-center gap-1.5 rounded-2xl border border-sky-500/30 bg-sky-500/10 p-3 text-center transition hover:border-sky-400 hover:bg-sky-500/20"
             >
               <TelegramVectorIcon className="h-6 w-6 transition group-hover:scale-110" />
               <span className="text-xs font-bold text-slate-900 dark:text-white">Telegram</span>
               <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-sky-500">
-                @bnxknirob <ExternalLink className="h-2.5 w-2.5" />
+                Open <ExternalLink className="h-2.5 w-2.5" />
               </span>
-            </a>
+            </button>
 
-            <a
-              href={SUPPORT_LINKS.youtube}
-              target="_blank"
-              rel="noopener noreferrer"
+            <button
+              type="button"
+              onClick={() => openSocialUrlWithAppFallback('youtube', mergedSocial.youtube)}
               className="group flex flex-col items-center gap-1.5 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-3 text-center transition hover:border-rose-400 hover:bg-rose-500/20"
             >
               <YouTubeVectorIcon className="h-6 w-6 transition group-hover:scale-110" />
               <span className="text-xs font-bold text-slate-900 dark:text-white">YouTube</span>
               <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-rose-500">
-                @mdnirob2026 <ExternalLink className="h-2.5 w-2.5" />
+                Open <ExternalLink className="h-2.5 w-2.5" />
               </span>
-            </a>
+            </button>
 
-            <a
-              href={SUPPORT_LINKS.tiktok}
-              target="_blank"
-              rel="noopener noreferrer"
+            <button
+              type="button"
+              onClick={() => openSocialUrlWithAppFallback('tiktok', mergedSocial.tiktok)}
               className="group flex flex-col items-center gap-1.5 rounded-2xl border border-fuchsia-500/30 bg-fuchsia-500/10 p-3 text-center transition hover:border-fuchsia-400 hover:bg-fuchsia-500/20"
             >
               <TikTokVectorIcon className="h-6 w-6 transition group-hover:scale-110" />
               <span className="text-xs font-bold text-slate-900 dark:text-white">TikTok</span>
               <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-fuchsia-400">
-                @bnxknirob <ExternalLink className="h-2.5 w-2.5" />
+                Open <ExternalLink className="h-2.5 w-2.5" />
               </span>
-            </a>
+            </button>
           </div>
 
           {/* Creator & Studio Bot Shortcut */}

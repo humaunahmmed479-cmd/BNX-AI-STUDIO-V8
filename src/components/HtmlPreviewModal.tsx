@@ -1,17 +1,22 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Bookmark,
   Columns2,
   Download,
   Globe,
+  Loader2,
   Maximize2,
   Minimize2,
   Monitor,
   RefreshCw,
   Rocket,
+  ShieldCheck,
   Smartphone,
   X,
 } from 'lucide-react';
+import { embedWatermarkInHtml } from '../lib/watermark';
+import type { DeployTargetPayload } from './DeployChoiceModal';
 
 interface HtmlPreviewModalProps {
   html: string;
@@ -19,6 +24,8 @@ interface HtmlPreviewModalProps {
   onSendToApk: (editedHtml?: string) => void;
   onSaveProject?: (html: string) => void;
   onDeployNetlify?: (html: string) => void;
+  onRequestDeploy?: (target: DeployTargetPayload) => void;
+  onToast?: (msg: string) => void;
 }
 
 export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
@@ -27,6 +34,8 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
   onSendToApk,
   onSaveProject,
   onDeployNetlify,
+  onRequestDeploy,
+  onToast,
 }) => {
   const [viewMode, setViewMode] = useState<'preview' | 'split'>('preview');
   const [deviceView, setDeviceView] = useState<'desktop' | 'mobile'>('desktop');
@@ -34,16 +43,32 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
   const [fullscreen, setFullscreen] = useState(false);
   const [liveCode, setLiveCode] = useState(html);
   const [frameKey, setFrameKey] = useState(0);
+  const [protecting, setProtecting] = useState(false);
+  const [highSecurityNotice, setHighSecurityNotice] = useState<string>('');
+
+  const isAlreadyShielded = useMemo(
+    () => /data-bnx-shield="v2"/i.test(liveCode) || Boolean(highSecurityNotice),
+    [liveCode, highSecurityNotice]
+  );
 
   const safeSrcDoc = useMemo(() => {
     const trimmed = liveCode.trim();
     if (!trimmed) {
       return '<!doctype html><html><body style="font-family:sans-serif;padding:24px;color:#334155"><h3>Empty HTML Snippet</h3><p>Switch to Split Code to write or paste HTML.</p></body></html>';
     }
-    if (/<html[\s>]/i.test(trimmed) || /<!doctype\s+html/i.test(trimmed)) {
+    if (/data-bnx-shield="v2"/i.test(trimmed)) {
       return trimmed;
     }
-    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;background:#ffffff;color:#0f172a;">${trimmed}</body></html>`;
+    const baseDoc =
+      /<html[\s>]/i.test(trimmed) || /<!doctype\s+html/i.test(trimmed)
+        ? trimmed
+        : `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;background:#ffffff;color:#0f172a;">${trimmed}</body></html>`;
+    return embedWatermarkInHtml(baseDoc, {
+      enabled: true,
+      text: 'BNX AI STUDIO',
+      opacity: 0.24,
+      lockTamper: true,
+    });
   }, [liveCode]);
 
   const blobUrl = useMemo(() => {
@@ -59,13 +84,43 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
   }, [blobUrl]);
 
   const handleDownload = () => {
-    const blob = new Blob([liveCode], { type: 'text/html;charset=utf-8' });
+    const output = /data-bnx-shield="v2"/i.test(liveCode) ? liveCode : safeSrcDoc;
+    const blob = new Blob([output], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'bnx_studio_app.html';
+    a.download = /data-bnx-shield="v2"/i.test(liveCode)
+      ? 'bnx_studio_protected.html'
+      : 'bnx_studio_app.html';
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1200);
+  };
+
+  const handleApplyHighSecurity = async () => {
+    if (protecting || !liveCode.trim()) return;
+    setProtecting(true);
+    try {
+      const res = await fetch('/api/security/protect-html', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ html: safeSrcDoc, watermarkText: 'BNX AI STUDIO' }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.protectedHtml) {
+        throw new Error(data.error || 'High-level protection failed');
+      }
+      setLiveCode(data.protectedHtml);
+      setHighSecurityNotice(
+        data.notice ||
+          'High-Level HTML Security সক্রিয় হয়েছে: ওয়াটারমার্ক ও কোড এনক্রিপশন স্থায়ীভাবে লক করা হয়েছে। সাধারণ HTML ভিউয়ার অ্যাপে এটি নাও চলতে পারে — পূর্ণাঙ্গ ব্রাউজার বা APK কন্টেইনারে রান করুন।'
+      );
+      setFrameKey((k) => k + 1);
+      onToast?.('হাই-লেভেল HTML সিকিউরিটি এনক্রিপশন সফলভাবে যুক্ত হয়েছে');
+    } catch (err: unknown) {
+      onToast?.(err instanceof Error ? err.message : 'HTML প্রটেকশন ব্যর্থ হয়েছে');
+    } finally {
+      setProtecting(false);
+    }
   };
 
   return (
@@ -156,6 +211,25 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
 
             <button
               type="button"
+              disabled={protecting}
+              onClick={() => void handleApplyHighSecurity()}
+              className={`inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 text-xs font-bold transition ${
+                isAlreadyShielded
+                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  : 'border-rose-500/45 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20 dark:text-rose-300'
+              }`}
+              title="Encrypt & Obfuscate HTML with anti-tamper watermark"
+            >
+              {protecting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ShieldCheck className="h-3.5 w-3.5" />
+              )}
+              {isAlreadyShielded ? 'High Security Active' : 'High Security Lock'}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setFullscreen((f) => !f)}
               className="flex h-[34px] w-[34px] items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:border-cyan-500 dark:border-slate-700 dark:text-slate-300"
               title={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
@@ -166,7 +240,7 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
             {onSaveProject && (
               <button
                 type="button"
-                onClick={() => onSaveProject(liveCode)}
+                onClick={() => onSaveProject(safeSrcDoc)}
                 className="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 text-xs font-bold text-emerald-700 dark:text-emerald-300"
               >
                 <Bookmark className="h-3.5 w-3.5" />
@@ -174,14 +248,24 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
               </button>
             )}
 
-            {onDeployNetlify && (
+            {(onRequestDeploy || onDeployNetlify) && (
               <button
                 type="button"
-                onClick={() => onDeployNetlify(liveCode)}
+                onClick={() => {
+                  if (onRequestDeploy) {
+                    onRequestDeploy({
+                      title: 'HTML Sandbox App',
+                      html: safeSrcDoc,
+                      files: { 'index.html': safeSrcDoc },
+                    });
+                  } else {
+                    onDeployNetlify?.(safeSrcDoc);
+                  }
+                }}
                 className="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-teal-500/40 bg-teal-500/10 px-3 text-xs font-bold text-teal-700 dark:text-teal-300"
               >
                 <Rocket className="h-3.5 w-3.5" />
-                Deploy Netlify
+                Deploy Live
               </button>
             )}
 
@@ -196,7 +280,7 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
 
             <button
               type="button"
-              onClick={() => onSendToApk(liveCode)}
+              onClick={() => onSendToApk(safeSrcDoc)}
               className="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 px-3 text-xs font-bold text-white hover:brightness-110"
             >
               <Smartphone className="h-3.5 w-3.5" />
@@ -214,6 +298,21 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
           </div>
         </div>
 
+        {isAlreadyShielded && (
+          <div className="mb-3 flex items-start gap-2.5 rounded-2xl border border-amber-500/45 bg-amber-500/12 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+            <div className="space-y-0.5 leading-relaxed">
+              <div className="font-bold">
+                High-Level HTML Code Protection Active (BNX AI STUDIO Shield v2)
+              </div>
+              <p>
+                {highSecurityNotice ||
+                  '১. ওয়াটারমার্ক ও সুরক্ষা কোড স্থায়ীভাবে এনক্রিপ্টেড ও সেল্ফ-হিলিং করা হয়েছে — সাধারণ ক্র্যাকার সহজে রিমুভ বা কপি করতে পারবে না। ২. যেহেতু HTML/JS এনক্রিপ্টেড ও অবফাস্কেটেড, তাই সাধারণ বা বেসিক HTML Viewer অ্যাপে এটি প্রিভিউ/রান নাও হতে পারে; সর্বদা পূর্ণাঙ্গ আধুনিক ব্রাউজার (Chrome/WebView) অথবা APK বিল্ডে টেস্ট করুন।'}
+              </p>
+            </div>
+          </div>
+        )}
+
         <div
           className={`grid flex-1 gap-3 ${
             viewMode === 'split' ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'
@@ -225,7 +324,7 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
               onChange={(e) => setLiveCode(e.target.value)}
               spellCheck={false}
               className={`w-full resize-none rounded-2xl border border-slate-200 bg-slate-950 p-3 font-mono text-xs leading-relaxed text-slate-200 outline-none focus:border-cyan-500 dark:border-slate-800 ${
-                fullscreen ? 'h-[78vh]' : 'h-[62vh]'
+                fullscreen ? 'h-[74vh]' : 'h-[58vh]'
               }`}
             />
           )}
@@ -240,7 +339,7 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
                 deviceView === 'mobile'
                   ? 'mx-auto w-full max-w-[390px] shadow-2xl ring-4 ring-slate-900/20 dark:ring-white/10'
                   : 'w-full'
-              } ${fullscreen ? 'h-[76vh]' : 'h-[60vh]'}`}
+              } ${fullscreen ? 'h-[72vh]' : 'h-[56vh]'}`}
             />
           </div>
         </div>
