@@ -259,21 +259,22 @@ function isDirectImagePrompt(text: string): boolean {
     !clean ||
     isVideoGenPrompt(clean) ||
     isApkBuildPrompt(clean) ||
-    /\b(html|css|js|ts|tsx|code|website|web\s*app|react|script|python|java|kotlin|linux|termux|bash|docker|sql|api)\b|কোড|ওয়েবসাইট|ওয়েব|টার্মাক্স|লিনাক্স/i.test(
+    /\b(html|css|js|ts|tsx|code|website|web\s*app|react|script|python|java|kotlin|linux|termux|bash|docker|sql|api|game)\b|কোড|ওয়েবসাইট|ওয়েব|টার্মাক্স|লিনাক্স|গেম/i.test(
       clean
     )
   ) {
     return false;
   }
   return (
-    /\b(generate|create|make|draw|paint|design|render|illustrate|sketch|imagine|show\s+me)\s+(?:me\s+)?(?:an?\s+|some\s+|the\s+)?(?:ai\s+|hd\s+|4k\s+|8k\s+|realistic\s+|cinematic\s+|anime\s+|cyberpunk\s+|cute\s+|modern\s+|minimal(?:ist)?\s+)?(?:image|photo|picture|pic|poster|logo|avatar|wallpaper|illustration|portrait|artwork|icon|banner|thumbnail|drawing)\b/i.test(
+    /\b(generate|create|make|draw|paint|design|render|illustrate|sketch|imagine|show\s+me|flux)\s+(?:me\s+)?(?:an?\s+|some\s+|the\s+)?(?:ai\s+|hd\s+|4k\s+|8k\s+|ultra\s+|realistic\s+|cinematic\s+|anime\s+|cyberpunk\s+|neon\s+|cute\s+|modern\s+|minimal(?:ist)?\s+)?(?:image|photo|picture|pic|poster|logo|avatar|wallpaper|illustration|portrait|artwork|icon|banner|thumbnail|drawing|art)\b/i.test(
       clean
     ) ||
-    /\b(?:image|photo|picture|pic|poster|logo|wallpaper|portrait|artwork|banner|illustration|drawing)\s+(?:of|for|about|showing)\b/i.test(
+    /\b(?:image|photo|picture|pic|poster|logo|wallpaper|portrait|artwork|banner|illustration|drawing)\s+(?:of|for|about|showing|with|in)\b/i.test(
       clean
     ) ||
-    /^(?:draw|paint|sketch)\s+\S+/i.test(clean) ||
-    /(?:একটি|একটা)?\s*(?:ছবি|ফটো|পোস্টার|লোগো|আর্ট|ওয়ালপেপার|ওয়ালপেপার|ড্রয়িং)\s*(?:তৈরি|আঁক|বানা|দাও|কর|দেখাও)/i.test(
+    /^(?:draw|paint|sketch|flux)\s+\S+/i.test(clean) ||
+    /\b(wallpaper|portrait|cyberpunk\s+art|neon\s+logo)\b/i.test(clean) ||
+    /(?:একটি|একটা)?\s*(?:ছবি|ফটো|পোস্টার|লোগো|আর্ট|ওয়ালপেপার|ওয়ালপেপার|ড্রয়িং|chobi|photo)\s*(?:তৈরি|আঁক|বানা|দাও|কর|দেখাও|banaw|dao)/i.test(
       clean
     )
   );
@@ -491,12 +492,26 @@ export default function App() {
     async () => {}
   );
   const restartMicRef = useRef<() => Promise<void>>(async () => {});
+  const activeAbortRef = useRef<AbortController | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 3000);
   }, []);
+
+  const handleCancelGeneration = useCallback(() => {
+    if (activeAbortRef.current) {
+      try {
+        activeAbortRef.current.abort();
+      } catch {
+        // ignore abort error
+      }
+      activeAbortRef.current = null;
+    }
+    setBusy(false);
+    showToast('জেনারেশন বন্ধ করা হয়েছে');
+  }, [showToast]);
 
   const sendSystemNotification = useCallback(
     (title: string, body: string) => {
@@ -2817,6 +2832,8 @@ export default function App() {
       }));
 
       const t0 = performance.now();
+      const imgAbort = new AbortController();
+      activeAbortRef.current = imgAbort;
       try {
         const preferHf =
           getProviderForModelId(state.selectedModel || imageModel, activeModels) === 'hf' ||
@@ -2827,6 +2844,7 @@ export default function App() {
         const res = await fetch('/api/ai/generate-image', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: imgAbort.signal,
           body: JSON.stringify({
             prompt: text,
             aspectRatio: '1:1',
@@ -2837,7 +2855,12 @@ export default function App() {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-        const cleanImageUrl = data.imageUrl;
+        // Post-process every generated image (including Flux / external fallbacks) with cyberpunk BNX AI STUDIO corner watermark
+        const brandedImageUrl = await bakeWatermarkOnImageDataUrl(
+          data.imageUrl,
+          { enabled: true, text: 'BNX AI STUDIO', opacity: 0.9, lockTamper: false },
+          state.sessionUser?.uid
+        );
         registerTempMedia({
           id: turnId,
           kind: 'photo',
@@ -2855,9 +2878,11 @@ export default function App() {
                   streaming: false,
                   ms,
                   response: data.caption || '',
-                  generatedImageUrl: cleanImageUrl,
+                  generatedImageUrl: brandedImageUrl,
                   model: data.model || imageModel,
-                  activeProvider: String(data.model || '').includes('hf') ? 'hf' : 'gemini',
+                  activeProvider: String(data.model || '').toLowerCase().includes('flux') || String(data.model || '').toLowerCase().includes('hf')
+                    ? 'hf'
+                    : 'gemini',
                   fallbackUsed: Boolean(data.fallbackUsed),
                 }
               : t
@@ -2874,14 +2899,22 @@ export default function App() {
           ),
         }));
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'ইমেজ তৈরি করা যায়নি।';
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        const msg = isAbort
+          ? '_Generation cancelled by user._'
+          : err instanceof Error
+          ? err.message
+          : 'ইমেজ তৈরি করা যায়নি।';
         setState((prev) => ({
           ...prev,
           turns: prev.turns.map((t) =>
-            t.id === turnId ? { ...t, streaming: false, failed: true, response: msg } : t
+            t.id === turnId
+              ? { ...t, streaming: false, isGeneratingImage: false, failed: !isAbort, response: msg }
+              : t
           ),
         }));
       } finally {
+        if (activeAbortRef.current === imgAbort) activeAbortRef.current = null;
         setBusy(false);
       }
       return;
@@ -2969,6 +3002,9 @@ export default function App() {
       ) &&
       text.length >= 36;
 
+    const reqAbort = new AbortController();
+    activeAbortRef.current = reqAbort;
+
     try {
       if (shouldRunMultiAgent) {
         setState((prev) => ({
@@ -2987,6 +3023,7 @@ export default function App() {
         const orchRes = await fetch('/api/chat/orchestrate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: reqAbort.signal,
           body: JSON.stringify({
             prompt: text,
             model: activeModel,
@@ -3028,6 +3065,7 @@ export default function App() {
       const response = await fetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: reqAbort.signal,
         body: JSON.stringify({
           prompt: text,
           history: priorTurns,
@@ -3225,17 +3263,37 @@ export default function App() {
         void handleBuildTurnApk(completedTurn);
       }
     } catch (err: unknown) {
-      failed = true;
-      const errMsg = err instanceof Error ? err.message : 'Request failed.';
-      setState((prev) => ({
-        ...prev,
-        turns: prev.turns.map((t) =>
-          t.id === turnId
-            ? { ...t, failed: true, response: `অনুরোধ সম্পন্ন করা যায়নি: ${errMsg}` }
-            : t
-        ),
-      }));
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      if (isAbort) {
+        failed = false;
+        setState((prev) => ({
+          ...prev,
+          turns: prev.turns.map((t) =>
+            t.id === turnId
+              ? {
+                  ...t,
+                  streaming: false,
+                  response: t.response
+                    ? `${t.response}\n\n_⏹ Generation stopped by user._`
+                    : '_⏹ Generation stopped by user._',
+                }
+              : t
+          ),
+        }));
+      } else {
+        failed = true;
+        const errMsg = err instanceof Error ? err.message : 'Request failed.';
+        setState((prev) => ({
+          ...prev,
+          turns: prev.turns.map((t) =>
+            t.id === turnId
+              ? { ...t, failed: true, response: `অনুরোধ সম্পন্ন করা যায়নি: ${errMsg}` }
+              : t
+          ),
+        }));
+      }
     } finally {
+      if (activeAbortRef.current === reqAbort) activeAbortRef.current = null;
       const elapsed = finalMs || Math.round(performance.now() - t0);
       setState((prev) => ({
         ...prev,
@@ -4860,12 +4918,18 @@ export default function App() {
       {/* Clean Elevated Floating Composer + Active Project Banner + Plus Menu + Microphone Wave */}
       {state.view === 'chat' && busy && !isListening && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[102px] z-20 mx-auto flex w-full max-w-4xl justify-center px-3">
-          <div className="flex items-center gap-2.5 rounded-full border border-cyan-500/45 bg-[#080E1E] px-4 py-2 text-xs font-semibold text-white shadow-[0_0_24px_rgba(34,211,238,0.22)]">
+          <div className="pointer-events-auto flex items-center gap-2.5 rounded-full border border-cyan-500/45 bg-[#080E1E] px-4 py-2 text-xs font-semibold text-white shadow-[0_0_24px_rgba(34,211,238,0.22)]">
             <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
             <span>Generating live response…</span>
-            <span className="bnx-next-level-badge inline-flex items-center rounded-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-fuchsia-500 px-2 py-0.5 font-mono text-[9px] font-extrabold tracking-wider text-white uppercase">
-              Next Level
-            </span>
+            <button
+              type="button"
+              onClick={handleCancelGeneration}
+              title="Stop / Cancel Generation"
+              className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-rose-500 active:scale-95"
+            >
+              <Square className="h-2.5 w-2.5 fill-current" />
+              Stop
+            </button>
           </div>
         </div>
       )}
@@ -5438,24 +5502,27 @@ export default function App() {
               </button>
             )}
 
-            <button
-              type="button"
-              disabled={busy || (!prompt.trim() && composerImages.length === 0)}
-              onClick={() => void handleSend()}
-              title={busy ? 'কাজ হচ্ছে — অপেক্ষা করুন…' : 'পাঠান'}
-              className={`flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-cyan-400 via-purple-500 to-pink-500 text-white shadow-md transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-65 ${
-                busy ? 'px-3 text-xs font-bold' : 'w-10'
-              }`}
-            >
-              {busy ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span className="hidden sm:inline">কাজ হচ্ছে…</span>
-                </>
-              ) : (
+            {busy ? (
+              <button
+                type="button"
+                onClick={handleCancelGeneration}
+                title="Stop / Cancel Generation"
+                className="flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full bg-rose-600 px-3.5 text-xs font-bold text-white shadow-md shadow-rose-500/35 transition hover:bg-rose-500 active:scale-95"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                <span className="hidden sm:inline">Stop</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!prompt.trim() && composerImages.length === 0}
+                onClick={() => void handleSend()}
+                title="পাঠান"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-r from-cyan-400 via-purple-500 to-pink-500 text-white shadow-md transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-65"
+              >
                 <Send className="h-4 w-4" />
-              )}
-            </button>
+              </button>
+            )}
           </div>
         </div>
       )}

@@ -29,28 +29,72 @@ export function bakeWatermarkOnCanvas(
   settings: WatermarkSettings,
   _userUid?: string
 ): void {
-  if (!settings || settings.enabled === false) return;
+  if (settings && settings.enabled === false) return;
 
-  const rawLabel = (settings.text || '').trim();
+  const rawLabel = (settings?.text || '').trim();
   const signature =
-    !rawLabel || /^bnx\s+ai\s+studio$/i.test(rawLabel)
-      ? 'By BNX'
-      : rawLabel.slice(0, 32);
+    !rawLabel || /^by\s*bnx$/i.test(rawLabel)
+      ? 'BNX AI STUDIO'
+      : rawLabel.slice(0, 32).toUpperCase();
 
-  const fontSize = Math.max(12, Math.round(Math.min(width, height) * 0.023));
-  const margin = Math.max(12, Math.round(Math.min(width, height) * 0.022));
+  const minSide = Math.min(width, height);
+  const fontSize = Math.max(11, Math.round(minSide * 0.022));
+  const padX = Math.max(12, Math.round(fontSize * 0.9));
+  const padY = Math.max(6, Math.round(fontSize * 0.48));
+  const margin = Math.max(10, Math.round(minSide * 0.018));
 
   ctx.save();
-  ctx.font = `600 ${fontSize}px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  ctx.font = `800 ${fontSize}px "JetBrains Mono", "Plus Jakarta Sans", -apple-system, sans-serif`;
+  const textWidth = ctx.measureText(signature).width;
+  const pillW = Math.round(textWidth + padX * 2 + Math.round(fontSize * 0.7));
+  const pillH = Math.round(fontSize + padY * 2);
+  const x = width - margin - pillW;
+  const y = height - margin - pillH;
+  const r = Math.min(10, Math.round(pillH * 0.36));
+
+  // Sleek dark translucent backdrop pill neatly covering any generic bottom-right provider tag
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + pillW - r, y);
+  ctx.quadraticCurveTo(x + pillW, y, x + pillW, y + r);
+  ctx.lineTo(x + pillW, y + pillH - r);
+  ctx.quadraticCurveTo(x + pillW, y + pillH, x + pillW - r, y + pillH);
+  ctx.lineTo(x + r, y + pillH);
+  ctx.quadraticCurveTo(x, y + pillH, x, y + pillH - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+
+  const bgGrad = ctx.createLinearGradient(x, y, x + pillW, y + pillH);
+  bgGrad.addColorStop(0, 'rgba(6, 10, 22, 0.84)');
+  bgGrad.addColorStop(1, 'rgba(15, 23, 42, 0.90)');
+  ctx.fillStyle = bgGrad;
+  ctx.fill();
+
+  // Subtle cyberpunk cyan-violet border
+  const borderGrad = ctx.createLinearGradient(x, y, x + pillW, y + pillH);
+  borderGrad.addColorStop(0, 'rgba(34, 211, 238, 0.82)');
+  borderGrad.addColorStop(1, 'rgba(168, 85, 247, 0.72)');
+  ctx.strokeStyle = borderGrad;
+  ctx.lineWidth = Math.max(1, Math.round(fontSize * 0.08));
+  ctx.stroke();
+
+  // Small cyan status dot
+  const dotR = Math.max(2.5, fontSize * 0.2);
+  ctx.beginPath();
+  ctx.arc(x + padX * 0.72, y + pillH / 2, dotR, 0, Math.PI * 2);
+  ctx.fillStyle = '#22d3ee';
+  ctx.shadowColor = 'rgba(34, 211, 238, 0.85)';
+  ctx.shadowBlur = Math.max(4, Math.round(fontSize * 0.4));
+  ctx.fill();
+
+  // Crisp BNX AI STUDIO signature text
+  ctx.shadowColor = 'rgba(34, 211, 238, 0.38)';
+  ctx.shadowBlur = Math.max(3, Math.round(fontSize * 0.25));
   ctx.textAlign = 'right';
-  ctx.textBaseline = 'bottom';
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.52)';
-  ctx.shadowBlur = Math.max(4, Math.round(fontSize * 0.35));
-  ctx.shadowOffsetX = 0;
-  ctx.shadowOffsetY = 1;
-  const alpha = Math.min(0.92, Math.max(0.55, (settings.opacity || 0.24) + 0.5));
-  ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
-  ctx.fillText(signature, width - margin, height - margin);
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(241, 245, 249, 0.96)';
+  ctx.fillText(signature, x + pillW - padX * 0.85, y + pillH / 2 + 0.5);
   ctx.restore();
 }
 

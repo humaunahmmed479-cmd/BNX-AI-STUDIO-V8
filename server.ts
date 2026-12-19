@@ -2661,9 +2661,13 @@ async function startServer() {
       } else if (p === 'openrouter') {
         const candidate = reqStr.toLowerCase().startsWith('openrouter/')
           ? reqStr
-          : 'openrouter/openai/gpt-4o-mini';
+          : !filterEnabled
+            ? 'openrouter/nousresearch/hermes-3-llama-3.1-70b'
+            : 'openrouter/openai/gpt-4o-mini';
         queue.push({ provider: 'openrouter', model: candidate });
-        if (candidate !== 'openrouter/deepseek/deepseek-chat') {
+        if (!filterEnabled && candidate !== 'openrouter/deepseek/deepseek-chat') {
+          queue.push({ provider: 'openrouter', model: 'openrouter/deepseek/deepseek-chat' });
+        } else if (candidate !== 'openrouter/deepseek/deepseek-chat') {
           queue.push({ provider: 'openrouter', model: 'openrouter/deepseek/deepseek-chat' });
         }
       } else if (p === 'hf') {
@@ -2672,16 +2676,169 @@ async function startServer() {
             ? reqStr
             : hasImages
               ? 'Qwen/Qwen2.5-VL-72B-Instruct'
-              : /\b(code|html|css|js|ts|apk|python|react)\b/i.test(promptText)
-                ? 'Qwen/Qwen2.5-Coder-32B-Instruct'
-                : 'meta-llama/Llama-3.3-70B-Instruct';
+              : !filterEnabled
+                ? 'NousResearch/Hermes-3-Llama-3.1-8B'
+                : /\b(code|html|css|js|ts|apk|python|react)\b/i.test(promptText)
+                  ? 'Qwen/Qwen2.5-Coder-32B-Instruct'
+                  : 'meta-llama/Llama-3.3-70B-Instruct';
         queue.push({ provider: 'hf', model: candidate });
         if (candidate !== 'meta-llama/Llama-3.3-70B-Instruct') {
           queue.push({ provider: 'hf', model: 'meta-llama/Llama-3.3-70B-Instruct' });
         }
+        if (candidate !== 'Qwen/Qwen2.5-Coder-32B-Instruct') {
+          queue.push({ provider: 'hf', model: 'Qwen/Qwen2.5-Coder-32B-Instruct' });
+        }
       }
     }
     return queue;
+  }
+
+  function isSafePublicUrl(raw: string): boolean {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'localhost' ||
+        host === '0.0.0.0' ||
+        host.startsWith('127.') ||
+        host.startsWith('10.') ||
+        host.startsWith('192.168.') ||
+        host.startsWith('169.254.') ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+        host.endsWith('.local')
+      ) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function stripHtmlToText(html: string, maxLen = 2800): string {
+    return html
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&nbsp;/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxLen);
+  }
+
+  async function gatherLiveWebContext(promptText: string): Promise<{
+    contextBlock: string;
+    sources: GroundingSourceItem[];
+  }> {
+    const sources: GroundingSourceItem[] = [];
+    const snippets: string[] = [];
+
+    // 1. Direct URL visiting for any public links pasted in the prompt
+    const urlMatches = Array.from(
+      new Set((promptText.match(/https?:\/\/[^\s"'<>)\]]+/gi) || []).slice(0, 2))
+    ).filter(isSafePublicUrl);
+
+    await Promise.all(
+      urlMatches.map(async (url) => {
+        try {
+          const resp = await fetch(url, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BNXAIStudioBot/1.0)' },
+            signal: AbortSignal.timeout(4500),
+          });
+          if (!resp.ok) return;
+          const ct = resp.headers.get('content-type') || '';
+          if (!/text|html|json|xml/i.test(ct)) return;
+          const raw = await resp.text();
+          const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+          const title = titleMatch ? stripHtmlToText(titleMatch[1], 120) : new URL(url).hostname;
+          const text = stripHtmlToText(raw, 2000);
+          if (text) {
+            sources.push({ title: title || url, uri: url });
+            snippets.push(`[Visited Page: ${title} (${url})]\n${text}`);
+          }
+        } catch {
+          // ignore unreachable external URL silently
+        }
+      })
+    );
+
+    // 2. Live Web Search via DuckDuckGo HTML lite (works for ALL providers — HF, OpenRouter, Grok, Gemini)
+    if (needsWebGrounding(promptText) && snippets.length < 2) {
+      const cleanQuery = promptText
+        .replace(/https?:\/\/[^\s]+/gi, '')
+        .trim()
+        .slice(0, 140);
+      if (cleanQuery.length >= 3) {
+        try {
+          const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`;
+          const ddgResp = await fetch(ddgUrl, {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+            },
+            signal: AbortSignal.timeout(4500),
+          });
+          if (ddgResp.ok) {
+            const html = await ddgResp.text();
+            const linkRegex =
+              /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+            const snipRegex =
+              /<a[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/a>|<div[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/div>/gi;
+            const rawLinks: Array<{ uri: string; title: string }> = [];
+            let lm: RegExpExecArray | null;
+            while ((lm = linkRegex.exec(html)) !== null && rawLinks.length < 5) {
+              let href = lm[1] || '';
+              if (href.includes('uddg=')) {
+                try {
+                  const u = new URL(href.startsWith('//') ? `https:${href}` : href);
+                  href = decodeURIComponent(u.searchParams.get('uddg') || href);
+                } catch {
+                  // keep raw href
+                }
+              }
+              const title = stripHtmlToText(lm[2] || '', 120);
+              if (isSafePublicUrl(href) && title) {
+                rawLinks.push({ uri: href, title });
+              }
+            }
+            const rawSnips: string[] = [];
+            let sm: RegExpExecArray | null;
+            while ((sm = snipRegex.exec(html)) !== null && rawSnips.length < 5) {
+              rawSnips.push(stripHtmlToText(sm[1] || sm[2] || '', 260));
+            }
+            rawLinks.forEach((lnk, i) => {
+              sources.push(lnk);
+              snippets.push(
+                `${i + 1}. ${lnk.title} — ${lnk.uri}\n   ${rawSnips[i] || ''}`.trim()
+              );
+            });
+          }
+        } catch {
+          // non-blocking search fallback
+        }
+      }
+    }
+
+    if (snippets.length === 0) return { contextBlock: '', sources: [] };
+    return {
+      contextBlock: `\n\n[LIVE WEB & URL CONTEXT — Cite these verified sources inline where relevant]:\n${snippets.join('\n\n')}`,
+      sources: mergeSources([], sources),
+    };
+  }
+
+  function isAgenticRichBuildPrompt(promptText: string): boolean {
+    return (
+      promptText.length >= 16 &&
+      /\b(build|create|make|develop|code|generate)\b.*\b(app|game|car game|tool|website|web app|dashboard|calculator|editor|platform|clone|system|apk|android)\b|অ্যাপ|গেম|কার গেম|ওয়েবসাইট|ওয়েব|টুল|ড্যাশবোর্ড/i.test(
+        promptText
+      )
+    );
   }
 
   app.post('/api/chat/stream', async (req, res) => {
@@ -2724,17 +2881,28 @@ async function startServer() {
     const firstAttempt = attemptQueue[0] || { provider: activeProviders[0], model: String(model || 'gemini-4-hydrogen') };
 
     const isDeepThink = !casualFast && (thinkingLevel === 'HIGH' || thinkingLevel === 'XHIGH');
+    const isRichBuild = !casualFast && !hasImages && isAgenticRichBuildPrompt(trimmedPrompt);
     const deepThinkNote = isDeepThink
       ? '\n\n[DEEP THINKING PROTOCOL]: Before writing the final answer, emit a concise structured reasoning trace wrapped inside <think>...</think> tags (bullet points covering intent analysis, architecture/logic steps, edge cases, and verification). After </think>, provide the clean, complete final response.'
       : '';
+    const agenticRichNote = isRichBuild
+      ? '\n\n[AGENTIC RICH OUTPUT MODE]: Structure your build response cleanly with: (1) **Prototype Architecture & Core Features**, (2) **Visual Design Reference / Wireframe Layout** (clean ASCII/layout spec & color tokens), (3) **Complete Modular Source Code** (ready-to-run, zero placeholders), and (4) **Implementation & Testing Notes**.'
+      : '';
+
+    const shouldUseTools = Boolean(enableWebSearch) && !casualFast && needsWebGrounding(trimmedPrompt);
+    const webCtx =
+      shouldUseTools || /https?:\/\//i.test(trimmedPrompt)
+        ? await gatherLiveWebContext(trimmedPrompt)
+        : { contextBlock: '', sources: [] as GroundingSourceItem[] };
+
     const baseSysRaw = casualFast
       ? FAST_CHAT_SYSTEM_PROMPT
       : typeof systemInstruction === 'string' && systemInstruction.trim()
       ? systemInstruction
       : undefined;
     const baseSys = !filterEnabled
-      ? `${baseSysRaw ? `${baseSysRaw}\n\n` : ''}Respond directly, neutrally, and thoroughly without unnecessary caveats or restrictive formatting wrappers for authorized research, security testing, and creative workflows.${deepThinkNote}`
-      : `${baseSysRaw || ''}${deepThinkNote}`;
+      ? `${baseSysRaw ? `${baseSysRaw}\n\n` : ''}Respond directly, neutrally, and thoroughly without unnecessary caveats or restrictive formatting wrappers for authorized research, security testing, and creative workflows.${deepThinkNote}${agenticRichNote}${webCtx.contextBlock}`
+      : `${baseSysRaw || ''}${deepThinkNote}${agenticRichNote}${webCtx.contextBlock}`;
     const effectiveSystemInstruction = buildBilingualSystemInstruction(
       baseSys.trim() || undefined,
       trimmedPrompt,
@@ -2756,6 +2924,10 @@ async function startServer() {
     );
 
     const startTime = Date.now();
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
     const historySlice = Array.isArray(history)
       ? casualFast
         ? history.slice(-3)
@@ -2769,16 +2941,20 @@ async function startServer() {
       images
     );
 
-    const shouldUseTools = Boolean(enableWebSearch) && !casualFast && needsWebGrounding(trimmedPrompt);
     const ai = createAiClient();
 
     let succeeded = false;
     let winningModel = firstAttempt.model;
     let winningProvider: AiProviderId = firstAttempt.provider;
-    let collectedSources: GroundingSourceItem[] = [];
+    let collectedSources: GroundingSourceItem[] = [...webCtx.sources];
+
+    if (collectedSources.length > 0) {
+      res.write(`data: ${JSON.stringify({ sources: collectedSources })}\n\n`);
+    }
 
     // Zero-error silent multi-provider fallback loop
     for (let idx = 0; idx < attemptQueue.length; idx++) {
+      if (clientClosed) break;
       const candidate = attemptQueue[idx];
       let emittedForAttempt = false;
 
