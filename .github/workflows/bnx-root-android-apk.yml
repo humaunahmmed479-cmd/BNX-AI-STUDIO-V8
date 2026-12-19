@@ -7,6 +7,17 @@ on:
         description: 'Live Render Web Service URL (e.g. https://bnx-ai-studio.onrender.com)'
         required: false
         default: ''
+  push:
+    branches:
+      - main
+    paths:
+      - 'android/**'
+      - 'src/**'
+      - 'package.json'
+      - '.github/workflows/bnx-root-android-apk.yml'
+
+permissions:
+  contents: write
 
 jobs:
   build-root-apk:
@@ -14,6 +25,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -32,7 +46,7 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build Debug APK
+      - name: Build Android APK
         working-directory: android
         env:
           BNX_BACKEND_URL: ${{ github.event.inputs.backend_url }}
@@ -40,9 +54,34 @@ jobs:
           rm -f local.properties
           gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Upload BNX AI STUDIO APK
+      - name: Copy APK to Project Root Folder
+        run: |
+          APK_FILE=$(find android/app/build/outputs/apk -type f -name "*.apk" | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            echo "ERROR: No compiled APK found!"
+            exit 1
+          fi
+          cp -f "$APK_FILE" ./BNX-AI-STUDIO.apk
+          ls -lh ./BNX-AI-STUDIO.apk
+
+      - name: Commit Compiled APK to Source Repository Root
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f BNX-AI-STUDIO.apk
+          if git diff --staged --quiet; then
+            echo "APK unchanged, skipping commit."
+          else
+            git commit -m "build: update root BNX-AI-STUDIO.apk [skip ci]"
+            git push origin HEAD || true
+          fi
+
+      - name: Upload BNX AI STUDIO APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: bnx-ai-studio-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: |
+            BNX-AI-STUDIO.apk
+            android/app/build/outputs/apk/**/*.apk
           retention-days: 30
+

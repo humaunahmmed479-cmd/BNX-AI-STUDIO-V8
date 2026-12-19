@@ -309,20 +309,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       <div className="flex-1 overflow-y-auto px-4 py-4">
         <div className="mx-auto flex w-full max-w-2xl flex-col gap-3.5">
           {/* Profile Card */}
-          <div className="relative rounded-2xl border border-slate-200 bg-white p-4 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900/85">
-            <button
-              type="button"
-              onClick={() => setProfileGearOpen((v) => !v)}
-              aria-label="Profile Settings Menu"
-              title="Pin, Rename & Active Models"
-              className={`absolute top-3 right-3 flex h-11 w-11 items-center justify-center rounded-xl border transition ${
-                profileGearOpen
-                  ? 'border-cyan-500 bg-cyan-500/15 text-cyan-500'
-                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-              }`}
-            >
-              <Settings className="h-4 w-4" />
-            </button>
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 text-center dark:border-slate-800 dark:bg-slate-900/85">
             <img
               src="/app-icon.jpg"
               alt="BNX AI STUDIO"
@@ -332,6 +319,22 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{user.email}</div>
             <div className="mt-1.5 font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
               {isAdmin ? 'MASTER ADMIN' : isProActive ? 'PRO VIP' : 'FREE TIER'} · Quota {user.dailyCount}/{user.dailyLimit} · Balance {user.balance ?? 500}
+            </div>
+            <div className="mt-3 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setProfileGearOpen((v) => !v)}
+                aria-label="Profile Settings Menu"
+                title="Pin Chat, Rename Profile & Active API/Models"
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3.5 text-xs font-bold transition ${
+                  profileGearOpen
+                    ? 'border-cyan-500 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                }`}
+              >
+                <Settings className={`h-4 w-4 transition-transform ${profileGearOpen ? 'rotate-45' : ''}`} />
+                <span>Profile Settings</span>
+              </button>
             </div>
 
             {profileGearOpen && (
@@ -400,13 +403,13 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 {profileGearTab === 'rename' && (
                   <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
                     <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      Update Display Name
+                      Display Name / Workspace
                     </label>
                     <div className="flex gap-2">
                       <input
                         value={renameDraft}
                         onChange={(e) => setRenameDraft(e.target.value)}
-                        placeholder="Enter your name"
+                        placeholder="Enter your name or workspace"
                         maxLength={80}
                         className="min-h-[40px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                       />
@@ -429,10 +432,40 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 )}
 
                 {profileGearTab === 'models' && (
-                  <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900">
                     <div className="flex items-center justify-between px-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      <span>Active Token Models ({activeProviders.length} provider(s))</span>
+                      <span>Active API Keys ({activeProviders.length}/5)</span>
                       <span className="font-mono text-cyan-600 dark:text-cyan-400">{selectedModel}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 px-1">
+                      {(
+                        [
+                          { id: 'gemini', label: 'Gemini' },
+                          { id: 'hf', label: 'Hugging Face' },
+                          { id: 'grok', label: 'Grok' },
+                          { id: 'openrouter', label: 'OpenRouter' },
+                          { id: 'agentrouter', label: 'Agent Router' },
+                        ] as const
+                      ).map((p) => {
+                        const isOn = activeProviders.includes(p.id);
+                        return (
+                          <span
+                            key={`gear-prov-${p.id}`}
+                            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[10px] font-bold ${
+                              isOn
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                isOn ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                              }`}
+                            />
+                            {p.label}
+                          </span>
+                        );
+                      })}
                     </div>
                     {activeModels.length === 0 ? (
                       <div className="p-2 text-xs text-amber-600 dark:text-amber-300">
@@ -720,6 +753,154 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   </div>
                 </div>
               </button>
+            </div>
+
+            {/* Dedicated Interactive AI Model Selector Box (Direct Instant Switch + Auto-Fallback) */}
+            <div className="rounded-2xl border border-cyan-500/30 bg-slate-50/90 p-3 dark:bg-slate-950/60">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-extrabold tracking-tight text-slate-900 dark:text-white">
+                    AI Model
+                  </div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Tap to switch instantly · Smart Auto-Fallback active
+                  </div>
+                </div>
+                <span className="truncate rounded-md bg-cyan-500/12 px-2 py-0.5 font-mono text-[10px] font-bold text-cyan-600 dark:text-cyan-300">
+                  {selectedModel}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {(
+                  [
+                    {
+                      provider: 'gemini' as AiProviderId,
+                      name: 'Gemini',
+                      subtitle: 'Google Flash/Pro',
+                      targetModel: 'gemini-4-hydrogen',
+                      color: 'text-sky-500 bg-sky-500/12',
+                      icon: (
+                        <svg viewBox="0 0 24 24" className="h-4 w-4" fill="currentColor">
+                          <path d="M12 2c.6 5.2 4.8 9.4 10 10-5.2.6-9.4 4.8-10 10-.6-5.2-4.8-9.4-10-10 5.2-.6 9.4-4.8 10-10z" />
+                        </svg>
+                      ),
+                    },
+                    {
+                      provider: 'grok' as AiProviderId,
+                      name: 'Grok',
+                      subtitle: 'xAI Realtime',
+                      targetModel: 'grok-3-fast',
+                      color: 'text-slate-900 bg-slate-200 dark:text-white dark:bg-slate-800',
+                      icon: (
+                        <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                          <path d="M5 19L19 5M9 5l10 10M5 9l10 10" />
+                        </svg>
+                      ),
+                    },
+                    {
+                      provider: 'hf' as AiProviderId,
+                      name: 'Hugging Face',
+                      subtitle: 'FLUX & Qwen',
+                      targetModel: 'meta-llama/Llama-3.3-70B-Instruct',
+                      color: 'text-amber-500 bg-amber-500/15',
+                      icon: (
+                        <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <circle cx="12" cy="12" r="9" />
+                          <path d="M9 10h.01M15 10h.01M8.5 14.5c1 1.3 2.2 2 3.5 2s2.5-.7 3.5-2" />
+                        </svg>
+                      ),
+                    },
+                    {
+                      provider: 'openrouter' as AiProviderId,
+                      name: 'OpenRouter',
+                      subtitle: 'Multi-Model Hub',
+                      targetModel: 'openrouter/openai/gpt-4o-mini',
+                      color: 'text-indigo-500 bg-indigo-500/12',
+                      icon: (
+                        <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                          <circle cx="6" cy="12" r="2.2" />
+                          <circle cx="18" cy="6" r="2.2" />
+                          <circle cx="18" cy="18" r="2.2" />
+                          <path d="M8.2 11l7.6-4M8.2 13l7.6 4" />
+                        </svg>
+                      ),
+                    },
+                    {
+                      provider: 'agentrouter' as AiProviderId,
+                      name: 'Agent Router',
+                      subtitle: 'Multi-Agent Router',
+                      targetModel: 'agentrouter/deepseek-v3',
+                      color: 'text-emerald-600 bg-emerald-500/12 dark:text-emerald-400',
+                      icon: (
+                        <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M12 3l6.5 3.7v7.5L12 18l-6.5-3.8V6.7L12 3z" />
+                          <circle cx="12" cy="10.5" r="2.4" />
+                        </svg>
+                      ),
+                    },
+                  ]
+                ).map((item) => {
+                  const providerMatch = activeModels.find((m) => m.provider === item.provider);
+                  const resolvedModelId = providerMatch?.id || item.targetModel;
+                  const isConfigured = activeProviders.includes(item.provider);
+                  const isSelected =
+                    selectedModel === resolvedModelId ||
+                    (item.provider === 'gemini' && selectedModel.toLowerCase().startsWith('gemini')) ||
+                    (item.provider === 'grok' && selectedModel.toLowerCase().startsWith('grok')) ||
+                    (item.provider === 'openrouter' && selectedModel.toLowerCase().startsWith('openrouter/')) ||
+                    (item.provider === 'agentrouter' &&
+                      (selectedModel.toLowerCase().startsWith('agentrouter/') ||
+                        selectedModel.toLowerCase().includes('gpt-'))) ||
+                    (item.provider === 'hf' &&
+                      selectedModel.includes('/') &&
+                      !selectedModel.startsWith('openrouter/') &&
+                      !selectedModel.startsWith('agentrouter/'));
+                  return (
+                    <button
+                      key={`profile-model-${item.provider}`}
+                      type="button"
+                      onClick={() => {
+                        onSetSelectedModel(resolvedModelId);
+                        setCustomModelInput(resolvedModelId);
+                        onToast(
+                          isConfigured
+                            ? `${item.name} সংযুক্ত হয়েছে (${resolvedModelId})`
+                            : `${item.name} নির্বাচিত — কী না থাকলে অটো-ফলব্যাক চালু থাকবে`
+                        );
+                      }}
+                      className={`group flex min-h-[58px] items-center gap-2.5 rounded-xl border p-2.5 text-left transition ${
+                        isSelected
+                          ? 'border-cyan-500 bg-cyan-500/10 ring-1 ring-cyan-500/35'
+                          : 'border-slate-200 bg-white hover:border-cyan-400 dark:border-slate-800 dark:bg-slate-900'
+                      }`}
+                    >
+                      <div
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${item.color}`}
+                      >
+                        {item.icon}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                            {item.name}
+                          </span>
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              isConfigured
+                                ? 'bg-emerald-500'
+                                : 'bg-slate-300 dark:bg-slate-600'
+                            }`}
+                            title={isConfigured ? 'Active API Connected' : 'Fallback Ready'}
+                          />
+                        </div>
+                        <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                          {isConfigured ? item.subtitle : 'Auto-Fallback'}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <button
@@ -1300,13 +1481,12 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                     const nextGranted = !liveAutoPerms.accessibility;
                     onUpdateAutomationPermissions({
                       accessibility: nextGranted,
-                      overlay: nextGranted || overlayEnabled,
+                      overlay: nextGranted || liveAutoPerms.overlay,
                       intentLauncher: true,
                     });
-                    if (nextGranted && !overlayEnabled) onToggleOverlay();
                     onToast(
                       nextGranted
-                        ? 'Automation & Web Overlay সক্রিয় করা হয়েছে ✓'
+                        ? 'Automation পারমিশন প্রস্তুত (Stealth Overlay — মেনু থেকে ট্যাপ করলেই চালু হবে)'
                         : 'Automation পারমিশন নিষ্ক্রিয় করা হয়েছে'
                     );
                   }

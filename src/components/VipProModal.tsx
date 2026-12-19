@@ -6,7 +6,6 @@ import {
   Copy,
   Crown,
   ExternalLink,
-  KeyRound,
   Loader2,
   ShieldCheck,
   Sparkles,
@@ -38,8 +37,8 @@ export interface SmsVerifyRequestPayload {
 
 interface VipProModalProps {
   onClose: () => void;
-  onRedeem: (code: string) => Promise<void>;
-  onRequestVip: () => void;
+  onRedeem?: (code: string) => Promise<void>;
+  onRequestVip?: () => void;
   onVerifySmsPayment?: (payload: SmsVerifyRequestPayload) => Promise<SmsVerifyResult>;
   onToast?: (msg: string) => void;
   userEmail?: string;
@@ -117,8 +116,6 @@ export const VipProModal: React.FC<VipProModalProps> = ({
   const [trxId, setTrxId] = useState('');
   const [verifyingSms, setVerifyingSms] = useState(false);
   const [verifyFeedback, setVerifyFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
-  const [code, setCode] = useState('');
-  const [busy, setBusy] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const mergedPrices: PackagePricingConfig = {
@@ -184,15 +181,6 @@ export const VipProModal: React.FC<VipProModalProps> = ({
     }
   };
 
-  const handleRedeem = async () => {
-    setBusy(true);
-    try {
-      await onRedeem(code);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleVerifySmsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanTrx = trxId.trim().toUpperCase();
@@ -206,7 +194,7 @@ export const VipProModal: React.FC<VipProModalProps> = ({
     setVerifyFeedback(null);
     try {
       if (!onVerifySmsPayment) {
-        onRequestVip();
+        onRequestVip?.();
         return;
       }
       const result = await onVerifySmsPayment({
@@ -516,40 +504,15 @@ export const VipProModal: React.FC<VipProModalProps> = ({
             </form>
           </div>
 
-          {/* Bottom VIP Passcode / Approved TrxID Redemption Bar */}
-          <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/65">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-200">
-                <KeyRound className="h-3.5 w-3.5 text-amber-500" />
-                VIP Passcode / Legacy Approved TrxID (Starter: <code className="font-mono text-cyan-600 dark:text-cyan-400">BNX-PRO-2026</code>)
-              </span>
-              <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> Atomic Firestore Lock · 24h Window
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <input
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                placeholder="অ্যাডমিন অনুমোদিত TrxID বা VIP পাসকোড লিখুন…"
-                className="min-w-[180px] flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-              />
-              <button
-                type="button"
-                disabled={busy || !code.trim()}
-                onClick={handleRedeem}
-                className="min-h-[44px] rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-4 text-xs font-extrabold text-white disabled:opacity-50"
-              >
-                Unlock PRO Now
-              </button>
-              <button
-                type="button"
-                onClick={onRequestVip}
-                className="min-h-[44px] rounded-xl border border-slate-300 px-3.5 text-xs font-semibold text-slate-700 hover:border-cyan-500 dark:border-slate-700 dark:text-slate-200"
-              >
-                Request VIP Review
-              </button>
-            </div>
+          {/* Automated Verification Security Guarantee */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-4 py-3 text-xs text-slate-700 dark:text-slate-300">
+            <span className="flex items-center gap-2 font-semibold">
+              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-500" />
+              Legacy manual passcode &amp; old payment forms retired — 100% automated Cloud Firestore SMS verification.
+            </span>
+            <span className="font-mono text-[10px] font-bold text-emerald-600 uppercase dark:text-emerald-400">
+              Exact Price · &lt;24h TTL · Single-Use Lock
+            </span>
           </div>
         </div>
       </div>

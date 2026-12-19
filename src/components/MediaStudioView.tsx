@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { SavedProject, VoiceGender, WatermarkSettings } from '../types';
 import { bakeWatermarkOnCanvas, bakeWatermarkOnImageDataUrl } from '../lib/watermark';
+import { ImageGenShimmerGrid } from './ImageGenShimmerGrid';
 
 interface MediaStudioViewProps {
   isAdmin?: boolean;
@@ -1082,6 +1083,14 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
                 {generatingImg ? 'Generating…' : 'Generate Photo'}
               </button>
             </div>
+            {generatingImg && (
+              <div className="mt-3 flex justify-center border-t border-slate-200 pt-3 dark:border-slate-800">
+                <ImageGenShimmerGrid
+                  aspectRatio={aiAspectRatio}
+                  label={`Rendering ${aiAspectRatio} photo with BNX Studio…`}
+                />
+              </div>
+            )}
             {generatedGallery.length > 0 && (
               <div className="mt-3 border-t border-slate-200 pt-3 dark:border-slate-800">
                 <div className="mb-2 flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300">

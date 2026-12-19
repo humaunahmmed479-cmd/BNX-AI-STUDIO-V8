@@ -16,6 +16,7 @@ let cachedIntegrity: IntegrityStatus = {
   checkedAt: Date.now(),
 };
 
+let adminBypassActive = false;
 const listeners = new Set<(status: IntegrityStatus) => void>();
 let monitorInstalled = false;
 
@@ -44,7 +45,33 @@ function notifyAll() {
   }
 }
 
+export function isIntegrityAdminBypassActive(): boolean {
+  return adminBypassActive;
+}
+
+export function setIntegrityAdminBypass(enabled: boolean): IntegrityStatus {
+  adminBypassActive = Boolean(enabled);
+  if (adminBypassActive) {
+    cachedIntegrity = {
+      ok: true,
+      fingerprint: 'ADMIN_BYPASS_ACTIVE',
+      checkedAt: Date.now(),
+    };
+    notifyAll();
+    return cachedIntegrity;
+  }
+  return verifyAppIntegrity();
+}
+
 export function verifyAppIntegrity(): IntegrityStatus {
+  if (adminBypassActive) {
+    cachedIntegrity = {
+      ok: true,
+      fingerprint: 'ADMIN_BYPASS_ACTIVE',
+      checkedAt: Date.now(),
+    };
+    return cachedIntegrity;
+  }
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return cachedIntegrity;
   }
@@ -144,6 +171,7 @@ export function installIntegrityMonitor(): () => void {
   }
 
   const observer = new MutationObserver((mutations) => {
+    if (adminBypassActive) return;
     for (const m of mutations) {
       for (const node of Array.from(m.addedNodes)) {
         if (node instanceof HTMLScriptElement && node.src) {
@@ -168,6 +196,7 @@ export function installIntegrityMonitor(): () => void {
   }
 
   const timer = window.setInterval(() => {
+    if (adminBypassActive) return;
     verifyAppIntegrity();
   }, 15000);
 
@@ -179,12 +208,19 @@ export function installIntegrityMonitor(): () => void {
 }
 
 export function getCachedIntegrityStatus(): IntegrityStatus {
+  if (adminBypassActive) {
+    return {
+      ok: true,
+      fingerprint: 'ADMIN_BYPASS_ACTIVE',
+      checkedAt: Date.now(),
+    };
+  }
   return cachedIntegrity;
 }
 
 export function subscribeIntegrityStatus(cb: (status: IntegrityStatus) => void): () => void {
   listeners.add(cb);
-  cb(cachedIntegrity);
+  cb(getCachedIntegrityStatus());
   return () => {
     listeners.delete(cb);
   };

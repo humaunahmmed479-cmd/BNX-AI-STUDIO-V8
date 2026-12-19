@@ -12,7 +12,6 @@ import {
   ShieldAlert,
   Sparkles,
   Terminal,
-  Wifi,
   X,
 } from 'lucide-react';
 import { getCurrentIdToken } from '../lib/firebase';
@@ -26,6 +25,7 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 interface LinuxAiViewProps {
   canAccess: boolean;
   isAdmin: boolean;
+  filterEnabled?: boolean;
   onBack: () => void;
 }
 
@@ -62,6 +62,7 @@ function extractRunnableCommands(markdown: string): string[] {
 export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
   canAccess,
   isAdmin,
+  filterEnabled = true,
   onBack,
 }) => {
   const [mobilePane, setMobilePane] = useState<'terminal' | 'assistant'>('terminal');
@@ -77,9 +78,6 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
   const [termuxStatus, setTermuxStatus] = useState<TermuxBridgeStatus>(() => getTermuxBridgeStatus());
   const [bridgeBanner, setBridgeBanner] = useState<{ ok: boolean; msg: string } | null>(null);
   const [termuxSending, setTermuxSending] = useState(false);
-  const [clockText, setClockText] = useState(() =>
-    new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-  );
 
   const terminalScrollRef = useRef<HTMLDivElement | null>(null);
   const assistantScrollRef = useRef<HTMLDivElement | null>(null);
@@ -89,12 +87,8 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
     const syncStatus = () => setTermuxStatus(getTermuxBridgeStatus());
     syncStatus();
     window.addEventListener('focus', syncStatus);
-    const id = window.setInterval(() => {
-      setClockText(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-    }, 30000);
     return () => {
       window.removeEventListener('focus', syncStatus);
-      window.clearInterval(id);
     };
   }, []);
 
@@ -193,6 +187,7 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
           prompt,
           mode: targetMode,
           history: historyPayload,
+          filterEnabled,
         }),
       });
 
@@ -282,94 +277,70 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
 
   return (
     <div className="fixed inset-0 z-[99990] flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#040814] text-slate-100">
-      {/* Virtual Phone Status & Top Navigation Bar */}
-      <header className="shrink-0 border-b border-emerald-500/25 bg-slate-950/95 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2.5 backdrop-blur-xl sm:px-5">
-        <div className="mb-2 flex items-center justify-between text-[10px] font-semibold tracking-wide text-slate-400 tabular-nums">
-          <div className="flex items-center gap-2">
-            <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />
-            <span className="font-mono text-emerald-300">BNX OS · Virtual Phone Sandbox</span>
-          </div>
-          <div className="flex items-center gap-2.5 font-mono">
-            <Wifi className="h-3 w-3 text-cyan-400" />
-            <span>5G SANDBOX</span>
-            <span>{clockText}</span>
-          </div>
+      {/* Sleek Compact Exit Bar — No Bulky Banner Obstructing Terminal */}
+      <header className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-800/80 bg-[#040814] px-3 pt-[max(0.45rem,env(safe-area-inset-top))] pb-2 sm:px-4">
+        <div className="flex min-w-0 items-center gap-2">
+          <Terminal className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span className="truncate font-mono text-xs font-bold text-slate-100">
+            Linux AI
+          </span>
+          <span className="hidden rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-300 sm:inline">
+            {isAdmin ? 'ROOT' : 'DEV'}
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-emerald-500/35 bg-emerald-500/15 text-emerald-400">
-              <Terminal className="h-4.5 w-4.5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="truncate text-sm font-extrabold tracking-tight text-white">
-                  Linux AI &amp; Termux Virtual OS
-                </h2>
-                <span className="shrink-0 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
-                  {isAdmin ? 'MASTER ROOT' : 'DEV SANDBOX'}
-                </span>
-              </div>
-              <p className="truncate text-[11px] text-slate-400">
-                ডেডিকেটেড ফুল-স্ক্রিন ভার্চুয়াল পরিবেশ · সাইড-বাই-সাইড AI কমান্ড অ্যাসিস্ট্যান্ট
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            {/* Mobile Pane Switcher */}
-            <div className="flex rounded-xl border border-slate-800 bg-slate-900 p-0.5 lg:hidden">
-              <button
-                type="button"
-                onClick={() => setMobilePane('terminal')}
-                className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold transition ${
-                  mobilePane === 'terminal'
-                    ? 'bg-emerald-500 text-slate-950'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <Terminal className="h-3.5 w-3.5" />
-                Terminal
-              </button>
-              <button
-                type="button"
-                onClick={() => setMobilePane('assistant')}
-                className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold transition ${
-                  mobilePane === 'assistant'
-                    ? 'bg-cyan-500 text-slate-950'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <Bot className="h-3.5 w-3.5" />
-                AI Chat
-              </button>
-            </div>
-
-            {(terminalMessages.length > 0 || assistantMessages.length > 0) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setTerminalMessages([]);
-                  setAssistantMessages([]);
-                }}
-                className="inline-flex h-9 items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 px-2.5 text-xs font-semibold text-slate-400 transition hover:text-rose-400"
-                title="Clear sandbox history"
-              >
-                <Eraser className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Clear</span>
-              </button>
-            )}
-
+        <div className="flex shrink-0 items-center gap-1.5">
+          {/* Mobile Pane Switcher */}
+          <div className="flex rounded-lg border border-slate-800 bg-slate-900 p-0.5 lg:hidden">
             <button
               type="button"
-              onClick={onBack}
-              aria-label="Exit Virtual Phone Environment"
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 text-xs font-extrabold text-rose-200 transition hover:bg-rose-600 hover:text-white"
+              onClick={() => setMobilePane('terminal')}
+              className={`inline-flex min-h-[28px] items-center gap-1 rounded-md px-2 text-[11px] font-bold transition ${
+                mobilePane === 'terminal'
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
             >
-              <X className="h-4 w-4" />
-              <span>Exit</span>
+              <Terminal className="h-3 w-3" />
+              Terminal
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobilePane('assistant')}
+              className={`inline-flex min-h-[28px] items-center gap-1 rounded-md px-2 text-[11px] font-bold transition ${
+                mobilePane === 'assistant'
+                  ? 'bg-cyan-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Bot className="h-3 w-3" />
+              AI Chat
             </button>
           </div>
+
+          {(terminalMessages.length > 0 || assistantMessages.length > 0) && (
+            <button
+              type="button"
+              onClick={() => {
+                setTerminalMessages([]);
+                setAssistantMessages([]);
+              }}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2 text-[11px] font-semibold text-slate-400 transition hover:text-rose-400"
+              title="Clear sandbox history"
+            >
+              <Eraser className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Exit Linux AI Mode"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-500/45 bg-rose-500/15 px-3 text-xs font-bold text-rose-200 transition hover:bg-rose-600 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+            <span>Exit</span>
+          </button>
         </div>
       </header>
 

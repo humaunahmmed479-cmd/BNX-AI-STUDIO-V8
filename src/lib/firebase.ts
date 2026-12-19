@@ -1229,7 +1229,11 @@ export async function saveAdminTokensVault(tokens: AdminTokensConfig): Promise<v
   const disabledProviders = Array.isArray(tokens.disabledProviders)
     ? tokens.disabledProviders
         .filter((p): p is AiProviderId =>
-          p === 'gemini' || p === 'agentrouter' || p === 'grok' || p === 'hf'
+          p === 'gemini' ||
+          p === 'agentrouter' ||
+          p === 'grok' ||
+          p === 'openrouter' ||
+          p === 'hf'
         )
         .slice(0, 8)
     : [];
@@ -1266,7 +1270,11 @@ export async function loadAdminTokensVault(): Promise<AdminTokensConfig | null> 
     const disabledProviders = Array.isArray(d.disabledProviders)
       ? d.disabledProviders.filter(
           (p): p is AiProviderId =>
-            p === 'gemini' || p === 'agentrouter' || p === 'grok' || p === 'hf'
+            p === 'gemini' ||
+            p === 'agentrouter' ||
+            p === 'grok' ||
+            p === 'openrouter' ||
+            p === 'hf'
         )
       : [];
     return {

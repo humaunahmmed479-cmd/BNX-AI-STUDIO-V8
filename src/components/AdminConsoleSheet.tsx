@@ -26,6 +26,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Upload,
   Volume2,
   X,
 } from 'lucide-react';
@@ -410,6 +411,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
     agentRouterToken: '',
     agentRouterBaseUrl: 'https://agentrouter.org/v1',
     grokApiKey: '',
+    openRouterApiKey: '',
     replicateToken: '',
     hfToken: '',
     disabledProviders: [],
@@ -572,7 +574,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
             updatedAt: vault.updatedAt,
           });
         }
-        // Silently hydrate server encrypted vault if Firestore already holds admin tokens and server vault is missing them
+        // One-time silent proxy migration: push any legacy Firestore keys to the encrypted server-side proxy vault
         const idToken = await getCurrentIdToken();
         if (
           idToken &&
@@ -658,7 +660,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
   const handleSaveTokensVault = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUserActive) {
-      onToast('Firebase-এ সেভ করতে Google দিয়ে লগইন করুন।');
+      onToast('সার্ভার প্রক্সি ভল্টে সেভ করতে Google দিয়ে লগইন করুন।');
       return;
     }
     setSavingTokens(true);
@@ -667,118 +669,64 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
       const idToken = await getCurrentIdToken(true);
       if (!idToken) throw new Error('Firebase সাইন-ইন টোকেন পাওয়া যায়নি। পুনরায় Google লগইন করুন।');
 
-      const existingFs = (await loadAdminTokensVault().catch(() => null)) || {
-        githubPat: '',
-        renderApiKey: '',
-        netlifyToken: '',
-      };
-
       const nextDisabled = new Set<AiProviderId>(
         Array.isArray(tokensVault.disabledProviders)
           ? tokensVault.disabledProviders
-          : Array.isArray(existingFs.disabledProviders)
-          ? existingFs.disabledProviders
+          : Array.isArray(serverTokensStatus?.disabledProviders)
+          ? serverTokensStatus.disabledProviders
           : []
       );
       if (tokensVault.geminiApiKey?.trim()) nextDisabled.delete('gemini');
       if (tokensVault.agentRouterToken?.trim()) nextDisabled.delete('agentrouter');
       if (tokensVault.grokApiKey?.trim()) nextDisabled.delete('grok');
+      if (tokensVault.openRouterApiKey?.trim()) nextDisabled.delete('openrouter');
       if (tokensVault.hfToken?.trim()) nextDisabled.delete('hf');
 
-      const mergedPayload: AdminTokensConfig = {
-        githubPat: tokensVault.githubPat.trim() || existingFs.githubPat || '',
-        renderApiKey: tokensVault.renderApiKey.trim() || existingFs.renderApiKey || '',
-        netlifyToken: tokensVault.netlifyToken.trim() || existingFs.netlifyToken || '',
-        linuxAiApiKey: tokensVault.linuxAiApiKey?.trim() || existingFs.linuxAiApiKey || '',
-        linuxAiBaseUrl:
-          tokensVault.linuxAiBaseUrl?.trim() || existingFs.linuxAiBaseUrl || 'https://api.openai.com/v1',
-        linuxAiModel:
-          tokensVault.linuxAiModel?.trim() || existingFs.linuxAiModel || 'gpt-4o-mini',
-        geminiApiKey: tokensVault.geminiApiKey?.trim() || existingFs.geminiApiKey || '',
-        agentRouterToken:
-          tokensVault.agentRouterToken?.trim() || existingFs.agentRouterToken || '',
-        agentRouterBaseUrl:
-          tokensVault.agentRouterBaseUrl?.trim() ||
-          existingFs.agentRouterBaseUrl ||
-          'https://agentrouter.org/v1',
-        grokApiKey: tokensVault.grokApiKey?.trim() || existingFs.grokApiKey || '',
-        replicateToken: tokensVault.replicateToken?.trim() || existingFs.replicateToken || '',
-        hfToken: tokensVault.hfToken?.trim() || existingFs.hfToken || '',
-        disabledProviders: Array.from(nextDisabled),
-      };
-
-      // Save to BOTH Cloud Firestore (admin_config/tokens) and encrypted server vault in parallel
-      const [fsOutcome, srvOutcome] = await Promise.allSettled([
-        saveAdminTokensVault(mergedPayload),
-        fetch('/api/admin/tokens-vault', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({
-            githubToken: mergedPayload.githubPat,
-            renderApiKey: mergedPayload.renderApiKey,
-            netlifyToken: mergedPayload.netlifyToken,
-            linuxAiApiKey: mergedPayload.linuxAiApiKey || '',
-            linuxAiBaseUrl: mergedPayload.linuxAiBaseUrl || 'https://api.openai.com/v1',
-            linuxAiModel: mergedPayload.linuxAiModel || 'gpt-4o-mini',
-            geminiApiKey: mergedPayload.geminiApiKey || '',
-            agentRouterToken: mergedPayload.agentRouterToken || '',
-            agentRouterBaseUrl: mergedPayload.agentRouterBaseUrl || 'https://agentrouter.org/v1',
-            grokApiKey: mergedPayload.grokApiKey || '',
-            replicateToken: mergedPayload.replicateToken || '',
-            hfToken: mergedPayload.hfToken || '',
-            disabledProviders: mergedPayload.disabledProviders || [],
-          }),
-        }).then(async (r) => {
-          const j = (await r.json()) as { ok?: boolean; status?: AdminTokensStatus; error?: string };
-          if (!r.ok) throw new Error(j.error || `Server vault HTTP ${r.status}`);
-          return j;
+      // Route ALL raw API keys strictly to the encrypted server-side proxy backend (never localStorage or raw client bundle)
+      const srvResp = await fetch('/api/admin/tokens-vault', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          githubToken: tokensVault.githubPat.trim(),
+          renderApiKey: tokensVault.renderApiKey.trim(),
+          netlifyToken: tokensVault.netlifyToken.trim(),
+          linuxAiApiKey: tokensVault.linuxAiApiKey?.trim() || '',
+          linuxAiBaseUrl: tokensVault.linuxAiBaseUrl?.trim() || 'https://api.openai.com/v1',
+          linuxAiModel: tokensVault.linuxAiModel?.trim() || 'gpt-4o-mini',
+          geminiApiKey: tokensVault.geminiApiKey?.trim() || '',
+          agentRouterToken: tokensVault.agentRouterToken?.trim() || '',
+          agentRouterBaseUrl: tokensVault.agentRouterBaseUrl?.trim() || 'https://agentrouter.org/v1',
+          grokApiKey: tokensVault.grokApiKey?.trim() || '',
+          openRouterApiKey: tokensVault.openRouterApiKey?.trim() || '',
+          replicateToken: tokensVault.replicateToken?.trim() || '',
+          hfToken: tokensVault.hfToken?.trim() || '',
+          disabledProviders: Array.from(nextDisabled),
         }),
-      ]);
+      });
+      const srvJson = (await srvResp.json()) as { ok?: boolean; status?: AdminTokensStatus; error?: string };
+      if (!srvResp.ok) throw new Error(srvJson.error || `Server proxy vault HTTP ${srvResp.status}`);
 
-      const fsOk = fsOutcome.status === 'fulfilled';
-      const srvOk = srvOutcome.status === 'fulfilled';
+      // Sync ONLY non-secret metadata to Firestore (never write newly submitted raw keys to client storage)
+      void saveAdminTokensVault({
+        githubPat: '',
+        renderApiKey: '',
+        netlifyToken: '',
+        linuxAiBaseUrl: tokensVault.linuxAiBaseUrl?.trim() || 'https://api.openai.com/v1',
+        linuxAiModel: tokensVault.linuxAiModel?.trim() || 'gpt-4o-mini',
+        agentRouterBaseUrl: tokensVault.agentRouterBaseUrl?.trim() || 'https://agentrouter.org/v1',
+        disabledProviders: Array.from(nextDisabled),
+      }).catch(() => {});
 
-      if (!fsOk && !srvOk) {
-        const fsErr = fsOutcome.reason instanceof Error ? fsOutcome.reason.message : 'Firestore error';
-        throw new Error(fsErr);
-      }
-
-      const srvJson = srvOk ? srvOutcome.value : null;
-      if (srvJson?.status) {
+      if (srvJson.status) {
         setServerTokensStatus(srvJson.status);
         setServerHasGhToken(Boolean(srvJson.status.hasGithubToken));
         setServerHasGeminiKey(Boolean(srvJson.status.hasGeminiApiKey));
-      } else if (fsOk) {
-        setServerTokensStatus({
-          hasGithubToken: Boolean(mergedPayload.githubPat),
-          githubMasked: mergedPayload.githubPat ? 'Firestore Saved' : '',
-          hasRenderApiKey: Boolean(mergedPayload.renderApiKey),
-          renderMasked: mergedPayload.renderApiKey ? 'Firestore Saved' : '',
-          hasNetlifyToken: Boolean(mergedPayload.netlifyToken),
-          netlifyMasked: mergedPayload.netlifyToken ? 'Firestore Saved' : '',
-          hasLinuxAiApiKey: Boolean(mergedPayload.linuxAiApiKey),
-          linuxAiKeyMasked: mergedPayload.linuxAiApiKey ? 'Firestore Saved' : '',
-          linuxAiBaseUrl: mergedPayload.linuxAiBaseUrl || 'https://api.openai.com/v1',
-          linuxAiModel: mergedPayload.linuxAiModel || 'gpt-4o-mini',
-          hasGeminiApiKey: Boolean(mergedPayload.geminiApiKey),
-          geminiMasked: mergedPayload.geminiApiKey ? 'Firestore Saved' : '',
-          hasAgentRouterToken: Boolean(mergedPayload.agentRouterToken),
-          agentRouterMasked: mergedPayload.agentRouterToken ? 'Firestore Saved' : '',
-          agentRouterBaseUrl: mergedPayload.agentRouterBaseUrl || 'https://agentrouter.org/v1',
-          hasGrokApiKey: Boolean(mergedPayload.grokApiKey),
-          grokMasked: mergedPayload.grokApiKey ? 'Firestore Saved' : '',
-          hasReplicateToken: Boolean(mergedPayload.replicateToken),
-          hasHfToken: Boolean(mergedPayload.hfToken),
-          hfMasked: mergedPayload.hfToken ? 'Firestore Saved' : '',
-          disabledProviders: mergedPayload.disabledProviders || [],
-          updatedAt: new Date().toISOString(),
-        });
       }
 
-      // Clear raw secrets from client React state inputs after vault storage while keeping Base URLs & Model
+      // Immediately clear raw secrets from client React state after proxy storage
       setTokensVault((prev) => ({
         ...prev,
         githubPat: '',
@@ -788,23 +736,16 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
         geminiApiKey: '',
         agentRouterToken: '',
         grokApiKey: '',
+        openRouterApiKey: '',
         replicateToken: '',
         hfToken: '',
-        linuxAiBaseUrl: mergedPayload.linuxAiBaseUrl || prev.linuxAiBaseUrl,
-        linuxAiModel: mergedPayload.linuxAiModel || prev.linuxAiModel,
-        agentRouterBaseUrl: mergedPayload.agentRouterBaseUrl || prev.agentRouterBaseUrl,
-        disabledProviders: mergedPayload.disabledProviders || [],
-        updatedAt: srvJson?.status?.updatedAt || new Date().toISOString(),
+        disabledProviders: Array.from(nextDisabled),
+        updatedAt: srvJson.status?.updatedAt || new Date().toISOString(),
       }));
 
       await onRefreshActiveModels?.();
 
-      const okMsg =
-        fsOk && srvOk
-          ? 'সব API কী ও সেটিংস Cloud Firestore এবং এনক্রিপ্টেড সার্ভার ভল্টে সংরক্ষিত হয়েছে!'
-          : fsOk
-          ? 'Cloud Firestore ভল্টে সেভ হয়েছে (সার্ভার ক্যাশ সিঙ্ক পরবর্তী কলে আপডেট হবে)।'
-          : 'এনক্রিপ্টেড সার্ভার ভল্টে সেভ হয়েছে।';
+      const okMsg = 'সব API কী নিরাপদে সার্ভার প্রক্সি ভল্টে (এনক্রিপ্টেড) সংরক্ষিত হয়েছে — ক্লায়েন্ট স্টোরেজে কোনো raw কী সেভ হয়নি!';
       setVaultSaveFeedback({ ok: true, msg: okMsg });
       onToast(okMsg);
     } catch (err: unknown) {
@@ -834,58 +775,40 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
     try {
       const idToken = await getCurrentIdToken(true);
       if (!idToken) throw new Error('Firebase সাইন-ইন টোকেন পাওয়া যায়নি।');
-      const existingFs = (await loadAdminTokensVault().catch(() => null)) || {
-        githubPat: '',
-        renderApiKey: '',
-        netlifyToken: '',
-      };
       const nextDisabled = new Set<AiProviderId>(
-        Array.isArray(existingFs.disabledProviders) ? existingFs.disabledProviders : []
+        Array.isArray(serverTokensStatus?.disabledProviders)
+          ? serverTokensStatus.disabledProviders
+          : []
       );
       nextDisabled.delete(provider);
 
-      const nextPayload: AdminTokensConfig = {
-        ...existingFs,
-        githubPat: existingFs.githubPat || '',
-        renderApiKey: existingFs.renderApiKey || '',
-        netlifyToken: existingFs.netlifyToken || '',
-        geminiApiKey: provider === 'gemini' ? cleanToken : existingFs.geminiApiKey || '',
-        agentRouterToken:
-          provider === 'agentrouter' ? cleanToken : existingFs.agentRouterToken || '',
-        agentRouterBaseUrl:
-          provider === 'agentrouter'
-            ? extraBaseUrl?.trim() || existingFs.agentRouterBaseUrl || 'https://agentrouter.org/v1'
-            : existingFs.agentRouterBaseUrl || 'https://agentrouter.org/v1',
-        grokApiKey: provider === 'grok' ? cleanToken : existingFs.grokApiKey || '',
-        hfToken: provider === 'hf' ? cleanToken : existingFs.hfToken || '',
-        disabledProviders: Array.from(nextDisabled),
-      };
+      const response = await fetch('/api/admin/tokens-vault', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          ...(provider === 'gemini' ? { geminiApiKey: cleanToken } : {}),
+          ...(provider === 'agentrouter'
+            ? {
+                agentRouterToken: cleanToken,
+                agentRouterBaseUrl:
+                  extraBaseUrl?.trim() ||
+                  tokensVault.agentRouterBaseUrl ||
+                  'https://agentrouter.org/v1',
+              }
+            : {}),
+          ...(provider === 'grok' ? { grokApiKey: cleanToken } : {}),
+          ...(provider === 'openrouter' ? { openRouterApiKey: cleanToken } : {}),
+          ...(provider === 'hf' ? { hfToken: cleanToken } : {}),
+          disabledProviders: Array.from(nextDisabled),
+        }),
+      });
+      const srvResp = (await response.json()) as { ok?: boolean; status?: AdminTokensStatus; error?: string };
+      if (!response.ok) throw new Error(srvResp.error || `Proxy vault HTTP ${response.status}`);
 
-      const [, srvResp] = await Promise.all([
-        saveAdminTokensVault(nextPayload),
-        fetch('/api/admin/tokens-vault', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({
-            ...(provider === 'gemini' ? { geminiApiKey: cleanToken } : {}),
-            ...(provider === 'agentrouter'
-              ? {
-                  agentRouterToken: cleanToken,
-                  agentRouterBaseUrl:
-                    extraBaseUrl?.trim() || nextPayload.agentRouterBaseUrl || 'https://agentrouter.org/v1',
-                }
-              : {}),
-            ...(provider === 'grok' ? { grokApiKey: cleanToken } : {}),
-            ...(provider === 'hf' ? { hfToken: cleanToken } : {}),
-            disabledProviders: nextPayload.disabledProviders,
-          }),
-        }).then((r) => r.json()),
-      ]);
-
-      if (srvResp?.status) {
+      if (srvResp.status) {
         setServerTokensStatus(srvResp.status);
         setServerHasGeminiKey(Boolean(srvResp.status.hasGeminiApiKey));
       }
@@ -900,11 +823,12 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
             }
           : {}),
         ...(provider === 'grok' ? { grokApiKey: '' } : {}),
+        ...(provider === 'openrouter' ? { openRouterApiKey: '' } : {}),
         ...(provider === 'hf' ? { hfToken: '' } : {}),
-        disabledProviders: nextPayload.disabledProviders,
+        disabledProviders: Array.from(nextDisabled),
       }));
       await onRefreshActiveModels?.();
-      onToast(`${provider.toUpperCase()} টোকেন অ্যাক্টিভ হয়েছে এবং লাইভ মডেল ডিটেক্ট সম্পন্ন!`);
+      onToast(`${provider.toUpperCase()} কী সার্ভার প্রক্সিতে যুক্ত হয়েছে এবং লাইভ মডেল ডিটেক্ট সম্পন্ন!`);
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : 'টোকেন অ্যাক্টিভ করা যায়নি।');
     } finally {
@@ -921,13 +845,10 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
     try {
       const idToken = await getCurrentIdToken(true);
       if (!idToken) throw new Error('Firebase সাইন-ইন টোকেন পাওয়া যায়নি।');
-      const existingFs = (await loadAdminTokensVault().catch(() => null)) || {
-        githubPat: '',
-        renderApiKey: '',
-        netlifyToken: '',
-      };
       const nextDisabled = new Set<AiProviderId>(
-        Array.isArray(existingFs.disabledProviders) ? existingFs.disabledProviders : []
+        Array.isArray(serverTokensStatus?.disabledProviders)
+          ? serverTokensStatus.disabledProviders
+          : []
       );
       nextDisabled.add(provider);
 
@@ -935,37 +856,25 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
         gemini: 'geminiApiKey',
         agentrouter: 'agentRouterToken',
         grok: 'grokApiKey',
+        openrouter: 'openRouterApiKey',
         hf: 'hfToken',
       };
 
-      const nextPayload: AdminTokensConfig = {
-        ...existingFs,
-        githubPat: existingFs.githubPat || '',
-        renderApiKey: existingFs.renderApiKey || '',
-        netlifyToken: existingFs.netlifyToken || '',
-        geminiApiKey: provider === 'gemini' ? '' : existingFs.geminiApiKey || '',
-        agentRouterToken: provider === 'agentrouter' ? '' : existingFs.agentRouterToken || '',
-        grokApiKey: provider === 'grok' ? '' : existingFs.grokApiKey || '',
-        hfToken: provider === 'hf' ? '' : existingFs.hfToken || '',
-        disabledProviders: Array.from(nextDisabled),
-      };
+      const response = await fetch('/api/admin/tokens-vault', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          clearFields: [clearFieldMap[provider]],
+          disabledProviders: Array.from(nextDisabled),
+        }),
+      });
+      const srvResp = (await response.json()) as { ok?: boolean; status?: AdminTokensStatus; error?: string };
+      if (!response.ok) throw new Error(srvResp.error || `Proxy vault HTTP ${response.status}`);
 
-      const [, srvResp] = await Promise.all([
-        saveAdminTokensVault(nextPayload),
-        fetch('/api/admin/tokens-vault', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({
-            clearFields: [clearFieldMap[provider]],
-            disabledProviders: nextPayload.disabledProviders,
-          }),
-        }).then((r) => r.json()),
-      ]);
-
-      if (srvResp?.status) {
+      if (srvResp.status) {
         setServerTokensStatus(srvResp.status);
         setServerHasGeminiKey(Boolean(srvResp.status.hasGeminiApiKey));
       }
@@ -974,13 +883,76 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
         ...(provider === 'gemini' ? { geminiApiKey: '' } : {}),
         ...(provider === 'agentrouter' ? { agentRouterToken: '' } : {}),
         ...(provider === 'grok' ? { grokApiKey: '' } : {}),
+        ...(provider === 'openrouter' ? { openRouterApiKey: '' } : {}),
         ...(provider === 'hf' ? { hfToken: '' } : {}),
-        disabledProviders: nextPayload.disabledProviders,
+        disabledProviders: Array.from(nextDisabled),
       }));
       await onRefreshActiveModels?.();
-      onToast(`${provider.toUpperCase()} রিমুভ করা হয়েছে — মডেল লিস্ট থেকে সরানো হয়েছে।`);
+      onToast(`${provider.toUpperCase()} সার্ভার প্রক্সি থেকে রিমুভ করা হয়েছে — মডেল লিস্ট থেকে সরানো হয়েছে।`);
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : 'টোকেন রিমুভ করা যায়নি।');
+    } finally {
+      setSavingTokens(false);
+    }
+  };
+
+  const handleImportKeysJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!firebaseUserActive) {
+      onToast('কী ইমপোর্ট করতে Google দিয়ে লগইন করুন।');
+      return;
+    }
+    setSavingTokens(true);
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      const idToken = await getCurrentIdToken(true);
+      if (!idToken) throw new Error('Firebase সাইন-ইন টোকেন পাওয়া যায়নি।');
+      const allowedPayload: Record<string, unknown> = {};
+      const keyMap = [
+        'geminiApiKey',
+        'grokApiKey',
+        'openRouterApiKey',
+        'agentRouterToken',
+        'agentRouterBaseUrl',
+        'hfToken',
+        'githubToken',
+        'githubPat',
+        'renderApiKey',
+        'netlifyToken',
+        'replicateToken',
+        'linuxAiApiKey',
+        'linuxAiBaseUrl',
+        'linuxAiModel',
+      ];
+      for (const k of keyMap) {
+        if (typeof parsed[k] === 'string' && String(parsed[k]).trim()) {
+          allowedPayload[k] = String(parsed[k]).trim().slice(0, 512);
+        }
+      }
+      if (Object.keys(allowedPayload).length === 0) {
+        throw new Error('JSON ফাইলে কোনো বৈধ API কী ফিল্ড পাওয়া যায়নি।');
+      }
+      const resp = await fetch('/api/admin/tokens-vault', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify(allowedPayload),
+      });
+      const json = (await resp.json()) as { ok?: boolean; status?: AdminTokensStatus; error?: string };
+      if (!resp.ok) throw new Error(json.error || `Proxy import HTTP ${resp.status}`);
+      if (json.status) {
+        setServerTokensStatus(json.status);
+        setServerHasGeminiKey(Boolean(json.status.hasGeminiApiKey));
+      }
+      await onRefreshActiveModels?.();
+      onToast(`${Object.keys(allowedPayload).length}টি ফিল্ড সরাসরি সার্ভার প্রক্সিতে ইমপোর্ট হয়েছে (localStorage মুক্ত)!`);
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'JSON কী ইমপোর্ট ব্যর্থ হয়েছে।');
     } finally {
       setSavingTokens(false);
     }
@@ -2542,6 +2514,16 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                       <RotateCw className={`h-3.5 w-3.5 ${detectingModels ? 'animate-spin' : ''}`} />
                       {detectingModels ? 'Detecting…' : 'Detect Live Models'}
                     </button>
+                    <label className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/10 px-3 text-xs font-bold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300">
+                      <Upload className="h-3.5 w-3.5" />
+                      Import Keys JSON
+                      <input
+                        type="file"
+                        accept="application/json,.json"
+                        onChange={(e) => void handleImportKeysJson(e)}
+                        className="hidden"
+                      />
+                    </label>
                     <button
                       type="button"
                       onClick={() => setTokensModalOpen(true)}
@@ -2573,7 +2555,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                       {
                         id: 'agentrouter' as AiProviderId,
                         title: 'Agent Router API (agentrouter)',
-                        subtitle: 'Multi-Agent OpenAI-Compatible Autonomous Routing',
+                        subtitle: 'Multi-Agent Compatible Autonomous Routing',
                         active:
                           !serverTokensStatus?.disabledProviders?.includes('agentrouter') &&
                           (Boolean(activeProviders?.activeProviders?.includes('agentrouter')) ||
@@ -2598,6 +2580,20 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                         placeholder: 'xai-...',
                         onChange: (val: string) =>
                           setTokensVault((p) => ({ ...p, grokApiKey: val })),
+                      },
+                      {
+                        id: 'openrouter' as AiProviderId,
+                        title: 'OpenRouter API (Proxy)',
+                        subtitle: 'Unified Proxy Routing: GPT-4o, Claude, DeepSeek & Free Models',
+                        active:
+                          !serverTokensStatus?.disabledProviders?.includes('openrouter') &&
+                          (Boolean(activeProviders?.activeProviders?.includes('openrouter')) ||
+                            Boolean(serverTokensStatus?.hasOpenRouterApiKey)),
+                        masked: serverTokensStatus?.openRouterMasked || '',
+                        value: tokensVault.openRouterApiKey || '',
+                        placeholder: 'sk-or-v1-...',
+                        onChange: (val: string) =>
+                          setTokensVault((p) => ({ ...p, openRouterApiKey: val })),
                       },
                       {
                         id: 'hf' as AiProviderId,
@@ -3832,77 +3828,21 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                 </div>
               </div>
 
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900/85">
-                <h3 className="font-display text-base font-bold">VIP PRO Passcodes</h3>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Codes are SHA-256 hashed locally. Starter passcode: <code className="font-mono">BNX-PRO-2026</code>
-                </p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <input
-                  value={pcCode}
-                  onChange={(e) => setPcCode(e.target.value)}
-                  placeholder="New code (e.g. VIP-2027)"
-                  className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                />
-                <input
-                  type="number"
-                  min={1}
-                  value={pcMax}
-                  onChange={(e) => setPcMax(e.target.value)}
-                  className="w-24 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                />
-                <button
-                  type="button"
-                  onClick={handleCreateProCode}
-                  className="min-h-[40px] rounded-xl bg-cyan-600 px-4 text-xs font-bold text-white"
-                >
-                  Create
-                </button>
-              </div>
-              <div className="mt-4 space-y-2">
-                {state.proCodes.map((c) => (
-                  <div
-                    key={c.id}
-                    className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50"
-                  >
-                    <div>
-                      <div className="text-sm font-bold">{c.label}</div>
-                      <div className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                        Used {c.usedCount}/{c.maxUses} · {c.active ? 'Active' : 'Disabled'}
-                      </div>
-                    </div>
-                    <div className="flex gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateState((prev) => ({
-                            ...prev,
-                            proCodes: prev.proCodes.map((x) =>
-                              x.id === c.id ? { ...x, active: !x.active } : x
-                            ),
-                          }))
-                        }
-                        className="min-h-[32px] rounded-lg border border-slate-300 px-2.5 text-xs font-semibold dark:border-slate-700"
-                      >
-                        {c.active ? 'Disable' : 'Enable'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateState((prev) => ({
-                            ...prev,
-                            proCodes: prev.proCodes.filter((x) => x.id !== c.id),
-                          }))
-                        }
-                        className="min-h-[32px] rounded-lg border border-rose-500/35 px-2.5 text-xs font-semibold text-rose-500"
-                      >
-                        Delete
-                      </button>
-                    </div>
+              <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/8 p-4 dark:bg-emerald-950/25">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                      Automated Payment Verification Active
+                    </h3>
+                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                      Legacy local passcodes have been retired from the checkout UI. All upgrades are strictly verified via exact-price &amp; &lt;24h <code className="font-mono text-emerald-600 dark:text-emerald-400">sms_transactions</code> matching above, with automatic expiry purge.
+                    </p>
                   </div>
-                ))}
+                  <span className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 font-mono text-[10px] font-bold text-emerald-700 uppercase dark:text-emerald-300">
+                    SMS Auto-Verify Only
+                  </span>
+                </div>
               </div>
-            </div>
             </div>
           )}
 
@@ -4332,7 +4272,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                     onChange={(e) =>
                       setTokensVault((prev) => ({ ...prev, linuxAiBaseUrl: e.target.value }))
                     }
-                    placeholder="Base URL (https://api.openai.com/v1)"
+                    placeholder="Agent Router Base URL (https://agentrouter.org/v1)"
                     className="rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-800"
                   />
                   <input
@@ -4498,7 +4438,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                     placeholder={
                       serverTokensStatus?.hasAgentRouterToken
                         ? `Active (${serverTokensStatus.agentRouterMasked})`
-                        : 'ar_... / OpenAI-compatible'
+                        : 'ar_... / Agent Router API key'
                     }
                     className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
                   />
@@ -4531,19 +4471,47 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-                  Agent Router Base URL (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={tokensVault.agentRouterBaseUrl || ''}
-                  onChange={(e) =>
-                    setTokensVault((prev) => ({ ...prev, agentRouterBaseUrl: e.target.value }))
-                  }
-                  placeholder="https://agentrouter.org/v1"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                      OpenRouter API Key (Proxy)
+                    </label>
+                    {serverTokensStatus?.hasOpenRouterApiKey && (
+                      <span className="font-mono text-[10px] font-bold text-emerald-500">
+                        {serverTokensStatus.openRouterMasked}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={tokensVault.openRouterApiKey || ''}
+                    onChange={(e) =>
+                      setTokensVault((prev) => ({ ...prev, openRouterApiKey: e.target.value }))
+                    }
+                    placeholder={
+                      serverTokensStatus?.hasOpenRouterApiKey
+                        ? `Active (${serverTokensStatus.openRouterMasked})`
+                        : 'sk-or-v1-...'
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700 dark:text-slate-200">
+                    Agent Router Base URL (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={tokensVault.agentRouterBaseUrl || ''}
+                    onChange={(e) =>
+                      setTokensVault((prev) => ({ ...prev, agentRouterBaseUrl: e.target.value }))
+                    }
+                    placeholder="https://agentrouter.org/v1"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
               </div>
 
               {(serverTokensStatus?.updatedAt || tokensVault.updatedAt) && (

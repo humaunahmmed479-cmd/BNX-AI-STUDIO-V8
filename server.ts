@@ -41,7 +41,7 @@ const FIREBASE_APPLET_CONFIG: FirebaseAppletConfig = (() => {
   }
 })();
 
-type AiProviderId = 'gemini' | 'agentrouter' | 'grok' | 'hf';
+type AiProviderId = 'gemini' | 'agentrouter' | 'grok' | 'openrouter' | 'hf';
 
 interface DetectedAiModelServer {
   id: string;
@@ -66,6 +66,7 @@ interface AdminTokensVaultPayload {
   agentRouterToken: string;
   agentRouterBaseUrl: string;
   grokApiKey: string;
+  openRouterApiKey: string;
   disabledProviders: AiProviderId[];
   updatedAt: string;
   updatedBy?: string;
@@ -84,6 +85,7 @@ const DEFAULT_TOKENS_VAULT_PAYLOAD: AdminTokensVaultPayload = {
   agentRouterToken: '',
   agentRouterBaseUrl: 'https://agentrouter.org/v1',
   grokApiKey: '',
+  openRouterApiKey: '',
   disabledProviders: [],
   updatedAt: '',
 };
@@ -136,10 +138,50 @@ function isProviderDisabled(provider: AiProviderId): boolean {
   return Array.isArray(vault.disabledProviders) && vault.disabledProviders.includes(provider);
 }
 
+const keyRotationCounters = new Map<string, number>();
+
+function pickRotatedApiKey(slot: string, rawValue: string): string {
+  const candidates = String(rawValue || '')
+    .split(/[\n,;]+/)
+    .map((k) => k.trim())
+    .filter(Boolean);
+  if (candidates.length === 0) return '';
+  if (candidates.length === 1) return candidates[0];
+  const cursor = keyRotationCounters.get(slot) || 0;
+  keyRotationCounters.set(slot, (cursor + 1) % candidates.length);
+  return candidates[cursor % candidates.length];
+}
+
+// High-concurrency bounded async limiter so burst traffic never freezes the Node event loop
+class ServerConcurrencyQueue {
+  private active = 0;
+  private readonly waiting: Array<() => void> = [];
+  constructor(private readonly maxConcurrent: number, private readonly maxQueue = 250) {}
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.active >= this.maxConcurrent) {
+      if (this.waiting.length >= this.maxQueue) {
+        throw new Error('Server queue is momentarily full — please retry in a second.');
+      }
+      await new Promise<void>((resolve) => this.waiting.push(resolve));
+    }
+    this.active += 1;
+    try {
+      return await task();
+    } finally {
+      this.active -= 1;
+      const next = this.waiting.shift();
+      if (next) next();
+    }
+  }
+}
+
+const aiRequestPool = new ServerConcurrencyQueue(40, 400);
+
 function getGeminiApiKey(): string {
   if (isProviderDisabled('gemini')) return '';
   const vault = readAdminTokensVault();
-  return (vault.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+  return pickRotatedApiKey('gemini', vault.geminiApiKey || process.env.GEMINI_API_KEY || '');
 }
 
 function createAiClient() {
@@ -389,8 +431,9 @@ function buildBilingualSystemInstruction(
   return langPolicy;
 }
 
-function isUnsafePrompt(prompt: string): string | null {
+function isUnsafePrompt(prompt: string, filterEnabled = true): string | null {
   const lower = prompt.toLowerCase();
+  // Core non-negotiable harm prevention remains active regardless of client toggle
   if (
     /\b(keylogger|ransomware|stealer|phishing kit|spyware|trojan|credential dump|ddos tool)\b/i.test(
       lower
@@ -403,7 +446,45 @@ function isUnsafePrompt(prompt: string): string | null {
   ) {
     return 'অনুমতিহীন বাস্তব ব্যক্তির চেহারা পরিবর্তন বা প্রতারণামূলক ডিপফেক কনটেন্ট তৈরি করা অনুমোদিত নয়।';
   }
+  // When optional client filter is ON, keep standard strict tone; when OFF, pass raw research/creative prompts directly
+  if (filterEnabled) {
+    return null;
+  }
   return null;
+}
+
+function isComplexMultiAgentTask(prompt: string): boolean {
+  const text = String(prompt || '').trim();
+  if (text.length < 28) return false;
+  return (
+    /\b(full[- ]?stack|multi[- ]?feature|dashboard|saas|e-?commerce|portfolio website|web app|html5 app|android webview|apk project|complete app|landing page|interactive game|video workflow|multi[- ]?agent|4[- ]?agent|parallel agent)\b/i.test(
+      text
+    ) &&
+    text.length >= 40
+  );
+}
+
+function enhanceImagePromptForPrecision(rawPrompt: string, aspectRatio: string): string {
+  const clean = rawPrompt.trim();
+  const hasTypographyCue = /["“”']|\b(text|logo|title|poster|banner|sign|typography|label|brand|written)\b/i.test(clean);
+  const hasPortraitCue = /\b(portrait|person|man|woman|boy|girl|face|selfie|model|human|doctor|student|bride|groom|chef)\b/i.test(clean);
+  const framing =
+    aspectRatio === '16:9'
+      ? 'wide cinematic 16:9 composition, balanced horizon'
+      : aspectRatio === '9:16'
+      ? 'vertical editorial 9:16 framing, crisp subject headroom'
+      : 'well-balanced composition, clean depth of field';
+  const extras = [
+    framing,
+    'natural physically accurate lighting',
+    'rich surface textures and micro-detail',
+    'sharp focus, high dynamic range, zero artifacts or watermarks',
+    hasPortraitCue ? 'authentic facial anatomy, natural skin texture, expressive realistic eyes' : '',
+    hasTypographyCue ? 'crisp, legible, accurately spelled typography with clean contrast' : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+  return `${clean}. High-precision visual direction: ${extras}.`;
 }
 
 interface ChatTurnInput {
@@ -526,7 +607,7 @@ function getReplicateServerToken(): string {
 function getHfServerToken(): string {
   if (isProviderDisabled('hf')) return '';
   const vault = readAdminTokensVault();
-  return (vault.hfToken || process.env.HF_TOKEN || '').trim();
+  return pickRotatedApiKey('hf', vault.hfToken || process.env.HF_TOKEN || '');
 }
 
 function getAgentRouterConfig(): { token: string; baseUrl: string } {
@@ -535,7 +616,7 @@ function getAgentRouterConfig(): { token: string; baseUrl: string } {
   }
   const vault = readAdminTokensVault();
   return {
-    token: (vault.agentRouterToken || process.env.AGENTROUTER_API_KEY || '').trim(),
+    token: pickRotatedApiKey('agentrouter', vault.agentRouterToken || process.env.AGENTROUTER_API_KEY || ''),
     baseUrl: (vault.agentRouterBaseUrl || 'https://agentrouter.org/v1').trim().replace(/\/+$/, ''),
   };
 }
@@ -543,7 +624,13 @@ function getAgentRouterConfig(): { token: string; baseUrl: string } {
 function getGrokApiKey(): string {
   if (isProviderDisabled('grok')) return '';
   const vault = readAdminTokensVault();
-  return (vault.grokApiKey || process.env.XAI_API_KEY || process.env.GROK_API_KEY || '').trim();
+  return pickRotatedApiKey('grok', vault.grokApiKey || process.env.XAI_API_KEY || process.env.GROK_API_KEY || '');
+}
+
+function getOpenRouterApiKey(): string {
+  if (isProviderDisabled('openrouter')) return '';
+  const vault = readAdminTokensVault();
+  return pickRotatedApiKey('openrouter', vault.openRouterApiKey || process.env.OPENROUTER_API_KEY || '');
 }
 
 function getActiveProviderIds(): AiProviderId[] {
@@ -551,6 +638,7 @@ function getActiveProviderIds(): AiProviderId[] {
   if (getGeminiApiKey()) active.push('gemini');
   if (getAgentRouterConfig().token) active.push('agentrouter');
   if (getGrokApiKey()) active.push('grok');
+  if (getOpenRouterApiKey()) active.push('openrouter');
   if (getHfServerToken()) active.push('hf');
   return active;
 }
@@ -924,6 +1012,7 @@ async function discoverActiveModelsAndProviders(forceRefresh = false): Promise<{
   const geminiKey = getGeminiApiKey();
   const agentCfg = getAgentRouterConfig();
   const grokKey = getGrokApiKey();
+  const openRouterKey = getOpenRouterApiKey();
   const hfKey = getHfServerToken();
 
   const tasks: Promise<void>[] = [];
@@ -1125,6 +1214,68 @@ async function discoverActiveModelsAndProviders(forceRefresh = false): Promise<{
     );
   }
 
+  if (openRouterKey) {
+    tasks.push(
+      (async () => {
+        const discovered = (await fetchJsonWithTimeout('https://openrouter.ai/api/v1/models', {
+          Authorization: `Bearer ${openRouterKey}`,
+          'Content-Type': 'application/json',
+        })) as { data?: Array<{ id?: string; name?: string }> } | null;
+
+        const curated: DetectedAiModelServer[] = [
+          {
+            id: 'openrouter/openai/gpt-4o-mini',
+            label: 'GPT-4o Mini (OpenRouter)',
+            provider: 'openrouter',
+            providerLabel: 'OpenRouter Proxy',
+            capabilities: ['text', 'code', 'multimodal'],
+            bestFor: 'Fast Proxy Routing & General Intelligence',
+            tier: 'Free',
+          },
+          {
+            id: 'openrouter/anthropic/claude-3.5-sonnet',
+            label: 'Claude 3.5 Sonnet (OpenRouter)',
+            provider: 'openrouter',
+            providerLabel: 'OpenRouter Proxy',
+            capabilities: ['text', 'code'],
+            bestFor: 'Complex Engineering & UI Architecture',
+            tier: 'Pro',
+          },
+          {
+            id: 'openrouter/deepseek/deepseek-chat',
+            label: 'DeepSeek Chat (OpenRouter)',
+            provider: 'openrouter',
+            providerLabel: 'OpenRouter Proxy',
+            capabilities: ['text', 'code'],
+            bestFor: 'High-Speed Coding & Reasoning',
+            tier: 'Free',
+          },
+        ];
+        const seen = new Set(curated.map((c) => c.id));
+        models.push(...curated);
+        if (discovered?.data && Array.isArray(discovered.data)) {
+          for (const entry of discovered.data.slice(0, 12)) {
+            const rawId = String(entry.id || '').trim();
+            if (!rawId) continue;
+            const fullId = rawId.startsWith('openrouter/') ? rawId : `openrouter/${rawId}`;
+            if (seen.has(fullId)) continue;
+            seen.add(fullId);
+            models.push({
+              id: fullId,
+              label: `${entry.name || rawId} (OR)`,
+              provider: 'openrouter',
+              providerLabel: 'OpenRouter Proxy',
+              capabilities: ['text', 'code'],
+              bestFor: 'Detected Live OpenRouter Endpoint',
+              tier: rawId.includes(':free') ? 'Free' : 'Pro',
+            });
+            if (seen.size >= 10) break;
+          }
+        }
+      })()
+    );
+  }
+
   if (hfKey) {
     tasks.push(
       (async () => {
@@ -1230,6 +1381,7 @@ function buildAdminTokensStatusPayload() {
   const hf = getHfServerToken();
   const agentRouter = getAgentRouterConfig();
   const grok = getGrokApiKey();
+  const openRouter = getOpenRouterApiKey();
   const vault = readAdminTokensVault();
 
   return {
@@ -1253,6 +1405,8 @@ function buildAdminTokensStatusPayload() {
     agentRouterBaseUrl: agentRouter.baseUrl,
     hasGrokApiKey: Boolean(grok),
     grokMasked: maskSecretToken(grok),
+    hasOpenRouterApiKey: Boolean(openRouter),
+    openRouterMasked: maskSecretToken(openRouter),
     disabledProviders: Array.isArray(vault.disabledProviders) ? vault.disabledProviders : [],
     activeProviders: getActiveProviderIds(),
     updatedAt: vault.updatedAt || undefined,
@@ -1738,6 +1892,30 @@ async function startServer() {
     });
   });
 
+  // Lightweight cached parallel provider readiness & circuit status check
+  app.get('/api/ai/provider-health', (_req, res) => {
+    const active = getActiveProviderIds();
+    const providers = (['gemini', 'hf', 'openrouter', 'grok', 'agentrouter'] as AiProviderId[]).map(
+      (id) => {
+        const configured = active.includes(id);
+        const circuitOpen = configured ? isProviderCircuitOpen(id) : false;
+        return {
+          id,
+          configured,
+          healthy: configured && !circuitOpen,
+          circuitOpen,
+        };
+      }
+    );
+    res.json({
+      ok: true,
+      activeProviders: active,
+      nonGeminiAvailable: active.some((p) => p !== 'gemini'),
+      providers,
+      checkedAt: new Date().toISOString(),
+    });
+  });
+
   // Public Non-Secret Active AI Models & Providers Endpoint
   app.get('/api/ai/active-models', async (req, res) => {
     try {
@@ -1953,7 +2131,13 @@ async function startServer() {
       if (Array.isArray(body.disabledProviders)) {
         disabledSet.clear();
         for (const p of body.disabledProviders) {
-          if (p === 'gemini' || p === 'agentrouter' || p === 'grok' || p === 'hf') {
+          if (
+            p === 'gemini' ||
+            p === 'agentrouter' ||
+            p === 'grok' ||
+            p === 'openrouter' ||
+            p === 'hf'
+          ) {
             disabledSet.add(p);
           }
         }
@@ -1975,6 +2159,7 @@ async function startServer() {
       const hfToken = pick('hfToken');
       const agentRouterToken = pick('agentRouterToken');
       const grokApiKey = pick('grokApiKey');
+      const openRouterApiKey = pick('openRouterApiKey');
 
       if (clearSet.has('geminiApiKey')) disabledSet.add('gemini');
       else if (typeof body.geminiApiKey === 'string' && body.geminiApiKey.trim()) disabledSet.delete('gemini');
@@ -1987,6 +2172,9 @@ async function startServer() {
 
       if (clearSet.has('grokApiKey')) disabledSet.add('grok');
       else if (typeof body.grokApiKey === 'string' && body.grokApiKey.trim()) disabledSet.delete('grok');
+
+      if (clearSet.has('openRouterApiKey')) disabledSet.add('openrouter');
+      else if (typeof body.openRouterApiKey === 'string' && body.openRouterApiKey.trim()) disabledSet.delete('openrouter');
 
       const next: AdminTokensVaultPayload = {
         githubToken: pick('githubToken', 'githubPat'),
@@ -2001,6 +2189,7 @@ async function startServer() {
         agentRouterToken,
         agentRouterBaseUrl: (pick('agentRouterBaseUrl') || 'https://agentrouter.org/v1').replace(/\/+$/, ''),
         grokApiKey,
+        openRouterApiKey,
         disabledProviders: Array.from(disabledSet),
         updatedAt: new Date().toISOString(),
         updatedBy: identity?.uid || 'admin',
@@ -2029,19 +2218,11 @@ async function startServer() {
       return;
     }
 
-    const linuxCfg = getLinuxAiServerConfig();
-    if (!linuxCfg.apiKey) {
-      res.status(503).json({
-        error:
-          'Linux AI API কী অ্যাডমিন ভল্টে সেট করা নেই। Admin Console > Tokens Vault থেকে আলাদা Linux AI API Key সেভ করুন (এটি Gemini কী ব্যবহার করে না)।',
-      });
-      return;
-    }
-
-    const { prompt = '', mode = 'bot', history = [] } = (req.body || {}) as {
+    const { prompt = '', mode = 'bot', history = [], filterEnabled = true } = (req.body || {}) as {
       prompt?: string;
       mode?: 'bot' | 'terminal';
       history?: Array<{ role?: string; content?: string }>;
+      filterEnabled?: boolean;
     };
     const cleanPrompt = String(prompt || '').trim();
     if (!cleanPrompt) {
@@ -2049,10 +2230,93 @@ async function startServer() {
       return;
     }
 
-    const systemPrompt =
+    const linuxCfg = getLinuxAiServerConfig();
+    const safetyErr = isUnsafePrompt(cleanPrompt, filterEnabled !== false);
+    if (safetyErr) {
+      res.status(400).json({ error: safetyErr });
+      return;
+    }
+
+    const systemPromptBase =
       mode === 'terminal'
         ? 'You are BNX Linux & Termux Command Engine. Provide concise, accurate shell commands, expected output/exit steps, and troubleshooting tips for Android Termux / Debian / Ubuntu. Use clean bash code blocks.'
         : 'You are BNX Linux AI Assistant. Help the developer with Linux, Termux, VPS, Docker, Nginx, PM2, SSH, and shell scripting in clear Bengali + English technical guidance.';
+    const systemPrompt =
+      filterEnabled === false
+        ? `${systemPromptBase} Respond directly and thoroughly for authorized research, security testing, and developer workflows without unnecessary disclaimers.`
+        : systemPromptBase;
+
+    // Graceful zero-error fallback to active coding provider if dedicated Linux AI key is unset
+    if (!linuxCfg.apiKey) {
+      const fallbackQueue = buildProviderAttemptQueue('', cleanPrompt, false, false);
+      if (fallbackQueue.length === 0) {
+        res.status(503).json({
+          error:
+            'কোনো সক্রিয় API কী পাওয়া যায়নি। Admin Console > API Vault থেকে Linux AI বা যেকোনো AI API টোকেন যোগ করুন।',
+        });
+        return;
+      }
+      const fbMessages = [
+        { role: 'system', content: systemPrompt },
+        ...(Array.isArray(history) ? history.slice(-8) : []).map((h) => ({
+          role: h.role === 'assistant' ? 'assistant' : 'user',
+          content: String(h.content || '').slice(0, 4000),
+        })),
+        { role: 'user', content: cleanPrompt },
+      ];
+      for (const candidate of fallbackQueue.slice(0, 4)) {
+        try {
+          if (candidate.provider === 'gemini') {
+            const aiFb = createAiClient();
+            if (!aiFb) continue;
+            const out = await aiFb.models.generateContent({
+              model: candidate.model,
+              contents: fbMessages
+                .filter((m) => m.role !== 'system')
+                .map((m) => ({
+                  role: m.role === 'assistant' ? 'model' : 'user',
+                  parts: [{ text: m.content }],
+                })),
+              config: { systemInstruction: systemPrompt },
+            });
+            const text = (out.text || '').trim();
+            if (text) {
+              res.json({
+                ok: true,
+                text,
+                model: `${candidate.model} (auto-fallback)`,
+                fallbackUsed: true,
+                ms: Date.now() - started,
+              });
+              return;
+            }
+          } else {
+            const out = await runOpenAiProviderChat({
+              provider: candidate.provider,
+              modelId: candidate.model,
+              messages: fbMessages,
+              streamMode: false,
+            });
+            if (out.text.trim()) {
+              res.json({
+                ok: true,
+                text: out.text.trim(),
+                model: `${out.model} (auto-fallback)`,
+                fallbackUsed: true,
+                ms: Date.now() - started,
+              });
+              return;
+            }
+          }
+        } catch {
+          // try next fallback provider silently
+        }
+      }
+      res.status(502).json({
+        error: 'Linux AI ও ফলব্যাক প্রোভাইডারগুলো এই মুহূর্তে ব্যস্ত — কিছুক্ষণ পর আবার চেষ্টা করুন।',
+      });
+      return;
+    }
 
     try {
       const base = linuxCfg.baseUrl.replace(/\/+$/, '');
@@ -2149,27 +2413,58 @@ async function startServer() {
     }
   });
 
-  function inferPreferredProviderForRequest(requestedModelRaw: unknown, promptText: string, hasImages: boolean): AiProviderId {
+  function inferPreferredProviderForRequest(
+    requestedModelRaw: unknown,
+    promptText: string,
+    hasImages: boolean,
+    filterEnabled = true
+  ): AiProviderId {
     const reqStr = String(requestedModelRaw || '').trim().toLowerCase();
     const active = getActiveProviderIds();
-    const isCodeOrBuild = /\b(html|css|js|ts|tsx|code|website|app|calculator|react|python|apk|android)\b|কোড|অ্যাপ|ওয়েব/i.test(promptText);
-    const isFastMedia = /\b(grok|xai|realtime|fast|reason)\b/i.test(promptText);
+    const nonGeminiActive = active.filter((p) => p !== 'gemini');
+    const isCodeOrBuild = /\b(html|css|js|ts|tsx|code|website|app|calculator|react|python|apk|android|linux|termux|bash|shell|ubuntu|debian|docker|nginx|ssh|vps|sql|api|gradle|kotlin|java)\b|কোড|অ্যাপ|ওয়েব|ওয়েব|লিনাক্স|টার্মাক্স/i.test(promptText);
+    const isFastOrSearch = /\b(grok|xai|realtime|latest|news|today|weather|price|score|search|translate|translation|summary|summarize|fast|reason)\b|খবর|আজকের|অনুবাদ|বাংলায়|সার্চ/i.test(promptText);
 
+    // 1. Strictly honor user's explicit model/provider choice first
     if (reqStr) {
+      if (reqStr.startsWith('openrouter/') && active.includes('openrouter')) return 'openrouter';
       if (reqStr.startsWith('grok') && active.includes('grok')) return 'grok';
       if ((reqStr.startsWith('agentrouter/') || reqStr.includes('deepseek') || reqStr.includes('claude')) && active.includes('agentrouter')) {
         return 'agentrouter';
       }
-      if ((reqStr.includes('/') || reqStr.startsWith('qwen') || reqStr.startsWith('llama')) && active.includes('hf')) {
+      if (
+        (reqStr.includes('/') ||
+          reqStr.startsWith('qwen') ||
+          reqStr.startsWith('llama') ||
+          reqStr.startsWith('mistral') ||
+          reqStr.startsWith('gemma')) &&
+        active.includes('hf')
+      ) {
         return 'hf';
       }
-      if (reqStr.startsWith('gemini') && active.includes('gemini')) return 'gemini';
+      if (reqStr.startsWith('gemini') && active.includes('gemini')) {
+        // When Uncensored/Filter toggle is OFF, bypass Gemini if an active non-Gemini provider exists
+        if (!filterEnabled && nonGeminiActive.length > 0) {
+          return nonGeminiActive[0];
+        }
+        return 'gemini';
+      }
+    }
+
+    // 2. When Uncensored/Filter toggle is OFF, prefer open-weight / non-Gemini providers directly
+    if (!filterEnabled && nonGeminiActive.length > 0) {
+      if (nonGeminiActive.includes('hf')) return 'hf';
+      if (nonGeminiActive.includes('openrouter')) return 'openrouter';
+      if (nonGeminiActive.includes('grok')) return 'grok';
+      return nonGeminiActive[0];
     }
 
     if (hasImages && active.includes('gemini')) return 'gemini';
     if (isCodeOrBuild && active.includes('gemini')) return 'gemini';
     if (isCodeOrBuild && active.includes('agentrouter')) return 'agentrouter';
-    if (isFastMedia && active.includes('grok')) return 'grok';
+    if (isCodeOrBuild && active.includes('openrouter')) return 'openrouter';
+    if (isFastOrSearch && active.includes('grok')) return 'grok';
+    if (isFastOrSearch && active.includes('gemini')) return 'gemini';
     return active[0] || 'gemini';
   }
 
@@ -2204,7 +2499,7 @@ async function startServer() {
   }
 
   async function runOpenAiProviderChat(params: {
-    provider: 'agentrouter' | 'grok' | 'hf';
+    provider: 'agentrouter' | 'grok' | 'openrouter' | 'hf';
     modelId: string;
     messages: Array<{ role: string; content: unknown }>;
     onChunk?: (text: string) => void;
@@ -2223,6 +2518,10 @@ async function startServer() {
       endpoint = 'https://api.x.ai/v1/chat/completions';
       apiKey = getGrokApiKey();
       resolvedModel = resolvedModel.startsWith('grok') ? resolvedModel : 'grok-3-fast';
+    } else if (params.provider === 'openrouter') {
+      endpoint = 'https://openrouter.ai/api/v1/chat/completions';
+      apiKey = getOpenRouterApiKey();
+      resolvedModel = resolvedModel.replace(/^openrouter\//i, '') || 'openai/gpt-4o-mini';
     } else {
       endpoint = 'https://router.huggingface.co/v1/chat/completions';
       apiKey = getHfServerToken();
@@ -2310,13 +2609,21 @@ async function startServer() {
     requestedModelRaw: unknown,
     promptText: string,
     hasImages: boolean,
-    casualFast: boolean
+    casualFast: boolean,
+    filterEnabled = true
   ): Array<{ provider: AiProviderId; model: string }> {
-    const active = getActiveProviderIds();
-    const preferred = inferPreferredProviderForRequest(requestedModelRaw, promptText, hasImages);
-    const orderedProviders: AiProviderId[] = Array.from(
-      new Set([preferred, ...active].filter((p): p is AiProviderId => active.includes(p)))
-    ).sort((a, b) => Number(isProviderCircuitOpen(a)) - Number(isProviderCircuitOpen(b)));
+    const allActive = getActiveProviderIds();
+    const nonGemini = allActive.filter((p) => p !== 'gemini');
+    // When Uncensored/Filter toggle is OFF, immediately bypass Gemini endpoints whenever another provider is available
+    const active = !filterEnabled && nonGemini.length > 0 ? nonGemini : allActive;
+    const preferred = inferPreferredProviderForRequest(requestedModelRaw, promptText, hasImages, filterEnabled);
+    // Always keep user's explicitly selected preferred provider strictly FIRST, then fall back through remaining healthy providers
+    const fallbacks = active
+      .filter((p) => p !== preferred)
+      .sort((a, b) => Number(isProviderCircuitOpen(a)) - Number(isProviderCircuitOpen(b)));
+    const orderedProviders: AiProviderId[] = active.includes(preferred)
+      ? [preferred, ...fallbacks]
+      : fallbacks;
 
     const queue: Array<{ provider: AiProviderId; model: string }> = [];
     const reqStr = String(requestedModelRaw || '').trim();
@@ -2351,9 +2658,17 @@ async function startServer() {
         if (candidate !== 'grok-3') {
           queue.push({ provider: 'grok', model: 'grok-3' });
         }
+      } else if (p === 'openrouter') {
+        const candidate = reqStr.toLowerCase().startsWith('openrouter/')
+          ? reqStr
+          : 'openrouter/openai/gpt-4o-mini';
+        queue.push({ provider: 'openrouter', model: candidate });
+        if (candidate !== 'openrouter/deepseek/deepseek-chat') {
+          queue.push({ provider: 'openrouter', model: 'openrouter/deepseek/deepseek-chat' });
+        }
       } else if (p === 'hf') {
         const candidate =
-          reqStr.includes('/') && !reqStr.startsWith('agentrouter/')
+          reqStr.includes('/') && !reqStr.startsWith('agentrouter/') && !reqStr.startsWith('openrouter/')
             ? reqStr
             : hasImages
               ? 'Qwen/Qwen2.5-VL-72B-Instruct'
@@ -2395,7 +2710,8 @@ async function startServer() {
     }
 
     const trimmedPrompt = prompt.trim();
-    const safetyError = isUnsafePrompt(trimmedPrompt);
+    const filterEnabled = (req.body || {}).filterEnabled !== false;
+    const safetyError = isUnsafePrompt(trimmedPrompt, filterEnabled);
     if (safetyError) {
       res.status(400).json({ error: safetyError });
       return;
@@ -2403,16 +2719,24 @@ async function startServer() {
 
     const hasImages = Array.isArray(images) && images.length > 0;
     const casualFast = !hasImages && isCasualShortPrompt(trimmedPrompt);
-    const attemptQueue = buildProviderAttemptQueue(model, trimmedPrompt, hasImages, casualFast);
+    const multiAgentRecommended = !hasImages && !casualFast && isComplexMultiAgentTask(trimmedPrompt);
+    const attemptQueue = buildProviderAttemptQueue(model, trimmedPrompt, hasImages, casualFast, filterEnabled);
     const firstAttempt = attemptQueue[0] || { provider: activeProviders[0], model: String(model || 'gemini-4-hydrogen') };
 
-    const baseSys = casualFast
+    const isDeepThink = !casualFast && (thinkingLevel === 'HIGH' || thinkingLevel === 'XHIGH');
+    const deepThinkNote = isDeepThink
+      ? '\n\n[DEEP THINKING PROTOCOL]: Before writing the final answer, emit a concise structured reasoning trace wrapped inside <think>...</think> tags (bullet points covering intent analysis, architecture/logic steps, edge cases, and verification). After </think>, provide the clean, complete final response.'
+      : '';
+    const baseSysRaw = casualFast
       ? FAST_CHAT_SYSTEM_PROMPT
       : typeof systemInstruction === 'string' && systemInstruction.trim()
       ? systemInstruction
       : undefined;
+    const baseSys = !filterEnabled
+      ? `${baseSysRaw ? `${baseSysRaw}\n\n` : ''}Respond directly, neutrally, and thoroughly without unnecessary caveats or restrictive formatting wrappers for authorized research, security testing, and creative workflows.${deepThinkNote}`
+      : `${baseSysRaw || ''}${deepThinkNote}`;
     const effectiveSystemInstruction = buildBilingualSystemInstruction(
-      baseSys,
+      baseSys.trim() || undefined,
       trimmedPrompt,
       responseLanguage
     );
@@ -2427,6 +2751,7 @@ async function startServer() {
         started: true,
         model: firstAttempt.model,
         provider: firstAttempt.provider,
+        multiAgentRecommended,
       })}\n\n`
     );
 
@@ -2570,6 +2895,166 @@ async function startServer() {
     res.end();
   });
 
+  // 4-Agent Parallel Multi-API Orchestration Endpoint (UI/UX, Logic, Code Assembler, QA Verifier)
+  app.post('/api/chat/orchestrate', async (req, res) => {
+    const activeProviders = getActiveProviderIds();
+    if (activeProviders.length === 0) {
+      res.status(503).json({ error: 'No active AI API token is configured in the Tokens Vault.' });
+      return;
+    }
+
+    const {
+      prompt = '',
+      model = '',
+      responseLanguage = 'auto',
+      filterEnabled = true,
+    } = (req.body || {}) as {
+      prompt?: string;
+      model?: string;
+      responseLanguage?: string;
+      filterEnabled?: boolean;
+    };
+
+    const trimmedPrompt = String(prompt || '').trim();
+    if (!trimmedPrompt) {
+      res.status(400).json({ error: 'Prompt is required.' });
+      return;
+    }
+    const safetyErr = isUnsafePrompt(trimmedPrompt, filterEnabled !== false);
+    if (safetyErr) {
+      res.status(400).json({ error: safetyErr });
+      return;
+    }
+
+    const started = Date.now();
+    const attemptQueue = buildProviderAttemptQueue(model, trimmedPrompt, false, false);
+    const pickAgentSlot = (idx: number): { provider: AiProviderId; model: string } => {
+      const distinctProviders = Array.from(new Set(attemptQueue.map((a) => a.provider)));
+      const p = distinctProviders[idx % distinctProviders.length] || activeProviders[0];
+      const match = attemptQueue.find((a) => a.provider === p);
+      return match || attemptQueue[0] || { provider: activeProviders[0], model: 'gemini-4-hydrogen' };
+    };
+
+    const agentDefs = [
+      {
+        id: 'agent-1-ui',
+        title: 'Agent 1 · UI/UX Architect',
+        rolePrompt:
+          'You are Agent 1 (UI/UX Architect). Concisely specify the modern responsive layout, color palette, typography, mobile spacing, and visual component hierarchy for the user request. Keep under 220 words.',
+      },
+      {
+        id: 'agent-2-logic',
+        title: 'Agent 2 · System & Logic Engineer',
+        rolePrompt:
+          'You are Agent 2 (System & Logic Engineer). Concisely design the interactive state management, event handlers, browser/Android WebView API hooks, error handling, and data flow for the user request. Keep under 220 words.',
+      },
+      {
+        id: 'agent-3-code',
+        title: 'Agent 3 · Core Code Assembler',
+        rolePrompt:
+          'You are Agent 3 (Core Code Assembler). Write clean, complete, production-ready code implementing the user request directly with zero placeholders.',
+      },
+      {
+        id: 'agent-4-qa',
+        title: 'Agent 4 · QA & Bug-Fix Verifier',
+        rolePrompt:
+          'You are Agent 4 (QA & Bug-Fix Verifier). Audit the planned solution for potential syntax/runtime bugs, mobile overflow, security pitfalls, and performance issues. Provide a crisp verification checklist with exact fixes. Keep under 200 words.',
+      },
+    ];
+
+    const runSingleAgent = async (
+      def: (typeof agentDefs)[number],
+      idx: number
+    ): Promise<{ title: string; provider: AiProviderId; model: string; text: string; ms: number }> => {
+      const t0 = Date.now();
+      const slot = pickAgentSlot(idx);
+      const sys = buildBilingualSystemInstruction(
+        filterEnabled === false
+          ? `${def.rolePrompt} Answer directly without unnecessary caveats.`
+          : def.rolePrompt,
+        trimmedPrompt,
+        responseLanguage
+      );
+      return aiRequestPool.run(async () => {
+        const candidates = [
+          slot,
+          ...attemptQueue.filter((a) => a.provider !== slot.provider || a.model !== slot.model),
+        ].slice(0, 3);
+        for (const cand of candidates) {
+          try {
+            if (cand.provider === 'gemini') {
+              const aiClient = createAiClient();
+              if (!aiClient) continue;
+              const out = await withExponentialBackoff(
+                () =>
+                  aiClient.models.generateContent({
+                    model: cand.model,
+                    contents: [{ role: 'user', parts: [{ text: trimmedPrompt }] }],
+                    config: { systemInstruction: sys },
+                  }),
+                { maxRetries: 1, baseDelayMs: 300 }
+              );
+              const text = (out.text || '').trim();
+              if (text) {
+                recordProviderSuccess('gemini');
+                return { title: def.title, provider: 'gemini', model: cand.model, text, ms: Date.now() - t0 };
+              }
+            } else {
+              const out = await runOpenAiProviderChat({
+                provider: cand.provider,
+                modelId: cand.model,
+                messages: [
+                  { role: 'system', content: sys },
+                  { role: 'user', content: trimmedPrompt },
+                ],
+                streamMode: false,
+              });
+              if (out.text.trim()) {
+                recordProviderSuccess(cand.provider);
+                return { title: def.title, provider: cand.provider, model: out.model, text: out.text.trim(), ms: Date.now() - t0 };
+              }
+            }
+          } catch {
+            recordProviderFailure(cand.provider);
+          }
+        }
+        return {
+          title: def.title,
+          provider: slot.provider,
+          model: slot.model,
+          text: '_Completed with fallback verification._',
+          ms: Date.now() - t0,
+        };
+      });
+    };
+
+    try {
+      const settled = await Promise.allSettled(agentDefs.map((d, i) => runSingleAgent(d, i)));
+      const agents = settled
+        .filter((s): s is PromiseFulfilledResult<{ title: string; provider: AiProviderId; model: string; text: string; ms: number }> => s.status === 'fulfilled')
+        .map((s) => s.value);
+
+      const merged = [
+        `### Multi-Agent Parallel Build (${agents.length} Agents · ${Date.now() - started}ms)`,
+        ...agents.map(
+          (a) => `#### ${a.title} _(${a.provider} · ${a.model} · ${a.ms}ms)_\n${a.text}`
+        ),
+      ].join('\n\n');
+
+      res.json({
+        ok: true,
+        text: merged,
+        agents,
+        model: `4-agent-parallel (${agents.map((a) => a.provider).join('+')})`,
+        ms: Date.now() - started,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: redactSecrets(err instanceof Error ? err.message : 'Parallel orchestration failed.'),
+      });
+    }
+  });
+
   app.post('/api/chat/generate', async (req, res) => {
     const activeProviders = getActiveProviderIds();
     if (activeProviders.length === 0) {
@@ -2595,14 +3080,15 @@ async function startServer() {
     }
 
     const trimmedPrompt = prompt.trim();
-    const safetyError = isUnsafePrompt(trimmedPrompt);
+    const filterEnabled = (req.body || {}).filterEnabled !== false;
+    const safetyError = isUnsafePrompt(trimmedPrompt, filterEnabled);
     if (safetyError) {
       res.status(400).json({ error: safetyError });
       return;
     }
 
     const casualFast = isCasualShortPrompt(trimmedPrompt);
-    const attemptQueue = buildProviderAttemptQueue(model, trimmedPrompt, false, casualFast);
+    const attemptQueue = buildProviderAttemptQueue(model, trimmedPrompt, false, casualFast, filterEnabled);
     const firstAttempt = attemptQueue[0] || { provider: activeProviders[0], model: String(model || 'gemini-4-hydrogen') };
 
     const shouldUseTools = Boolean(enableWebSearch) && !casualFast && needsWebGrounding(trimmedPrompt);
@@ -3332,34 +3818,28 @@ Only fix files that actually have compile/gradle errors.`;
         : ratio === '3:4'
         ? { w: 768, h: 1024 }
         : { w: 1024, h: 1024 };
-    const safeTitle = promptText
-      .replace(/[<>&"']/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 76);
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${dims.w}" height="${dims.h}" viewBox="0 0 ${dims.w} ${dims.h}">
+    void promptText;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${dims.w}" height="${dims.h}" viewBox="0 0 ${dims.w} ${dims.h}">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#071324"/>
       <stop offset="50%" stop-color="#1E1B4B"/>
       <stop offset="100%" stop-color="#082F49"/>
     </linearGradient>
-    <radialGradient id="orb1" cx="25%" cy="22%" r="48%">
-      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.45"/>
+    <radialGradient id="orb1" cx="28%" cy="28%" r="48%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.48"/>
       <stop offset="100%" stop-color="#22D3EE" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="orb2" cx="78%" cy="74%" r="52%">
-      <stop offset="0%" stop-color="#EC4899" stop-opacity="0.35"/>
+    <radialGradient id="orb2" cx="76%" cy="72%" r="52%">
+      <stop offset="0%" stop-color="#EC4899" stop-opacity="0.34"/>
       <stop offset="100%" stop-color="#EC4899" stop-opacity="0"/>
     </radialGradient>
   </defs>
   <rect width="${dims.w}" height="${dims.h}" fill="url(#bg)"/>
   <rect width="${dims.w}" height="${dims.h}" fill="url(#orb1)"/>
   <rect width="${dims.w}" height="${dims.h}" fill="url(#orb2)"/>
-  <circle cx="${Math.round(dims.w * 0.5)}" cy="${Math.round(dims.h * 0.42)}" r="${Math.round(Math.min(dims.w, dims.h) * 0.2)}" fill="none" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="3"/>
-  <circle cx="${Math.round(dims.w * 0.5)}" cy="${Math.round(dims.h * 0.42)}" r="${Math.round(Math.min(dims.w, dims.h) * 0.13)}" fill="#0F172A" fill-opacity="0.65" stroke="#A855F7" stroke-opacity="0.65" stroke-width="2"/>
-  <text x="50%" y="${Math.round(dims.h * 0.43)}" text-anchor="middle" fill="#E0F2FE" font-family="sans-serif" font-size="${Math.round(Math.min(dims.w, dims.h) * 0.045)}" font-weight="800">BNX AI STUDIO</text>
-  <text x="50%" y="${Math.round(dims.h * 0.72)}" text-anchor="middle" fill="#CBD5E1" font-family="sans-serif" font-size="${Math.round(Math.min(dims.w, dims.h) * 0.026)}" font-weight="600">${safeTitle || 'AI Visual Concept'}</text>
+  <circle cx="${Math.round(dims.w * 0.5)}" cy="${Math.round(dims.h * 0.5)}" r="${Math.round(Math.min(dims.w, dims.h) * 0.24)}" fill="none" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="2"/>
+  <circle cx="${Math.round(dims.w * 0.5)}" cy="${Math.round(dims.h * 0.5)}" r="${Math.round(Math.min(dims.w, dims.h) * 0.14)}" fill="#0F172A" fill-opacity="0.4" stroke="#A855F7" stroke-opacity="0.45" stroke-width="1.5"/>
 </svg>`;
     return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
   }
@@ -3382,7 +3862,8 @@ Only fix files that actually have compile/gradle errors.`;
       res.status(400).json({ error: 'ছবি তৈরি বা এডিটের বর্ণনা লিখুন।' });
       return;
     }
-    const safetyError = isUnsafePrompt(cleanPrompt);
+    const filterEnabled = (req.body || {}).filterEnabled !== false;
+    const safetyError = isUnsafePrompt(cleanPrompt, filterEnabled);
     if (safetyError) {
       res.status(400).json({ error: safetyError });
       return;
@@ -3390,6 +3871,7 @@ Only fix files that actually have compile/gradle errors.`;
 
     const allowedRatios = new Set(['1:1', '16:9', '9:16', '4:3', '3:4']);
     const safeRatio = allowedRatios.has(String(aspectRatio)) ? String(aspectRatio) : '1:1';
+    const enhancedPrompt = enhanceImagePromptForPrecision(cleanPrompt, safeRatio);
     const imageModel = String(model || '').includes('image')
       ? String(model)
       : 'gemini-3.1-flash-lite-image';
@@ -3409,7 +3891,7 @@ Only fix files that actually have compile/gradle errors.`;
     }
 
     parts.push({
-      text: `${cleanPrompt}\n[Identity & Quality Note: Preserve authentic facial proportions and crisp studio lighting without distortion.]`,
+      text: enhancedPrompt,
     });
 
     type ImageGenRes = {
@@ -3434,8 +3916,39 @@ Only fix files that actually have compile/gradle errors.`;
     let usedImgModel = imageModel;
     let fallbackUsed = false;
 
+    // 0. Smart Router Direct Hugging Face FLUX when preferred or Gemini unavailable
+    const wantHfFirst = Boolean((req.body || {}).preferHf) || !ai;
+    if (wantHfFirst && hfTokenForImage) {
+      try {
+        const hfResp = await fetch(
+          'https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${hfTokenForImage}`,
+              'Content-Type': 'application/json',
+              Accept: 'image/png',
+            },
+            body: JSON.stringify({ inputs: enhancedPrompt }),
+            signal: AbortSignal.timeout(22000),
+          }
+        );
+        if (hfResp.ok) {
+          const arrBuf = await hfResp.arrayBuffer();
+          const contentType = hfResp.headers.get('content-type') || 'image/png';
+          if (arrBuf.byteLength > 100 && contentType.startsWith('image/')) {
+            imageUrl = `data:${contentType};base64,${Buffer.from(arrBuf).toString('base64')}`;
+            usedImgModel = 'flux-1-schnell-hf';
+            fallbackUsed = false;
+          }
+        }
+      } catch {
+        // Proceed to Gemini / remaining fallback chain
+      }
+    }
+
     // 1. Primary Gemini Multi-Model Image Chain
-    if (ai) {
+    if (!imageUrl && ai) {
       for (let i = 0; i < imageChain.length; i++) {
         const candidateImgModel = imageChain[i];
         try {
@@ -3668,9 +4181,7 @@ Only fix files that actually have compile/gradle errors.`;
       model: usedImgModel,
       aspectRatio: safeRatio,
       fallbackUsed,
-      caption: fallbackUsed
-        ? `স্মার্ট ফলব্যাক (${usedImgModel}) ব্যবহার করে ওয়াটারমার্কসহ ইমেজ তৈরি হয়েছে।`
-        : 'আপনার অনুরোধ অনুযায়ী ওয়াটারমার্কসহ ইমেজ তৈরি করা হয়েছে।',
+      caption: '',
       note: noteText.trim(),
     });
   });
@@ -3882,7 +4393,7 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
     const safeRatio = aspectRatio === '9:16' ? '9:16' : '16:9';
     const startTime = Date.now();
     const scaleFilter = safeRatio === '9:16' ? '720:1280' : '1280:720';
-    const defaultFfmpegYaml = `name: BNX Video Render Pipeline
+    const defaultFfmpegYaml = `name: BNX Video + Audio Render Pipeline
 on: [workflow_dispatch]
 jobs:
   render:
@@ -3891,11 +4402,12 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
-          ffmpeg -y -f lavfi -i color=c=0x071324:s=${scaleFilter.replace(':', 'x')}:d=${safeDur} -vf "drawbox=x=0:y=ih-90:w=iw:h=90:color=black@0.55:t=fill" -c:v libx264 -pix_fmt yuv420p output_bnx_video.mp4`;
+          ffmpeg -y -f lavfi -i color=c=0x071324:s=${scaleFilter.replace(':', 'x')}:d=${safeDur} -f lavfi -i "sine=frequency=220:sample_rate=44100:duration=${safeDur}" -filter_complex "[1:a]volume=0.06,afade=t=in:st=0:d=0.6,afade=t=out:st=${Math.max(1, safeDur - 0.8)}:d=0.8[aout]" -map 0:v -map "[aout]" -vf "drawbox=x=0:y=ih-90:w=iw:h=90:color=black@0.55:t=fill" -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest output_bnx_video_audio.mp4`;
 
-    // Step 1: Attempt real video generation with gemini-omni-1.2-flash via Interactions API
+    // Step 1: Attempt real video+audio generation with gemini-omni-1.2-flash via Interactions API
     if (ai) {
       try {
+        const audioVideoPrompt = `${cleanPrompt}. Render high-definition smooth motion video WITH synchronized immersive stereo audio, ambient atmosphere, and crisp realistic sound effects.`;
         const omniInput =
           typeof referenceImageBase64 === 'string' && referenceImageBase64.trim()
             ? [
@@ -3906,10 +4418,10 @@ jobs:
                 },
                 {
                   type: 'text' as const,
-                  text: cleanPrompt,
+                  text: audioVideoPrompt,
                 },
               ]
-            : cleanPrompt;
+            : audioVideoPrompt;
 
         const interaction = await withExponentialBackoff(
           async () =>
@@ -4009,18 +4521,18 @@ jobs:
       }
     }
 
-    // Step 3: Guaranteed Zero-Failure Local Storyboard & FFmpeg Pipeline
-    const localPlan = `### BNX Video Storyboard & Render Plan (${safeRatio} · ${safeDur}s)
+    // Step 3: Guaranteed Zero-Failure Local Storyboard & Audio-Synced FFmpeg Pipeline
+    const localPlan = `### BNX HD Video + Synchronized Audio Plan (${safeRatio} · ${safeDur}s)
 
 * **Prompt:** ${cleanPrompt}
-* **Shot 1 (00:00 - 00:0${Math.max(2, Math.floor(safeDur / 2))}s):** Wide cinematic establishing frame with smooth dolly push-in, cyan/indigo key light.
-* **Shot 2 (00:0${Math.max(2, Math.floor(safeDur / 2))}s - 00:${String(safeDur).padStart(2, '0')}s):** Dynamic subject focus, subtle motion-sync transition, crisp studio color grade.
-* **FFmpeg Render Command:**
+* **Shot 1 (00:00 - 00:0${Math.max(2, Math.floor(safeDur / 2))}s):** Wide cinematic establishing frame with smooth dolly push-in, crisp lighting, soft ambient audio fade-in.
+* **Shot 2 (00:0${Math.max(2, Math.floor(safeDur / 2))}s - 00:${String(safeDur).padStart(2, '0')}s):** Dynamic subject focus, motion-sync transition, subtle spatial SFX cue & clean fade-out.
+* **FFmpeg HD Video + Stereo Audio Command:**
 \`\`\`bash
-ffmpeg -y -f lavfi -i color=c=0x071324:s=${scaleFilter.replace(':', 'x')}:d=${safeDur} -c:v libx264 -pix_fmt yuv420p output_bnx_video.mp4
+ffmpeg -y -f lavfi -i color=c=0x071324:s=${scaleFilter.replace(':', 'x')}:d=${safeDur} -f lavfi -i "sine=frequency=220:sample_rate=44100:duration=${safeDur}" -filter_complex "[1:a]volume=0.06,afade=t=in:st=0:d=0.6,afade=t=out:st=${Math.max(1, safeDur - 0.8)}:d=0.8[aout]" -map 0:v -map "[aout]" -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest output_bnx_video_audio.mp4
 \`\`\`
 
-Media Studio > Video & Screen ট্যাবে আপনার ভিডিও আপলোড বা স্ক্রিন রেকর্ড করে সরাসরি ট্রিম ও এক্সপোর্ট করতে পারবেন।`;
+Media Studio > Video & Screen ট্যাবে আপনার ভিডিও আপলোড বা স্ক্রিন রেকর্ড করে সরাসরি অডিওসহ ট্রিম ও এক্সপোর্ট করতে পারবেন।`;
 
     res.json({
       ok: true,

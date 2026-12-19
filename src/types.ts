@@ -18,7 +18,7 @@ export type AndroidTemplateStyle = 'compose' | 'webview';
 export type SavedProjectCategory = 'apps' | 'html' | 'photo';
 export type ProjectCategoryFilter = 'all' | SavedProjectCategory;
 
-export type AiProviderId = 'gemini' | 'agentrouter' | 'grok' | 'hf';
+export type AiProviderId = 'gemini' | 'agentrouter' | 'grok' | 'openrouter' | 'hf';
 
 export interface DetectedAiModel {
   id: string;
@@ -95,6 +95,7 @@ export interface ChatTurn {
   ms: number;
   failed: boolean;
   sources?: GroundingSource[];
+  isGeneratingImage?: boolean;
   generatedImageUrl?: string;
   generatedVideoUrl?: string;
   highSecurityNotice?: string;
@@ -198,6 +199,7 @@ export interface AdminTokensConfig {
   agentRouterToken?: string;
   agentRouterBaseUrl?: string;
   grokApiKey?: string;
+  openRouterApiKey?: string;
   disabledProviders?: AiProviderId[];
   updatedAt?: string;
   updatedBy?: string;
@@ -224,6 +226,8 @@ export interface AdminTokensStatus {
   agentRouterBaseUrl?: string;
   hasGrokApiKey?: boolean;
   grokMasked?: string;
+  hasOpenRouterApiKey?: boolean;
+  openRouterMasked?: string;
   disabledProviders?: AiProviderId[];
   activeProviders?: AiProviderId[];
   updatedAt?: string;
@@ -551,4 +555,5 @@ export interface StudioState {
   socialLinks?: SocialLinksConfig;
   otaUpdate?: OtaUpdateConfig;
   sycophancyEnabled?: boolean;
+  contentFilterEnabled?: boolean;
 }

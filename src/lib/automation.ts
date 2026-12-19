@@ -37,6 +37,7 @@ export interface BnxNativeBridge {
   openAccessibilitySettings?: () => void;
   requestOverlaySettings?: () => void;
   requestOverlayBubble?: () => string;
+  hideOverlayBubble?: () => void;
   startFloatingVoiceOverlay?: () => string;
   consumePendingSharePayload?: () => string;
   checkTermuxBridgeStatus?: () => string;

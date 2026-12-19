@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Bookmark,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -32,6 +33,7 @@ import {
 import type { ChatTurn, ThinkAnimation, WatermarkSettings } from '../types';
 import { bundleHtmlArtifacts, extractArtifactsFromMarkdown } from '../lib/artifacts';
 import { bakeWatermarkOnCanvas } from '../lib/watermark';
+import { ImageGenShimmerGrid } from './ImageGenShimmerGrid';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ProcessingCoreOrb } from './ProcessingCoreOrb';
 
@@ -103,6 +105,73 @@ async function saveBlobToDevice(blob: Blob, suggestedName: string, onToast: (m: 
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
   onToast(`ডাউনলোড শুরু হয়েছে: ${suggestedName}`);
 }
+
+function splitThinkingTrace(rawText: string): { thinking: string; answer: string; isThinkingOpen: boolean } {
+  if (!rawText) return { thinking: '', answer: '', isThinkingOpen: false };
+  const closedMatch = rawText.match(/<think>([\s\S]*?)<\/think>/i);
+  if (closedMatch) {
+    const thinking = closedMatch[1].trim();
+    const answer = rawText.replace(closedMatch[0], '').trim();
+    return { thinking, answer, isThinkingOpen: false };
+  }
+  const openIdx = rawText.search(/<think>/i);
+  if (openIdx >= 0) {
+    const thinking = rawText.slice(openIdx + 7).trim();
+    const answer = rawText.slice(0, openIdx).trim();
+    return { thinking, answer, isThinkingOpen: true };
+  }
+  return { thinking: '', answer: rawText, isThinkingOpen: false };
+}
+
+function formatProviderBadgeLabel(provider?: string): string {
+  switch ((provider || '').toLowerCase()) {
+    case 'hf':
+      return 'HUGGING FACE';
+    case 'openrouter':
+      return 'OPENROUTER';
+    case 'grok':
+      return 'GROK';
+    case 'agentrouter':
+      return 'AGENT ROUTER';
+    case 'gemini':
+      return 'GEMINI';
+    default:
+      return (provider || '').toUpperCase();
+  }
+}
+
+const ThinkingProcessBlock: React.FC<{
+  thinking: string;
+  streaming: boolean;
+  stillOpen: boolean;
+}> = ({ thinking, streaming, stillOpen }) => {
+  const [expanded, setExpanded] = useState(stillOpen || streaming);
+  if (!thinking) return null;
+  return (
+    <div className="mb-3 border-l-2 border-indigo-500/70 pl-3">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 py-1 text-left text-[11px] font-semibold text-indigo-600 transition hover:text-indigo-500 dark:text-indigo-300"
+      >
+        <span className="inline-flex items-center gap-1.5">
+          {stillOpen && streaming ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500" />
+          ) : (
+            <Layers className="h-3.5 w-3.5 text-indigo-500" />
+          )}
+          <span>{stillOpen && streaming ? 'Deep Thinking…' : 'Thought Process (Next-Level Reasoning)'}</span>
+        </span>
+        {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+      </button>
+      {expanded && (
+        <div className="mt-1 whitespace-pre-wrap pb-1.5 font-mono text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+          {thinking}
+        </div>
+      )}
+    </div>
+  );
+};
 
 const BuildPipelineTracker: React.FC<{
   turn: ChatTurn;
@@ -202,11 +271,11 @@ const BuildPipelineTracker: React.FC<{
       : 'সব ধাপ সম্পন্ন হয়েছে');
 
   return (
-    <div className="mb-3 overflow-hidden rounded-2xl border border-slate-200 bg-slate-50/90 dark:border-slate-800 dark:bg-slate-950/65">
+    <div className="mb-3 border-l-2 border-cyan-500/60 bg-transparent pl-3">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition hover:bg-slate-100/70 dark:hover:bg-slate-900/70"
+        className="flex w-full items-center justify-between gap-2 py-1.5 text-left text-xs transition hover:text-cyan-600 dark:hover:text-cyan-400"
       >
         <div className="flex min-w-0 items-center gap-2">
           {isActive ? (
@@ -224,7 +293,7 @@ const BuildPipelineTracker: React.FC<{
         </div>
       </button>
       {open && (
-        <div className="grid grid-cols-1 gap-1.5 border-t border-slate-200/80 px-3 py-2.5 sm:grid-cols-2 dark:border-slate-800/80">
+        <div className="grid grid-cols-1 gap-1.5 border-t border-slate-200/60 py-2 sm:grid-cols-2 dark:border-slate-800/70">
           {stageSteps.map((step) => (
             <div
               key={step.id}
@@ -380,7 +449,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const liveRepoCard =
     resolvedRepoSlug || latestApkTurn ? (
-      <div className="mb-1 rounded-2xl border border-indigo-500/35 bg-white/92 p-3 shadow-sm backdrop-blur-md dark:bg-slate-900/90">
+      <div className="mb-2 border-b border-slate-200/80 pb-3 dark:border-slate-800/80">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-500">
@@ -530,7 +599,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-3.5">
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-0.5">
       {liveRepoCard}
       {turns.map((turn) => (
         <ChatTurnCard
@@ -615,6 +684,20 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
     onShareGeneratedImage,
   }) => {
     const [sourcesOpen, setSourcesOpen] = useState(false);
+    const [copiedPrompt, setCopiedPrompt] = useState(false);
+    const [copiedResponse, setCopiedResponse] = useState(false);
+
+    const handleCopyPrompt = () => {
+      onCopy(turn.prompt);
+      setCopiedPrompt(true);
+      window.setTimeout(() => setCopiedPrompt(false), 1500);
+    };
+
+    const handleCopyResponse = () => {
+      onCopy(turn.response);
+      setCopiedResponse(true);
+      window.setTimeout(() => setCopiedResponse(false), 1500);
+    };
 
     const artifacts = useMemo(() => {
       if (turn.streaming && !turn.response) return [];
@@ -660,44 +743,76 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
         : turn.apkBuild?.elapsedSec || 0;
 
     return (
-      <div className={`flex flex-col gap-2.5 transition-all ${isVanishing ? 'bnx-vanishing' : ''}`}>
-            {/* User Bubble */}
-            <div className="self-end max-w-[88%] sm:max-w-[78%] rounded-[20px] rounded-br-md border border-cyan-400/35 bg-gradient-to-br from-sky-500/15 via-indigo-500/15 to-fuchsia-500/15 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 dark:text-slate-100">
-              <div className="whitespace-pre-wrap break-words">{turn.prompt}</div>
+      <div className={`flex flex-col gap-3 transition-all ${isVanishing ? 'bnx-vanishing' : ''}`}>
+            {/* User Prompt — Clean Flat Tonal Pill with One-Tap Copy */}
+            <div className="self-end max-w-[90%] sm:max-w-[78%]">
+              <div className="rounded-2xl rounded-br-sm bg-slate-200/80 px-4 py-2.5 text-[14px] leading-relaxed text-slate-900 dark:bg-slate-800/85 dark:text-slate-100">
+                <div className="whitespace-pre-wrap break-words">{turn.prompt}</div>
+              </div>
+              <div className="mt-1 flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleCopyPrompt}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-slate-400 transition hover:text-slate-700 dark:hover:text-slate-200"
+                  title="Copy prompt"
+                >
+                  {copiedPrompt ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-500" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      Copy
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
-            {/* AI Response Card */}
+            {/* AI Response — Clean Flat Margin-Free Full-Bleed Layout (DeepSeek / ChatGPT Style) */}
             <div
-              className={`cyber-card-glow rounded-[20px] rounded-bl-md border border-slate-200 bg-white/95 p-3.5 shadow-sm backdrop-blur-md dark:border-cyan-500/20 dark:bg-slate-900/90 sm:p-4 ${
-                turn.streaming ? 'bnx-scan-overlay' : ''
+              className={`border-b border-slate-200/70 pb-5 dark:border-slate-800/70 ${
+                turn.streaming
+                  ? 'border-l-2 border-l-cyan-500 pl-3 dark:border-l-cyan-400'
+                  : ''
               }`}
             >
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2 text-[11px] text-slate-500 dark:border-slate-800/80 dark:text-slate-400">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-semibold text-slate-800 dark:text-slate-100">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
                     {turn.profileName}
                   </span>
                   {turn.activeProvider && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono font-bold uppercase text-cyan-600 dark:text-cyan-400">
-                        {turn.activeProvider}
+                      <span className="rounded bg-cyan-500/12 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-cyan-600 dark:text-cyan-400">
+                        {formatProviderBadgeLabel(turn.activeProvider)}
                       </span>
                     </>
                   )}
                   <span aria-hidden="true">·</span>
-                  <span className="font-mono">{turn.model}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{turn.thinkingLevel}</span>
+                  <span className="font-mono text-[10px]">{turn.model}</span>
                   {turn.fallbackUsed && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="text-amber-600 dark:text-amber-400">Auto-Routed</span>
+                      <span className="text-amber-500">Auto-Routed</span>
                     </>
                   )}
                 </div>
-                <div className="font-mono tabular-nums">
-                  {turn.streaming ? 'Streaming…' : `${turn.ms} ms`}
+                <div className="flex items-center gap-2">
+                  {turn.streaming && (
+                    <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-cyan-500">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      Thinking
+                    </span>
+                  )}
+                  {!turn.streaming && turn.ms > 0 && (
+                    <span className="font-mono text-[10px] tabular-nums">
+                      {turn.ms} ms
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -708,27 +823,45 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
               />
 
               {turn.streaming && !turn.response ? (
-                <div className="space-y-2 py-2">
-                  <ProcessingCoreOrb
-                    size={48}
-                    variant={thinkStyle}
-                    label="Processing Core Active…"
-                  />
-                  <div className="flex justify-center">
-                    <span className="bnx-next-level-badge inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-fuchsia-500 px-2.5 py-0.5 font-mono text-[10px] font-extrabold tracking-wider text-white uppercase">
-                      Next Level
-                    </span>
+                turn.isGeneratingImage ? (
+                  <ImageGenShimmerGrid label="Generating high-definition image…" />
+                ) : (
+                  <div className="space-y-2 py-3">
+                    <ProcessingCoreOrb
+                      size={48}
+                      variant={thinkStyle}
+                      label="Processing Core Active…"
+                    />
+                    <div className="flex justify-center">
+                      <span className="bnx-next-level-badge inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-fuchsia-500 px-2.5 py-0.5 font-mono text-[10px] font-extrabold tracking-wider text-white uppercase">
+                        Next Level
+                      </span>
+                    </div>
                   </div>
-                </div>
-              ) : (
-                <MarkdownRenderer
-                  content={turn.response}
-                  isStreaming={turn.streaming}
-                  onPreviewHtml={onPreviewHtml}
-                  onCopy={onCopy}
-                  onSaveProject={() => onSaveTurn(turn)}
-                />
-              )}
+                )
+              ) : (() => {
+                const parsed = splitThinkingTrace(turn.response);
+                return (
+                  <>
+                    {parsed.thinking && (
+                      <ThinkingProcessBlock
+                        thinking={parsed.thinking}
+                        streaming={turn.streaming}
+                        stillOpen={parsed.isThinkingOpen}
+                      />
+                    )}
+                    {parsed.answer ? (
+                      <MarkdownRenderer
+                        content={parsed.answer}
+                        isStreaming={turn.streaming}
+                        onPreviewHtml={onPreviewHtml}
+                        onCopy={onCopy}
+                        onSaveProject={() => onSaveTurn(turn)}
+                      />
+                    ) : null}
+                  </>
+                );
+              })()}
 
               {/* Autonomous Agent Interactive Live UI Preview Banner */}
               {!turn.streaming && bundledHtml && (
@@ -753,35 +886,35 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                 </div>
               )}
 
-              {/* Generated Image Output */}
+              {/* Generated Image Output — Clean Borderless Inline Layer */}
               {!turn.streaming && turn.generatedImageUrl && (
-                <div className="mt-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="mt-2">
                   <img
                     src={turn.generatedImageUrl}
                     alt={turn.prompt}
-                    className="max-h-[380px] w-full rounded-xl object-contain bg-slate-950"
+                    className="max-h-[460px] w-auto max-w-full rounded-xl object-contain"
                   />
-                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                     <a
                       href={turn.generatedImageUrl}
                       download={`bnx_ai_${turn.id}.png`}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-3 text-xs font-bold text-white shadow-sm"
+                      className="inline-flex items-center gap-1 transition hover:text-cyan-600 dark:hover:text-cyan-400"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      Download Image
+                      Download
                     </a>
                     <button
                       type="button"
                       onClick={() => void onSaveGeneratedImage(turn)}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-cyan-600 px-3 text-xs font-bold text-white"
+                      className="inline-flex items-center gap-1 transition hover:text-cyan-600 dark:hover:text-cyan-400"
                     >
                       <FolderDown className="h-3.5 w-3.5" />
-                      Save Photo (Watermarked)
+                      Save
                     </button>
                     <button
                       type="button"
                       onClick={() => void onShareGeneratedImage(turn)}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 text-xs font-bold text-indigo-700 dark:text-indigo-300"
+                      className="inline-flex items-center gap-1 transition hover:text-cyan-600 dark:hover:text-cyan-400"
                     >
                       <Share2 className="h-3.5 w-3.5" />
                       Share
@@ -790,89 +923,75 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                       <button
                         type="button"
                         onClick={() => onDiscardMediaTurn(turn)}
-                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-bold text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-300"
+                        className="inline-flex items-center gap-1 text-rose-500/80 transition hover:text-rose-500"
                       >
-                        Discard (Vanish)
+                        Discard
                       </button>
                     )}
-                    <span className="bnx-next-level-badge ml-auto inline-flex items-center rounded-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-fuchsia-500 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-white">
-                      Next Level
-                    </span>
                   </div>
                 </div>
               )}
 
-              {/* Generated Video Output */}
+              {/* Generated Video Output — Clean Borderless Inline Layer */}
               {!turn.streaming && turn.generatedVideoUrl && (
-                <div className="mt-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="mt-2">
                   <video
                     src={turn.generatedVideoUrl}
                     controls
                     playsInline
                     className="max-h-[380px] w-full rounded-xl bg-black"
                   />
-                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                     <a
                       href={turn.generatedVideoUrl}
                       download={`bnx_ai_video_${turn.id}.mp4`}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-3 text-xs font-bold text-white shadow-sm"
+                      className="inline-flex items-center gap-1 transition hover:text-cyan-600 dark:hover:text-cyan-400"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      Download Video
+                      Download
                     </a>
                     {onDiscardMediaTurn && (
                       <button
                         type="button"
                         onClick={() => onDiscardMediaTurn(turn)}
-                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-bold text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-300"
+                        className="inline-flex items-center gap-1 text-rose-500/80 transition hover:text-rose-500"
                       >
-                        Discard (Vanish)
+                        Discard
                       </button>
                     )}
-                    <span className="bnx-next-level-badge ml-auto inline-flex items-center rounded-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-fuchsia-500 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-white">
-                      Next Level
-                    </span>
                   </div>
                 </div>
               )}
 
               {/* High-Level HTML Security Notice */}
               {!turn.streaming && turn.highSecurityNotice && (
-                <div className="mt-3 flex items-start gap-2.5 rounded-2xl border border-amber-500/45 bg-amber-500/12 p-3 text-xs text-amber-900 dark:text-amber-200">
+                <div className="mt-3 flex items-start gap-2.5 border-l-2 border-amber-500 py-1 pl-3 text-xs text-amber-800 dark:text-amber-200">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
-                  <div className="space-y-1 leading-relaxed">
+                  <div className="space-y-0.5 leading-relaxed">
                     <div className="font-bold">
-                      High-Level HTML Security Mode Active (BNX AI STUDIO Shield)
+                      High-Level HTML Security Mode Active
                     </div>
-                    <p>{turn.highSecurityNotice}</p>
+                    <p className="text-amber-700/90 dark:text-amber-200/85">{turn.highSecurityNotice}</p>
                   </div>
                 </div>
               )}
 
-              {/* Mode B: Universal App & Termux Automation Action Card (Glassmorphic) */}
+              {/* Mode B: Universal App & Termux Automation Action Block */}
               {!turn.streaming && turn.automationAction && (
                 <div
-                  className={`mt-3 rounded-2xl border p-3.5 backdrop-blur-md transition-all duration-200 ${
+                  className={`mt-3 border-l-2 py-1.5 pl-3 transition-all duration-200 ${
                     turn.automationAction.status === 'blocked'
-                      ? 'border-rose-500/30 bg-rose-500/[0.07] dark:bg-rose-950/35'
-                      : 'border-emerald-500/30 bg-white/80 dark:border-emerald-400/25 dark:bg-slate-900/75'
+                      ? 'border-rose-500'
+                      : 'border-emerald-500'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
-                      <span
-                        className={`flex h-7 w-7 items-center justify-center rounded-xl border ${
-                          turn.automationAction.status === 'blocked'
-                            ? 'border-rose-500/30 bg-rose-500/15 text-rose-500'
-                            : 'border-emerald-500/30 bg-emerald-500/15 text-emerald-500'
-                        }`}
-                      >
-                        {turn.automationAction.status === 'blocked' ? (
-                          <ShieldAlert className="h-3.5 w-3.5" />
-                        ) : (
-                          <Terminal className="h-3.5 w-3.5" />
-                        )}
-                      </span>
+                      {turn.automationAction.status === 'blocked' ? (
+                        <ShieldAlert className="h-3.5 w-3.5 text-rose-500" />
+                      ) : (
+                        <Terminal className="h-3.5 w-3.5 text-emerald-500" />
+                      )}
                       <span>
                         App Automation · {turn.automationAction.targetApp}
                       </span>
@@ -881,7 +1000,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                       {turn.automationAction.status}
                     </span>
                   </div>
-                  <div className="mt-2 rounded-xl border border-slate-200/80 bg-slate-950 px-3 py-2 font-mono text-[11px] text-cyan-300 dark:border-white/10">
+                  <div className="mt-1.5 overflow-x-auto rounded-lg bg-slate-950 px-3 py-2 font-mono text-[11px] text-cyan-300">
                     {turn.automationAction.command}
                   </div>
                   {turn.automationAction.blockedReason && (
@@ -890,12 +1009,12 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                     </p>
                   )}
                   {turn.automationAction.status !== 'blocked' && (
-                    <div className="mt-2.5 flex flex-wrap gap-2">
+                    <div className="mt-2 flex flex-wrap gap-3 text-xs font-semibold">
                       {onRunAutomationTurn && (
                         <button
                           type="button"
                           onClick={() => onRunAutomationTurn(turn)}
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white shadow-sm transition-all duration-200 hover:bg-emerald-500 active:scale-[0.98]"
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-bold text-white transition hover:bg-emerald-500 active:scale-[0.98]"
                         >
                           <Play className="h-3.5 w-3.5" />
                           Execute Automation
@@ -905,7 +1024,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                         <button
                           type="button"
                           onClick={() => onSaveMacroTurn(turn)}
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/80 px-3.5 text-xs font-bold text-slate-700 transition-all duration-200 hover:border-cyan-500/40 dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-200"
+                          className="inline-flex min-h-[34px] items-center gap-1.5 text-slate-600 transition hover:text-cyan-600 dark:text-slate-300 dark:hover:text-cyan-400"
                         >
                           <Bookmark className="h-3.5 w-3.5" />
                           Save Macro
@@ -916,46 +1035,49 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                 </div>
               )}
 
-              {/* Interactive Sources / References Drawer */}
+              {/* Clean Inline Sources / References Links (No Boxy Wrappers) */}
               {!turn.streaming && mergedSources.length > 0 && (
-                <div className="mt-3 rounded-2xl border border-cyan-500/25 bg-cyan-500/5 p-2.5">
+                <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-slate-200/70 pt-2 text-[11px] dark:border-slate-800/70">
                   <button
                     type="button"
                     onClick={() => setSourcesOpen((prev) => !prev)}
-                    className="flex min-h-[36px] w-full items-center justify-between gap-2 rounded-xl px-1.5 text-left text-[11px] font-bold text-cyan-700 transition hover:bg-cyan-500/10 dark:text-cyan-300"
+                    className="inline-flex items-center gap-1 font-semibold text-cyan-600 hover:underline dark:text-cyan-400"
                   >
-                    <span className="inline-flex items-center gap-1.5">
-                      <Globe className="h-3.5 w-3.5" />
-                      Sources / References ({mergedSources.length})
-                    </span>
+                    <Globe className="h-3 w-3" />
+                    Sources ({mergedSources.length})
                     {sourcesOpen ? (
-                      <ChevronUp className="h-3.5 w-3.5" />
+                      <ChevronUp className="h-3 w-3" />
                     ) : (
-                      <ChevronDown className="h-3.5 w-3.5" />
+                      <ChevronDown className="h-3 w-3" />
                     )}
                   </button>
-                  {sourcesOpen && (
-                    <div className="mt-2 flex flex-wrap gap-2 border-t border-cyan-500/15 pt-2">
-                      {mergedSources.map((src, idx) => (
-                        <a
-                          key={`${src.uri}-${idx}`}
-                          href={src.uri}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-cyan-500/30 bg-white/85 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition hover:border-cyan-500 dark:bg-slate-900/85 dark:text-slate-200"
-                        >
-                          <ExternalLink className="h-3 w-3 shrink-0 text-cyan-500" />
-                          <span className="max-w-[240px] truncate">{src.title || src.uri}</span>
-                        </a>
-                      ))}
-                    </div>
+                  {(sourcesOpen ? mergedSources : mergedSources.slice(0, 3)).map((src, idx) => (
+                    <a
+                      key={`${src.uri}-${idx}`}
+                      href={src.uri}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex max-w-[200px] items-center gap-1 truncate text-slate-600 underline decoration-slate-300 underline-offset-2 transition hover:text-cyan-600 dark:text-slate-300 dark:decoration-slate-600 dark:hover:text-cyan-400"
+                    >
+                      <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-70" />
+                      <span className="truncate">{src.title || src.uri}</span>
+                    </a>
+                  ))}
+                  {!sourcesOpen && mergedSources.length > 3 && (
+                    <button
+                      type="button"
+                      onClick={() => setSourcesOpen(true)}
+                      className="text-slate-400 hover:text-cyan-500"
+                    >
+                      +{mergedSources.length - 3} more
+                    </button>
                   )}
                 </div>
               )}
 
-              {/* Inline GitHub Actions APK Build & Direct Install Card (Glassmorphic) */}
+              {/* Inline GitHub Actions APK Build & Direct Install Card */}
               {!turn.streaming && (turn.apkBuild || isApkRelatedTurn(turn)) && (
-                <div className="mt-3 rounded-2xl border border-indigo-500/25 bg-white/80 p-3.5 backdrop-blur-md transition-all duration-200 dark:border-indigo-400/20 dark:bg-slate-900/75">
+                <div className="mt-3 rounded-2xl border border-indigo-400/45 bg-slate-50 p-3.5 transition-all duration-200 dark:border-indigo-400/35 dark:bg-[#0D1426]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
                       <span className="flex h-7 w-7 items-center justify-center rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-500">
@@ -1106,14 +1228,14 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
               )}
 
               {!turn.streaming && (
-                <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-2xl border border-slate-200/80 bg-white/70 p-1.5 backdrop-blur-md dark:border-white/10 dark:bg-slate-900/60">
+                <div className="mt-2.5 flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                   <button
                     type="button"
                     onClick={() => (isSpeaking ? onStopSpeak() : onSpeakTurn(turn))}
-                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1 text-xs font-semibold transition-all duration-200 ${
+                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 transition ${
                       isSpeaking
-                        ? 'border-amber-500/50 bg-amber-500/15 text-amber-600 dark:text-amber-300'
-                        : 'border-slate-200/80 bg-white/80 text-slate-700 hover:border-cyan-500/50 dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-200'
+                        ? 'text-amber-500'
+                        : 'hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800/70 dark:hover:text-white'
                     }`}
                   >
                     {isSpeaking ? (
@@ -1130,16 +1252,25 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                   </button>
                   <button
                     type="button"
-                    onClick={() => onCopy(turn.response)}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/80 px-3 py-1 text-xs font-semibold text-slate-700 transition-all duration-200 hover:border-cyan-500/50 dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-200"
+                    onClick={handleCopyResponse}
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 transition hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800/70 dark:hover:text-white"
                   >
-                    <Copy className="h-3.5 w-3.5" />
-                    Copy
+                    {copiedResponse ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-500" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        Copy
+                      </>
+                    )}
                   </button>
                   <button
                     type="button"
                     onClick={() => onSaveTurn(turn)}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/80 px-3 py-1 text-xs font-semibold text-slate-700 transition-all duration-200 hover:border-cyan-500/50 dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-200"
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 transition hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800/70 dark:hover:text-white"
                   >
                     <Bookmark className="h-3.5 w-3.5" />
                     Save
@@ -1148,7 +1279,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                     <button
                       type="button"
                       onClick={() => onSaveMusic(turn)}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-pink-500/35 bg-pink-500/10 px-3 py-1 text-xs font-semibold text-pink-600 transition-all duration-200 hover:bg-pink-500/20 dark:text-pink-300"
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-pink-500 transition hover:bg-pink-500/10"
                     >
                       <Music className="h-3.5 w-3.5" />
                       Music
@@ -1158,7 +1289,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                     <button
                       type="button"
                       onClick={() => onPreviewHtml(bundledHtml)}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3 py-1 text-xs font-semibold text-cyan-700 transition-all duration-200 hover:bg-cyan-500/20 dark:text-cyan-300"
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-cyan-600 transition hover:bg-cyan-500/10 dark:text-cyan-400"
                     >
                       <Eye className="h-3.5 w-3.5" />
                       Preview
@@ -1167,15 +1298,17 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                   <button
                     type="button"
                     onClick={() => onSendToApk(turn)}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-violet-500/35 bg-violet-500/10 px-3 py-1 text-xs font-semibold text-violet-700 transition-all duration-200 hover:bg-violet-500/20 dark:text-violet-300"
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-violet-600 transition hover:bg-violet-500/10 dark:text-violet-400"
                   >
                     <Smartphone className="h-3.5 w-3.5" />
-                    APK Studio
+                    APK
                   </button>
-                  <span className="ml-auto hidden items-center gap-1 pr-1.5 font-mono text-[11px] text-slate-400 tabular-nums sm:inline-flex">
-                    <Code2 className="h-3.5 w-3.5" />
-                    {artifacts.length > 0 ? `${artifacts.length} files` : 'Indexed'}
-                  </span>
+                  {artifacts.length > 0 && (
+                    <span className="ml-auto hidden items-center gap-1 font-mono text-[10px] text-slate-400 tabular-nums sm:inline-flex">
+                      <Code2 className="h-3 w-3" />
+                      {artifacts.length} files
+                    </span>
+                  )}
                 </div>
               )}
             </div>

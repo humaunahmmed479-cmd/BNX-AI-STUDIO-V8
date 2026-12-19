@@ -40,12 +40,18 @@ on:
         required: false
         default: '.'
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: \${{ github.ref }}
+          token: \${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -74,19 +80,38 @@ jobs:
             gradle assembleDebug --no-daemon --stacktrace
           fi
 
-      - name: Locate Built APK
+      - name: Locate Built APK & Copy to Project Root Folder
         id: find_apk
-        working-directory: \${{ github.event.inputs.app_dir || '.' }}
         run: |
-          APK_PATH=$(find . -path "*/outputs/apk/debug/*.apk" | head -n 1 | sed 's|^\\./||')
+          SEARCH_DIR="\${{ github.event.inputs.app_dir || '.' }}"
+          APK_PATH=$(find "$SEARCH_DIR" -path "*/outputs/apk/debug/*.apk" | head -n 1 | sed 's|^\\./||')
+          if [ -z "$APK_PATH" ]; then
+            echo "ERROR: No compiled APK found!"
+            exit 1
+          fi
           echo "apk_path=$APK_PATH" >> $GITHUB_OUTPUT
-          ls -lh "$APK_PATH"
+          cp -f "$APK_PATH" ./BNX-AI-STUDIO.apk
+          ls -lh "$APK_PATH" ./BNX-AI-STUDIO.apk
+
+      - name: Commit Compiled APK to Repository Root
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f BNX-AI-STUDIO.apk
+          if git diff --staged --quiet; then
+            echo "APK unchanged, skipping commit."
+          else
+            git commit -m "build: update root BNX-AI-STUDIO.apk [skip ci]"
+            git push origin HEAD || true
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: bnx-debug-apk
-          path: \${{ github.event.inputs.app_dir || '.' }}/\${{ steps.find_apk.outputs.apk_path }}
+          path: |
+            BNX-AI-STUDIO.apk
+            \${{ github.event.inputs.app_dir || '.' }}/\${{ steps.find_apk.outputs.apk_path }}
           retention-days: 30
 `;
 }
@@ -321,6 +346,7 @@ dependencies {
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
@@ -329,6 +355,9 @@ dependencies {
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
@@ -655,6 +684,14 @@ class AutomationBridge(private val context: Context) {
             put("ok", true)
             put("active", true)
         }.toString()
+    }
+
+    @JavascriptInterface
+    fun hideOverlayBubble() {
+        val svc = Intent(context, FloatingAiOverlayService::class.java).apply {
+            action = "BNX_ACTION_HIDE_OVERLAY"
+        }
+        context.stopService(svc)
     }
 
     @JavascriptInterface
@@ -1063,6 +1100,10 @@ class FloatingAiOverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "BNX_ACTION_HIDE_OVERLAY") {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         return START_STICKY
     }
 
@@ -1825,7 +1866,8 @@ fun MainStudioScreen(
                 if (!hasOverlay()) {
                     FilledTonalButton(onClick = requestOverlay) { Text("Allow Overlay", fontSize = 11.sp) }
                 } else {
-                    FilledTonalButton(onClick = startOverlayBubble) { Text("Orb Active", fontSize = 11.sp) }
+                    // Stealth Overlay: never auto-launch FloatingAiOverlayService after grant — trigger only on explicit tap
+                    FilledTonalButton(onClick = startOverlayBubble) { Text("Show Orb", fontSize = 11.sp) }
                 }
                 val bridge = remember { AutomationBridge(context) }
                 FilledTonalButton(onClick = { bridge.launchAccessibilitySettings() }) {

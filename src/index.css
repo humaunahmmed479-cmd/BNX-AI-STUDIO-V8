@@ -267,6 +267,68 @@
   animation: soundwavePulse 0.9s ease-in-out infinite;
 }
 
+/* [NEW PUBLISHED] DeepSeek-style live thinking/streaming solid border pulse */
+@keyframes deepseekBorderPulse {
+  0%,
+  100% {
+    border-color: rgba(34, 211, 238, 0.55);
+    box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.22), 0 8px 24px -10px rgba(34, 211, 238, 0.2);
+  }
+  50% {
+    border-color: rgba(99, 102, 241, 0.85);
+    box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.38), 0 8px 28px -8px rgba(168, 85, 247, 0.28);
+  }
+}
+
+.bnx-deepseek-streaming {
+  animation: deepseekBorderPulse 1.8s ease-in-out infinite;
+}
+
+/* [NEW PUBLISHED] Dotted-grid square canvas with radial shimmer/particle pulse for image generation */
+@keyframes dottedGridShift {
+  0% {
+    background-position: 0 0, 8px 8px;
+  }
+  100% {
+    background-position: 24px 24px, 32px 32px;
+  }
+}
+
+@keyframes radialPulseGlow {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.35;
+  }
+  50% {
+    transform: scale(1.18);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(0.75);
+    opacity: 0.35;
+  }
+}
+
+.bnx-dotted-shimmer-grid {
+  background-image:
+    radial-gradient(rgba(34, 211, 238, 0.36) 1.25px, transparent 1.25px),
+    radial-gradient(rgba(168, 85, 247, 0.24) 1px, transparent 1px);
+  background-size: 16px 16px, 16px 16px;
+  background-position: 0 0, 8px 8px;
+  animation: dottedGridShift 3.2s linear infinite;
+}
+
+.bnx-radial-pulse {
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(34, 211, 238, 0.32) 0%,
+    rgba(99, 102, 241, 0.2) 34%,
+    rgba(236, 72, 153, 0.08) 58%,
+    transparent 74%
+  );
+  animation: radialPulseGlow 2.4s ease-in-out infinite;
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -288,7 +350,10 @@
   .animate-wave-4,
   .animate-wave-5,
   .bnx-next-level-badge,
-  .bnx-soundwave-bar {
+  .bnx-soundwave-bar,
+  .bnx-deepseek-streaming,
+  .bnx-dotted-shimmer-grid,
+  .bnx-radial-pulse {
     animation: none !important;
   }
   .bnx-scan-overlay::before,

@@ -532,16 +532,27 @@ export function resolveTaskModel(state: StudioState, promptText: string): string
   if (/\b(image|photo|picture|poster|logo|artwork|draw|paint|edit\s+photo)\b|ছবি|ফটো|পোস্টার|লোগো/i.test(t)) {
     return state.taskModels?.image || 'gemini-3.1-flash-lite-image';
   }
+  const explicitModel = (state.selectedModel || '').trim();
+  const explicitLow = explicitModel.toLowerCase();
+  const isExplicitNonGemini =
+    Boolean(explicitModel) &&
+    !explicitLow.startsWith('gemini');
+
+  // Strictly respect user's explicitly selected non-Gemini provider (Hugging Face, OpenRouter, Grok, Agent Router)
+  if (isExplicitNonGemini) {
+    return explicitModel;
+  }
+
   if (/\b(apk|android|gradle|kotlin|compose)\b|এপিকে|অ্যান্ড্রয়েড/i.test(t)) {
-    return state.taskModels?.apk || state.selectedModel || 'gemini-4-neon';
+    return explicitModel || state.taskModels?.apk || 'gemini-4-neon';
   }
   if (/\b(html|css|js|ts|tsx|code|website|script|react|python|bug|fix|error)\b|কোড|ওয়েব|ওয়েব/i.test(t)) {
-    return state.taskModels?.coding || state.selectedModel || 'gemini-4-hydrogen';
+    return explicitModel || state.taskModels?.coding || 'gemini-4-hydrogen';
   }
   if (t.length <= 64 && !/https?:\/\//i.test(t)) {
-    return state.taskModels?.chat || 'gemini-3.5-flash-lite';
+    return explicitModel || state.taskModels?.chat || 'gemini-3.5-flash-lite';
   }
-  return state.selectedModel || state.taskModels?.coding || 'gemini-4-hydrogen';
+  return explicitModel || state.taskModels?.coding || 'gemini-4-hydrogen';
 }
 
 export function inferBuildTrack(promptText: string): 'fast' | 'deep' {
@@ -564,6 +575,7 @@ export function getProviderForModelId(
   const matched = activeModels?.find((m) => m.id === modelId);
   if (matched) return matched.provider;
   const low = String(modelId || '').toLowerCase();
+  if (low.startsWith('openrouter/')) return 'openrouter';
   if (low.startsWith('grok')) return 'grok';
   if (low.startsWith('agentrouter/') || low.includes('deepseek') || low.includes('claude')) {
     return 'agentrouter';
@@ -862,6 +874,7 @@ export function createDefaultState(): StudioState {
     socialLinks: { ...DEFAULT_SOCIAL_LINKS },
     otaUpdate: { ...DEFAULT_OTA_UPDATE },
     sycophancyEnabled: false,
+    contentFilterEnabled: true,
   };
 }
 
@@ -924,6 +937,7 @@ export function loadStudioState(): StudioState {
       ...(parsed.otaUpdate || {}),
     };
     if (typeof merged.sycophancyEnabled !== 'boolean') merged.sycophancyEnabled = false;
+    if (typeof merged.contentFilterEnabled !== 'boolean') merged.contentFilterEnabled = true;
     if (!merged.selectedModel) merged.selectedModel = 'gemini-4-hydrogen';
     if (!merged.bgTheme) merged.bgTheme = 'aurora';
     if (typeof merged.bgOpacity !== 'number') merged.bgOpacity = 0.45;
@@ -982,16 +996,61 @@ export function resolveEffectiveVoiceLang(
   return 'bn-BD';
 }
 
+const FORBIDDEN_LOCAL_SECRET_KEYS = new Set([
+  'geminiApiKey',
+  'grokApiKey',
+  'openRouterApiKey',
+  'agentRouterToken',
+  'hfToken',
+  'githubPat',
+  'githubToken',
+  'renderApiKey',
+  'netlifyToken',
+  'replitToken',
+  'replicateToken',
+  'linuxAiApiKey',
+]);
+
+function stripHeavyMediaUrl(url: string | undefined): string | undefined {
+  if (!url) return url;
+  // Preserve external https/http URLs; drop heavy inline base64 blobs from localStorage
+  if (url.startsWith('data:') && url.length > 24000) return undefined;
+  return url;
+}
+
+function buildZeroBloatSafeStoragePayload(state: StudioState): Record<string, unknown> {
+  const safeCopy: Record<string, unknown> = { ...(state as unknown as Record<string, unknown>) };
+  for (const key of FORBIDDEN_LOCAL_SECRET_KEYS) {
+    delete safeCopy[key];
+  }
+  safeCopy.turns = (state.turns || []).map((t) => ({
+    ...t,
+    generatedImageUrl: stripHeavyMediaUrl(t.generatedImageUrl),
+    generatedVideoUrl: stripHeavyMediaUrl(t.generatedVideoUrl),
+  }));
+  safeCopy.history = (state.history || []).map((h) => ({
+    ...h,
+    imageUrl: stripHeavyMediaUrl(h.imageUrl),
+  }));
+  safeCopy.bgPhotoData =
+    state.bgPhotoData && state.bgPhotoData.startsWith('data:') && state.bgPhotoData.length > 180000
+      ? ''
+      : state.bgPhotoData;
+  return safeCopy;
+}
+
 export function saveStudioState(state: StudioState): void {
+  const safePayload = buildZeroBloatSafeStoragePayload(state);
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(safePayload));
   } catch {
     try {
       const trimmed = {
-        ...state,
-        history: state.history.slice(0, 12),
-        musicHistory: state.musicHistory.slice(0, 20),
-        mails: state.mails.slice(0, 40),
+        ...safePayload,
+        turns: Array.isArray(safePayload.turns) ? safePayload.turns.slice(-20) : [],
+        history: Array.isArray(safePayload.history) ? safePayload.history.slice(0, 12) : [],
+        musicHistory: Array.isArray(safePayload.musicHistory) ? safePayload.musicHistory.slice(0, 20) : [],
+        mails: Array.isArray(safePayload.mails) ? safePayload.mails.slice(0, 40) : [],
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
     } catch {

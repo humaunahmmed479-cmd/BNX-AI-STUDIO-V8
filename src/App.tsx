@@ -7,6 +7,7 @@ import {
   FolderKanban,
   Github,
   Globe,
+  History,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -102,10 +103,19 @@ import {
 import { bakeWatermarkOnImageDataUrl } from './lib/watermark';
 import { sha256Hex } from './lib/crypto';
 import {
+  setIntegrityAdminBypass,
   subscribeIntegrityStatus,
   verifyAppIntegrity,
   type IntegrityStatus,
 } from './lib/integrity';
+import {
+  PERMISSIONS_ONBOARDED_KEY,
+  PermissionSetupGate,
+} from './components/PermissionSetupGate';
+import {
+  ChatHistoryDrawer,
+  type SavedChatSession,
+} from './components/ChatHistoryDrawer';
 import {
   addMailReplyToFirestore,
   adminAddTransactionToFirestore,
@@ -249,18 +259,23 @@ function isDirectImagePrompt(text: string): boolean {
     !clean ||
     isVideoGenPrompt(clean) ||
     isApkBuildPrompt(clean) ||
-    /\b(html|css|js|ts|tsx|code|website|web\s*app|react|script|python|java|kotlin)\b|কোড|ওয়েবসাইট|ওয়েব/i.test(
+    /\b(html|css|js|ts|tsx|code|website|web\s*app|react|script|python|java|kotlin|linux|termux|bash|docker|sql|api)\b|কোড|ওয়েবসাইট|ওয়েব|টার্মাক্স|লিনাক্স/i.test(
       clean
     )
   ) {
     return false;
   }
   return (
-    /\b(generate|create|make|draw|paint|design|render|illustrate)\s+(?:me\s+)?(?:an?\s+|some\s+)?(?:ai\s+|hd\s+|4k\s+|realistic\s+)?(?:image|photo|picture|pic|poster|logo|avatar|wallpaper|illustration|portrait|artwork)\b/i.test(
+    /\b(generate|create|make|draw|paint|design|render|illustrate|sketch|imagine|show\s+me)\s+(?:me\s+)?(?:an?\s+|some\s+|the\s+)?(?:ai\s+|hd\s+|4k\s+|8k\s+|realistic\s+|cinematic\s+|anime\s+|cyberpunk\s+|cute\s+|modern\s+|minimal(?:ist)?\s+)?(?:image|photo|picture|pic|poster|logo|avatar|wallpaper|illustration|portrait|artwork|icon|banner|thumbnail|drawing)\b/i.test(
       clean
     ) ||
-    /\b(?:image|photo|picture|pic|poster|logo|artwork)\s+of\b/i.test(clean) ||
-    /(?:একটি|একটা)?\s*(?:ছবি|ফটো|পোস্টার|লোগো|আর্ট)\s*(?:তৈরি|আঁক|বানা|দাও|কর)/i.test(clean)
+    /\b(?:image|photo|picture|pic|poster|logo|wallpaper|portrait|artwork|banner|illustration|drawing)\s+(?:of|for|about|showing)\b/i.test(
+      clean
+    ) ||
+    /^(?:draw|paint|sketch)\s+\S+/i.test(clean) ||
+    /(?:একটি|একটা)?\s*(?:ছবি|ফটো|পোস্টার|লোগো|আর্ট|ওয়ালপেপার|ওয়ালপেপার|ড্রয়িং)\s*(?:তৈরি|আঁক|বানা|দাও|কর|দেখাও)/i.test(
+      clean
+    )
   );
 }
 
@@ -364,6 +379,13 @@ export default function App() {
   const deviceId = useMemo(() => getOrCreateDeviceId(), []);
   const [state, setState] = useState<StudioState>(() => loadStudioState());
   const [splashDone, setSplashDone] = useState(false);
+  const [permissionsOnboarded, setPermissionsOnboarded] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(PERMISSIONS_ONBOARDED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [prompt, setPrompt] = useState('');
   const [composerImages, setComposerImages] = useState<ImageAttachment[]>([]);
   const [composerDragOver, setComposerDragOver] = useState(false);
@@ -412,6 +434,18 @@ export default function App() {
   const [activeProviders, setActiveProviders] = useState<ActiveProvidersSummary | null>(null);
   const [termuxBarOpen, setTermuxBarOpen] = useState(false);
   const [apkVaultOpen, setApkVaultOpen] = useState(false);
+  const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [chatSessions, setChatSessions] = useState<SavedChatSession[]>(() => {
+    try {
+      const raw = localStorage.getItem('bnx_chat_sessions_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed) ? (parsed as SavedChatSession[]).slice(0, 40) : [];
+    } catch {
+      return [];
+    }
+  });
   const [vanishingTurnIds, setVanishingTurnIds] = useState<Set<string>>(() => new Set());
   const [pendingMediaPrompt, setPendingMediaPrompt] = useState<{
     kind: 'photo' | 'video';
@@ -737,6 +771,56 @@ export default function App() {
     return () => window.clearTimeout(id);
   }, []);
 
+  // Auto-save active chat conversation to lightweight Chat History (strip heavy data URLs)
+  useEffect(() => {
+    const completed = state.turns.filter((t) => !t.streaming);
+    if (completed.length === 0) return;
+    const timer = window.setTimeout(() => {
+      const sanitizedTurns: ChatTurn[] = state.turns.slice(-40).map((t) => ({
+        ...t,
+        generatedImageUrl:
+          t.generatedImageUrl && t.generatedImageUrl.length > 24000
+            ? undefined
+            : t.generatedImageUrl,
+        generatedVideoUrl:
+          t.generatedVideoUrl && t.generatedVideoUrl.startsWith('data:')
+            ? undefined
+            : t.generatedVideoUrl,
+      }));
+      const sessionId = activeSessionId || `sess_${state.turns[0]?.id || Date.now()}`;
+      if (!activeSessionId) setActiveSessionId(sessionId);
+      const firstPrompt = (state.turns[0]?.prompt || 'New Chat').trim();
+      const title = firstPrompt.length > 48 ? `${firstPrompt.slice(0, 48)}…` : firstPrompt;
+      const lastResp = (completed[completed.length - 1]?.response || '').trim();
+      const preview = lastResp
+        ? lastResp.replace(/```[\s\S]*?```/g, '[code]').replace(/\s+/g, ' ').slice(0, 80)
+        : completed[completed.length - 1]?.generatedImageUrl
+        ? 'Generated image'
+        : `${state.turns.length} message(s)`;
+
+      setChatSessions((prev) => {
+        const existing = prev.find((s) => s.id === sessionId);
+        const updated: SavedChatSession = {
+          id: sessionId,
+          title: existing?.title || title,
+          pinned: existing?.pinned || false,
+          updatedAt: Date.now(),
+          turnCount: state.turns.length,
+          preview,
+          turns: sanitizedTurns,
+        };
+        const next = [updated, ...prev.filter((s) => s.id !== sessionId)].slice(0, 40);
+        try {
+          localStorage.setItem('bnx_chat_sessions_v1', JSON.stringify(next));
+        } catch {
+          // ignore storage quota overflow
+        }
+        return next;
+      });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [activeSessionId, state.turns]);
+
   useEffect(() => {
     if (!state.ambientColorShift) return;
     const id = window.setInterval(() => {
@@ -879,6 +963,9 @@ export default function App() {
 
   useEffect(() => {
     purgeExpiredTempMedia();
+    const ttlCleanupTimer = window.setInterval(() => {
+      purgeExpiredTempMedia();
+    }, 30 * 60 * 1000);
     setIntegrityReport(verifyAppIntegrity());
     const unsubIntegrity = subscribeIntegrityStatus((rep) => {
       setIntegrityReport(rep);
@@ -914,6 +1001,7 @@ export default function App() {
     const timersMap = apkPollTimersRef.current;
     return () => {
       unsubIntegrity();
+      window.clearInterval(ttlCleanupTimer);
       Object.values(timersMap).forEach((tid) => window.clearInterval(tid));
       micWantedRef.current = false;
       if (micRestartTimerRef.current) window.clearTimeout(micRestartTimerRef.current);
@@ -1061,6 +1149,10 @@ export default function App() {
     Boolean(currentUserRecord) &&
     (ADMIN_UIDS.includes(currentUserRecord!.uid) ||
       currentUserRecord!.email.toLowerCase() === OWNER_EMAIL.toLowerCase());
+  const isAdminUidSession =
+    isAdmin ||
+    Boolean(firebaseUid && ADMIN_UIDS.includes(firebaseUid)) ||
+    Boolean(state.sessionUser && ADMIN_UIDS.includes(state.sessionUser.uid));
   const isPro = isProActiveForUser(currentUserRecord) || isAdmin;
   const userFeatures: UserFeatureAccess = {
     ...DEFAULT_FEATURE_ACCESS,
@@ -1075,6 +1167,12 @@ export default function App() {
     (!isAdmin && state.bannedDevices.some((b) => b.deviceId === deviceId));
   const canAccessLinuxAi =
     isAdmin || (Boolean(userFeatures.developer) && Boolean(userFeatures.linuxAi) && !currentUserBanned);
+
+  // Immediately disable & bypass all integrity, DOM tampering, and external script checks for Admin UID
+  useEffect(() => {
+    const nextStatus = setIntegrityAdminBypass(isAdminUidSession);
+    setIntegrityReport(nextStatus);
+  }, [isAdminUidSession]);
 
   useEffect(() => {
     if (state.view === 'linux' && !canAccessLinuxAi) {
@@ -1119,6 +1217,9 @@ export default function App() {
       const emailLower = userObj.email.toLowerCase();
       const shouldBeAdmin =
         ADMIN_UIDS.includes(userObj.uid) || emailLower === OWNER_EMAIL.toLowerCase();
+      if (shouldBeAdmin) {
+        setIntegrityAdminBypass(true);
+      }
       const existing = prev.users.find(
         (u) => u.uid === userObj.uid || u.email.toLowerCase() === emailLower
       );
@@ -1349,12 +1450,12 @@ export default function App() {
   }, [firebaseAuthReady, firebaseUid, isAdmin]);
 
   const handleGoogleLogin = async () => {
-    if (!integrityReport.ok) {
-      throw new Error('অ্যাপের সিকিউরিটি ইন্টিগ্রিটি যাচাই ব্যর্থ হয়েছে — লগইন ব্লক করা হয়েছে।');
-    }
     const fbUser = await signInWithGooglePopup();
     const emailLower = (fbUser.email || '').toLowerCase();
     const displayName = fbUser.displayName || emailLower.split('@')[0] || 'Creator';
+    if (ADMIN_UIDS.includes(fbUser.uid) || emailLower === OWNER_EMAIL.toLowerCase()) {
+      setIntegrityReport(setIntegrityAdminBypass(true));
+    }
     syncLoggedInUser({ uid: fbUser.uid, email: emailLower, displayName }, state.remember);
     showToast(`স্বাগতম, ${displayName}`);
   };
@@ -1771,15 +1872,15 @@ export default function App() {
     email: string,
     password: string
   ) => {
-    if (!integrityReport.ok) {
-      throw new Error('অ্যাপ ইন্টিগ্রিটি ট্যাম্পারিং শনাক্ত হয়েছে — লগইন বন্ধ।');
-    }
     const passHash = await sha256Hex(password);
     const existingAcc = state.localAccounts[email];
     const uid =
       email === OWNER_EMAIL.toLowerCase()
         ? ADMIN_UIDS[1]
         : existingAcc?.uid || `loc_${Date.now()}`;
+    if (ADMIN_UIDS.includes(uid) || email === OWNER_EMAIL.toLowerCase()) {
+      setIntegrityReport(setIntegrityAdminBypass(true));
+    }
     const displayName = existingAcc?.displayName || email.split('@')[0] || 'Creator';
 
     if (mode === 'register') {
@@ -2386,7 +2487,7 @@ export default function App() {
 
   const handleSend = async (overridePrompt?: string, overrideImages?: ImageAttachment[]) => {
     if (busy || !currentUserRecord) return;
-    if (!integrityReport.ok) {
+    if (!isAdmin && !integrityReport.ok) {
       showToast('অ্যাপ সিকিউরিটি ইন্টিগ্রিটি ট্যাম্পারিং শনাক্ত হয়েছে।');
       return;
     }
@@ -2708,6 +2809,7 @@ export default function App() {
             profileName: 'Photo Studio AI',
             thinkingLevel: 'MEDIUM',
             streaming: true,
+            isGeneratingImage: true,
             ms: 0,
             failed: false,
           },
@@ -2716,18 +2818,26 @@ export default function App() {
 
       const t0 = performance.now();
       try {
+        const preferHf =
+          getProviderForModelId(state.selectedModel || imageModel, activeModels) === 'hf' ||
+          Boolean(
+            activeProviders?.activeProviders?.includes('hf') &&
+              !activeProviders?.activeProviders?.includes('gemini')
+          );
         const res = await fetch('/api/ai/generate-image', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: text, aspectRatio: '1:1', model: imageModel }),
+          body: JSON.stringify({
+            prompt: text,
+            aspectRatio: '1:1',
+            model: imageModel,
+            preferHf,
+            filterEnabled: state.contentFilterEnabled !== false,
+          }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-        const stampedImageUrl = await bakeWatermarkOnImageDataUrl(
-          data.imageUrl,
-          state.watermark,
-          currentUserRecord.uid
-        );
+        const cleanImageUrl = data.imageUrl;
         registerTempMedia({
           id: turnId,
           kind: 'photo',
@@ -2744,9 +2854,10 @@ export default function App() {
                   ...t,
                   streaming: false,
                   ms,
-                  response: data.caption || 'আপনার অনুরোধ অনুযায়ী ওয়াটারমার্কসহ ইমেজ তৈরি করা হয়েছে।',
-                  generatedImageUrl: stampedImageUrl,
+                  response: data.caption || '',
+                  generatedImageUrl: cleanImageUrl,
                   model: data.model || imageModel,
+                  activeProvider: String(data.model || '').includes('hf') ? 'hf' : 'gemini',
                   fallbackUsed: Boolean(data.fallbackUsed),
                 }
               : t
@@ -2849,7 +2960,71 @@ export default function App() {
         ? `You are BNX AI STUDIO Superfast Assistant. Reply concisely, naturally, and strictly in English ONLY.${sycophancySuffix}`
         : `তুমি BNX AI STUDIO-র সুপারফাস্ট সহকারী। সংক্ষিপ্ত, স্বাভাবিক ও সরাসরি বাংলায় উত্তর দাও।${sycophancySuffix}`;
 
+    const filterEnabled = state.contentFilterEnabled !== false;
+    const shouldRunMultiAgent =
+      !hasCustomImages &&
+      !isShortCasual &&
+      /\b(4[- ]?agent|multi[- ]?agent|parallel agent|full[- ]?stack web app|multi[- ]?feature html5|complete android webview|complex video workflow|saas dashboard)\b/i.test(
+        text
+      ) &&
+      text.length >= 36;
+
     try {
+      if (shouldRunMultiAgent) {
+        setState((prev) => ({
+          ...prev,
+          turns: prev.turns.map((t) =>
+            t.id === turnId
+              ? {
+                  ...t,
+                  profileName: '4-Agent Parallel',
+                  response:
+                    '_Running 4 parallel agents (UI/UX Architect, Logic Engineer, Code Assembler, QA Verifier)..._',
+                }
+              : t
+          ),
+        }));
+        const orchRes = await fetch('/api/chat/orchestrate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: text,
+            model: activeModel,
+            responseLanguage: state.voiceLanguage,
+            filterEnabled,
+          }),
+        });
+        const orchData = (await orchRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          text?: string;
+          model?: string;
+          ms?: number;
+          error?: string;
+        };
+        if (orchRes.ok && orchData.text) {
+          accumulated = orchData.text;
+          resolvedModel = orchData.model || '4-agent-parallel';
+          finalMs = orchData.ms || Math.round(performance.now() - t0);
+          setState((prev) => ({
+            ...prev,
+            turns: prev.turns.map((t) =>
+              t.id === turnId
+                ? {
+                    ...t,
+                    response: accumulated,
+                    model: resolvedModel,
+                    profileName: '4-Agent Parallel',
+                    ms: finalMs,
+                    streaming: false,
+                  }
+                : t
+            ),
+          }));
+          setBusy(false);
+          return;
+        }
+      }
+
       const response = await fetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2857,6 +3032,7 @@ export default function App() {
           prompt: text,
           history: priorTurns,
           responseLanguage: state.voiceLanguage,
+          filterEnabled,
           systemInstruction: isShortCasual
             ? casualSys
             : `${activeProfile.sys || UNIFIED_STUDIO_SYSTEM_PROMPT}\n\n[User PROJECT_NOTES.md context]:\n${state.projectNotes.slice(0, 1200)}${activeProjectPromptContext}${sycophancySuffix}`,
@@ -2903,6 +3079,24 @@ export default function App() {
           try {
             const payload = JSON.parse(trimmed.slice(5).trim());
             if (payload.error) throw new Error(payload.error);
+            if (payload.started) {
+              if (typeof payload.model === 'string') resolvedModel = payload.model;
+              if (typeof payload.provider === 'string') {
+                resolvedProvider = payload.provider as AiProviderId;
+              }
+              setState((prev) => ({
+                ...prev,
+                turns: prev.turns.map((t) =>
+                  t.id === turnId
+                    ? {
+                        ...t,
+                        model: resolvedModel,
+                        activeProvider: resolvedProvider,
+                      }
+                    : t
+                ),
+              }));
+            }
             if (payload.text) {
               accumulated += payload.text;
               if (!rafPendingRef.current) {
@@ -3381,10 +3575,44 @@ export default function App() {
       if (!ok) return;
     }
 
+    // Pre-warm audio hardware with real-time echo cancellation & noise suppression when supported
+    try {
+      if (navigator.mediaDevices?.getUserMedia) {
+        const probeStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+        probeStream.getTracks().forEach((tr) => tr.stop());
+      }
+    } catch {
+      // Allow Web Speech API or native bridge to attempt capture if getUserMedia probe is restricted
+    }
+
     native?.configureVoiceAudioFocus?.(true);
     micWantedRef.current = true;
     setIsListening(true);
     setInterimSpeech('');
+
+    // Smart bilingual (bn-BD + en-US + Banglish) punctuation & noise cleanup
+    const cleanBilingualTranscript = (raw: string): string => {
+      const cleaned = raw
+        .replace(/\s+/g, ' ')
+        .replace(/\b(um+|uh+|ah+)\b/gi, '')
+        .replace(/\s+([,।.?!])/g, '$1')
+        .trim();
+      if (!cleaned) return '';
+      const hasBengali = /[\u0980-\u09FF]/.test(cleaned);
+      if (hasBengali && !/[।.?!]$/.test(cleaned) && cleaned.split(' ').length >= 5) {
+        return `${cleaned}।`;
+      }
+      if (!hasBengali && !/[.?!]$/.test(cleaned) && cleaned.split(' ').length >= 5) {
+        return `${cleaned}.`;
+      }
+      return cleaned;
+    };
 
     const pickBestTranscript = (item: SpeechRecognitionResultItem | undefined): string => {
       if (!item) return '';
@@ -3399,7 +3627,26 @@ export default function App() {
           bestText = alt.transcript;
         }
       }
+      // Noise gate: discard extremely low-confidence stray final chunks (< 0.25) when confidence is reported
+      if (item.isFinal && bestScore > 0 && bestScore < 0.25 && bestText.trim().length <= 3) {
+        return '';
+      }
       return bestText;
+    };
+
+    let livePauseTimer: number | null = null;
+    let pendingLiveSpeech = '';
+    const flushPendingLiveSpeech = () => {
+      if (livePauseTimer) {
+        window.clearTimeout(livePauseTimer);
+        livePauseTimer = null;
+      }
+      const ready = cleanBilingualTranscript(pendingLiveSpeech);
+      pendingLiveSpeech = '';
+      if (ready && liveVoiceChatRef.current && !busyRef.current) {
+        setInterimSpeech('');
+        void handleSendRef.current(ready);
+      }
     };
 
     const startInstance = () => {
@@ -3435,15 +3682,22 @@ export default function App() {
         }
         if (finalText.trim()) {
           if (liveVoiceChatRef.current) {
-            setInterimSpeech('');
-            if (!busyRef.current) {
-              void handleSendRef.current(finalText.trim());
-            }
+            pendingLiveSpeech = `${pendingLiveSpeech} ${finalText.trim()}`.trim();
+            setInterimSpeech(pendingLiveSpeech);
+            if (livePauseTimer) window.clearTimeout(livePauseTimer);
+            livePauseTimer = window.setTimeout(flushPendingLiveSpeech, 850);
           } else {
-            setPrompt((prev) => `${prev ? `${prev} ` : ''}${finalText.trim()}`);
+            const polished = cleanBilingualTranscript(finalText);
+            if (polished) {
+              setPrompt((prev) => `${prev ? `${prev} ` : ''}${polished}`);
+            }
           }
         }
-        setInterimSpeech(interim.trim());
+        if (interim.trim()) {
+          setInterimSpeech(
+            pendingLiveSpeech ? `${pendingLiveSpeech} ${interim.trim()}` : interim.trim()
+          );
+        }
       };
 
       rec.onerror = (ev) => {
@@ -3453,6 +3707,7 @@ export default function App() {
           errCode === 'service-not-allowed' ||
           errCode === 'audio-capture'
         ) {
+          if (livePauseTimer) window.clearTimeout(livePauseTimer);
           micWantedRef.current = false;
           setIsListening(false);
           setInterimSpeech('');
@@ -3460,13 +3715,16 @@ export default function App() {
           showToast(
             errCode === 'audio-capture'
               ? 'কোনো কার্যকর মাইক্রোফোন পাওয়া যায়নি।'
-              : 'মাইক্রোফোন পারমিশন ব্লক আছে — ব্রাউজার থেকে অনুমতি দিন।'
+              : 'মাইক্রোফোন পারমিশন ব্লক আছে — ব্রাউজার বা Android App Settings থেকে অনুমতি দিন।'
           );
         }
         // For 'no-speech' / 'aborted' / 'network', let onend seamlessly restart while micWantedRef is true
       };
 
       rec.onend = () => {
+        if (pendingLiveSpeech.trim() && liveVoiceChatRef.current) {
+          flushPendingLiveSpeech();
+        }
         setInterimSpeech('');
         if (!micWantedRef.current) {
           speechRecRef.current = null;
@@ -3740,8 +3998,36 @@ export default function App() {
     return <SplashScreen onDone={() => setSplashDone(true)} />;
   }
 
-  // Client Build Integrity & Anti-Tamper Security Lockout
-  if (!integrityReport.ok) {
+  // Pre-launch Android permissions gate (Stealth Overlay: granting permission NEVER auto-shows the floating overlay)
+  if (!permissionsOnboarded) {
+    return (
+      <PermissionSetupGate
+        initialPermissions={
+          state.automationPermissions || {
+            accessibility: false,
+            overlay: false,
+            intentLauncher: true,
+          }
+        }
+        notificationPermission={notifPerm}
+        micPermission={micPerm}
+        onUpdatePermissions={(automationPermissions) =>
+          setState((prev) => ({
+            ...prev,
+            overlayEnabled: false,
+            floatingBubbleOpen: false,
+            automationPermissions,
+          }))
+        }
+        onRequestNotifications={() => void handleRequestNotifications()}
+        onRequestMic={() => void handleRequestMicAccess()}
+        onContinue={() => setPermissionsOnboarded(true)}
+      />
+    );
+  }
+
+  // Client Build Integrity & Anti-Tamper Security Lockout (STRICTLY bypassed for Admin UID and Login screen so Admin is never locked out)
+  if (currentUserRecord && !isAdmin && !integrityReport.ok) {
     return (
       <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-[#050811] p-5 text-slate-100">
         <div className="w-full max-w-md space-y-4 rounded-3xl border border-rose-500/50 bg-slate-900/95 p-6 text-center shadow-[0_0_60px_rgba(244,63,94,0.28)]">
@@ -4081,7 +4367,7 @@ export default function App() {
   };
 
   return (
-    <div className="fixed inset-0 flex flex-col bg-slate-50 text-slate-900 transition-colors dark:bg-[#070B14] dark:text-slate-100">
+    <div className="fixed inset-0 flex flex-col overflow-x-hidden bg-slate-50 text-slate-900 transition-colors dark:bg-[#070B14] dark:text-slate-100">
       {customBgImage && (
         <div
           className="pointer-events-none fixed inset-0 z-0 bg-cover bg-center transition-opacity duration-700"
@@ -4113,7 +4399,8 @@ export default function App() {
         />
       )}
 
-      {/* Top App Bar */}
+      {/* Top App Bar — Hidden completely in Linux AI mode so terminal sits unobstructed */}
+      {state.view !== 'linux' && (
       <header
         className="relative z-20 flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200/80 bg-white/85 px-2.5 py-2 backdrop-blur-xl transition-colors duration-[1800ms] dark:border-slate-800/80 dark:text-white sm:flex-nowrap sm:gap-2 sm:px-4"
         style={
@@ -4125,9 +4412,20 @@ export default function App() {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            onClick={() => setChatHistoryOpen(true)}
+            title="Chat History"
+            aria-label="Open Chat History"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 text-slate-700 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 sm:h-9 sm:w-9"
+          >
+            <History className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               if (busy) return showToast('বর্তমান উত্তর শেষ হওয়া পর্যন্ত অপেক্ষা করুন।');
               setActiveResumedProject(null);
+              setActiveSessionId(null);
               setState((prev) => ({ ...prev, turns: [], view: 'chat' }));
             }}
             title="নতুন চ্যাট"
@@ -4236,9 +4534,10 @@ export default function App() {
           </button>
         </div>
       </header>
+      )}
 
-      {/* Thin Active Provider & Model Strip Directly Beneath Brand Header */}
-      {(() => {
+      {/* Thin Active Provider & Model Strip Directly Beneath Brand Header (Hidden in Linux AI Mode) */}
+      {state.view !== 'linux' && (() => {
         const effectiveModelId = state.selectedModel || activeModels[0]?.id || 'gemini-4-hydrogen';
         const effectiveProvId = getProviderForModelId(effectiveModelId, activeModels);
         const provLabel =
@@ -4246,6 +4545,8 @@ export default function App() {
             ? 'Agent Router'
             : effectiveProvId === 'grok'
             ? 'Grok (xAI)'
+            : effectiveProvId === 'openrouter'
+            ? 'OpenRouter'
             : effectiveProvId === 'hf'
             ? 'Hugging Face'
             : 'Gemini';
@@ -4334,7 +4635,7 @@ export default function App() {
         onNotify={showToast}
       />
 
-      {state.announcement.trim() && (
+      {state.view !== 'linux' && state.announcement.trim() && (
         <div className="relative z-10 border-b border-cyan-500/20 bg-gradient-to-r from-cyan-500/10 via-indigo-500/10 to-pink-500/10 px-4 py-1.5 text-center text-xs font-medium text-slate-700 dark:text-slate-200">
           {state.announcement}
         </div>
@@ -4549,6 +4850,7 @@ export default function App() {
             <LinuxAiView
               canAccess={canAccessLinuxAi}
               isAdmin={isAdmin}
+              filterEnabled={state.contentFilterEnabled !== false}
               onBack={() => setState((prev) => ({ ...prev, view: 'chat' }))}
             />
           </React.Suspense>
@@ -4556,8 +4858,26 @@ export default function App() {
       </main>
 
       {/* Clean Elevated Floating Composer + Active Project Banner + Plus Menu + Microphone Wave */}
+      {state.view === 'chat' && busy && !isListening && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[102px] z-20 mx-auto flex w-full max-w-4xl justify-center px-3">
+          <div className="flex items-center gap-2.5 rounded-full border border-cyan-500/45 bg-[#080E1E] px-4 py-2 text-xs font-semibold text-white shadow-[0_0_24px_rgba(34,211,238,0.22)]">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+            <span>Generating live response…</span>
+            <span className="bnx-next-level-badge inline-flex items-center rounded-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-fuchsia-500 px-2 py-0.5 font-mono text-[9px] font-extrabold tracking-wider text-white uppercase">
+              Next Level
+            </span>
+          </div>
+        </div>
+      )}
       {state.view === 'chat' && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-[96px] z-20 mx-auto w-full max-w-4xl px-3 pb-[env(safe-area-inset-bottom)] sm:px-4">
+        <div
+          aria-hidden={busy && !isListening}
+          className={`pointer-events-none fixed inset-x-0 bottom-[96px] z-20 mx-auto w-full max-w-4xl px-3 pb-[env(safe-area-inset-bottom)] transition-all duration-300 ease-out sm:px-4 ${
+            busy && !isListening
+              ? 'invisible translate-y-24 opacity-0'
+              : 'visible translate-y-0 opacity-100'
+          }`}
+        >
           {activeResumedProject && (
             <div className="pointer-events-auto mb-2 flex items-center justify-between gap-2 rounded-2xl border border-cyan-500/40 bg-slate-950/90 px-3 py-1.5 text-[11px] text-cyan-200 shadow-lg backdrop-blur-md">
               <div className="min-w-0 truncate">
@@ -4744,24 +5064,27 @@ export default function App() {
                   if (nextOverlay) {
                     native?.requestOverlayBubble?.();
                     native?.startFloatingVoiceOverlay?.();
+                  } else {
+                    native?.hideOverlayBubble?.();
                   }
                   setState((prev) => ({
                     ...prev,
                     overlayEnabled: nextOverlay,
+                    floatingBubbleOpen: nextOverlay,
                     automationPermissions: {
                       ...(prev.automationPermissions || {
                         accessibility: false,
                         overlay: false,
                         intentLauncher: true,
                       }),
-                      overlay: nextOverlay,
+                      overlay: nextOverlay || Boolean(prev.automationPermissions?.overlay),
                     },
                   }));
                   setActionMenuOpen(false);
                   showToast(
                     nextOverlay
                       ? 'Display Over Other Apps ও Floating Voice Orb চালু হয়েছে'
-                      : 'Display Over Other Apps বন্ধ হয়েছে'
+                      : 'Floating Overlay ব্যাকগ্রাউন্ডে হাইড করা হয়েছে'
                   );
                 }}
                 className={`mt-1 flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-bold transition ${
@@ -4931,6 +5254,39 @@ export default function App() {
                   </span>
                 </button>
               )}
+
+              {/* Global Uncensored / Content Filter Toggle directly below Linux AI */}
+              <button
+                type="button"
+                onClick={() => {
+                  const nextFilter = !(state.contentFilterEnabled !== false);
+                  setState((prev) => ({ ...prev, contentFilterEnabled: nextFilter }));
+                  showToast(
+                    nextFilter
+                      ? 'Content Filter ON — সাধারণ নিরাপদ ফিল্টার সক্রিয়'
+                      : 'Uncensored Mode Active — ক্লায়েন্ট প্রম্পট ফিল্টার বন্ধ (রিসার্চ ও ক্রিয়েটিভ মোড)'
+                  );
+                }}
+                className={`mt-1 flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
+                  state.contentFilterEnabled === false
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Shield className={`h-4 w-4 ${state.contentFilterEnabled === false ? 'text-amber-500' : 'text-cyan-500'}`} />
+                  <span>Uncensored / Filter</span>
+                </span>
+                <span
+                  className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-extrabold ${
+                    state.contentFilterEnabled === false
+                      ? 'bg-amber-500 text-white'
+                      : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {state.contentFilterEnabled === false ? 'OFF · RAW' : 'ON'}
+                </span>
+              </button>
             </div>
           )}
 
@@ -5154,7 +5510,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Floating Pill Bottom Navigation */}
+      {/* Floating Pill Bottom Navigation — Hidden in Linux AI Mode */}
+      {state.view !== 'linux' && (
       <PillNavbar
         activeView={state.view}
         speed={state.speed}
@@ -5176,6 +5533,7 @@ export default function App() {
         onToggleSpeedMenu={() => setSpeedMenuOpen((v) => !v)}
         onSelectSpeed={handleSelectSpeed}
       />
+      )}
 
       {/* Saved Project Attachment Picker Modal (from Composer +) */}
       {projectPickerOpen && (
@@ -5472,7 +5830,18 @@ export default function App() {
           onSetBgUrl={(bgUrl) => setState((prev) => ({ ...prev, bgUrl }))}
           onSetBgPhotoData={(bgPhotoData) => setState((prev) => ({ ...prev, bgPhotoData }))}
           onSetBgOpacity={(bgOpacity) => setState((prev) => ({ ...prev, bgOpacity }))}
-          onSetSelectedModel={(selectedModel) => setState((prev) => ({ ...prev, selectedModel }))}
+          onSetSelectedModel={(selectedModel) =>
+            setState((prev) => ({
+              ...prev,
+              selectedModel,
+              taskModels: {
+                ...prev.taskModels,
+                chat: selectedModel,
+                coding: selectedModel,
+                apk: selectedModel,
+              },
+            }))
+          }
           onSetThink={(think) => setState((prev) => ({ ...prev, think }))}
           onSetBar={(bar) => setState((prev) => ({ ...prev, bar }))}
           onSetVoiceLanguage={(voiceLanguage) => setState((prev) => ({ ...prev, voiceLanguage }))}
@@ -5516,12 +5885,18 @@ export default function App() {
             if (nextOverlay) {
               native?.requestOverlayBubble?.();
               native?.startFloatingVoiceOverlay?.();
+            } else {
+              native?.hideOverlayBubble?.();
             }
-            setState((prev) => ({ ...prev, overlayEnabled: nextOverlay }));
+            setState((prev) => ({
+              ...prev,
+              overlayEnabled: nextOverlay,
+              floatingBubbleOpen: nextOverlay,
+            }));
             showToast(
               nextOverlay
                 ? 'Display Over Apps (Quick Floating Orb) চালু হয়েছে'
-                : 'Display Over Apps বাবল বন্ধ হয়েছে'
+                : 'Floating Overlay ব্যাকগ্রাউন্ডে হাইড করা হয়েছে'
             );
           }}
           onUpdateAutomationPermissions={(automationPermissions: AutomationPermissionsState) =>
@@ -5746,6 +6121,61 @@ export default function App() {
           />
         </React.Suspense>
       )}
+
+      {/* Searchable Chat History Drawer */}
+      <ChatHistoryDrawer
+        open={chatHistoryOpen}
+        sessions={chatSessions}
+        activeSessionId={activeSessionId}
+        onClose={() => setChatHistoryOpen(false)}
+        onNewChat={() => {
+          if (busy) return showToast('বর্তমান উত্তর শেষ হওয়া পর্যন্ত অপেক্ষা করুন।');
+          setActiveResumedProject(null);
+          setActiveSessionId(null);
+          setState((prev) => ({ ...prev, turns: [], view: 'chat' }));
+        }}
+        onSelectSession={(session) => {
+          if (busy) return showToast('বর্তমান উত্তর শেষ হওয়া পর্যন্ত অপেক্ষা করুন।');
+          setActiveSessionId(session.id);
+          setActiveResumedProject(null);
+          setState((prev) => ({ ...prev, turns: session.turns, view: 'chat' }));
+        }}
+        onTogglePin={(sessionId) => {
+          setChatSessions((prev) => {
+            const next = prev.map((s) =>
+              s.id === sessionId ? { ...s, pinned: !s.pinned } : s
+            );
+            try {
+              localStorage.setItem('bnx_chat_sessions_v1', JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            return next;
+          });
+        }}
+        onDeleteSession={(sessionId) => {
+          setChatSessions((prev) => {
+            const next = prev.filter((s) => s.id !== sessionId);
+            try {
+              localStorage.setItem('bnx_chat_sessions_v1', JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            return next;
+          });
+          if (activeSessionId === sessionId) setActiveSessionId(null);
+        }}
+        onClearAll={() => {
+          setChatSessions([]);
+          setActiveSessionId(null);
+          try {
+            localStorage.removeItem('bnx_chat_sessions_v1');
+          } catch {
+            // ignore
+          }
+          showToast('Chat history cleared');
+        }}
+      />
 
       {/* [NEW PUBLISHED] Smart Media Keep/Download vs Discard (Invisible Vanish) Modal */}
       {pendingMediaPrompt && (

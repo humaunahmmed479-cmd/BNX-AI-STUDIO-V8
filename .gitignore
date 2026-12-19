@@ -7,4 +7,5 @@ coverage/
 .env*
 !.env.example
 !*.apk
+!BNX-AI-STUDIO.apk
 .bnx_data/
