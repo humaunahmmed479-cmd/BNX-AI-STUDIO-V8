@@ -269,12 +269,15 @@ function isDirectImagePrompt(text: string): boolean {
     /\b(generate|create|make|draw|paint|design|render|illustrate|sketch|imagine|show\s+me|flux)\s+(?:me\s+)?(?:an?\s+|some\s+|the\s+)?(?:ai\s+|hd\s+|4k\s+|8k\s+|ultra\s+|realistic\s+|cinematic\s+|anime\s+|cyberpunk\s+|neon\s+|cute\s+|modern\s+|minimal(?:ist)?\s+)?(?:image|photo|picture|pic|poster|logo|avatar|wallpaper|illustration|portrait|artwork|icon|banner|thumbnail|drawing|art)\b/i.test(
       clean
     ) ||
-    /\b(?:image|photo|picture|pic|poster|logo|wallpaper|portrait|artwork|banner|illustration|drawing)\s+(?:of|for|about|showing|with|in)\b/i.test(
+    /\b(?:image|photo|picture|pic|poster|logo|wallpaper|portrait|artwork|banner|illustration|drawing|ai\s+art)\s*(?::|of|for|about|showing|with|in)\b/i.test(
       clean
     ) ||
-    /^(?:draw|paint|sketch|flux)\s+\S+/i.test(clean) ||
-    /\b(wallpaper|portrait|cyberpunk\s+art|neon\s+logo)\b/i.test(clean) ||
-    /(?:একটি|একটা)?\s*(?:ছবি|ফটো|পোস্টার|লোগো|আর্ট|ওয়ালপেপার|ওয়ালপেপার|ড্রয়িং|chobi|photo)\s*(?:তৈরি|আঁক|বানা|দাও|কর|দেখাও|banaw|dao)/i.test(
+    /^(?:draw|paint|sketch|flux|imagine)\s+\S+/i.test(clean) ||
+    /\b(wallpaper|portrait|cyberpunk\s+art|neon\s+logo|photorealistic\s+\w+)\b/i.test(clean) ||
+    /(?:একটি|একটা)?\s*(?:সুন্দর\s*)?(?:ছবি|ফটো|পোস্টার|লোগো|আর্ট|ওয়ালপেপার|ওয়ালপেপার|ড্রয়িং|chobi|photo)\s*(?:তৈরি|আঁক|বানা|দাও|কর|দেখাও|banaw|dao)?$/i.test(
+      clean
+    ) ||
+    /(?:ছবি|ফটো|পোস্টার|লোগো|আর্ট|ওয়ালপেপার|ওয়ালপেপার|ড্রয়িং|chobi|photo)\s*(?:তৈরি|আঁক|বানা|দাও|কর|দেখাও|banaw|dao)/i.test(
       clean
     )
   );
@@ -441,7 +444,7 @@ export default function App() {
     }
     const id = window.setInterval(() => {
       setRouterCycleIdx((prev) => prev + 1);
-    }, 900);
+    }, 650);
     return () => window.clearInterval(id);
   }, [busy]);
   const [activeProviders, setActiveProviders] = useState<ActiveProvidersSummary | null>(null);
@@ -3129,7 +3132,7 @@ export default function App() {
           try {
             const payload = JSON.parse(trimmed.slice(5).trim());
             if (payload.error) throw new Error(payload.error);
-            if (payload.started) {
+            if (payload.started || payload.switching) {
               if (typeof payload.model === 'string') resolvedModel = payload.model;
               if (typeof payload.provider === 'string') {
                 resolvedProvider = payload.provider as AiProviderId;
@@ -3142,6 +3145,7 @@ export default function App() {
                         ...t,
                         model: resolvedModel,
                         activeProvider: resolvedProvider,
+                        fallbackUsed: payload.switching ? true : t.fallbackUsed,
                       }
                     : t
                 ),
@@ -3755,7 +3759,7 @@ export default function App() {
             pendingLiveSpeech = `${pendingLiveSpeech} ${finalText.trim()}`.trim();
             setInterimSpeech(pendingLiveSpeech);
             if (livePauseTimer) window.clearTimeout(livePauseTimer);
-            livePauseTimer = window.setTimeout(flushPendingLiveSpeech, 500);
+            livePauseTimer = window.setTimeout(flushPendingLiveSpeech, 400);
           } else {
             const polished = cleanBilingualTranscript(finalText);
             if (polished) {
@@ -4620,26 +4624,44 @@ export default function App() {
             : effectiveProvId === 'hf'
             ? 'Hugging Face'
             : 'Gemini';
+        const isGeneratingActiveImage = state.turns.some(
+          (t) => t.streaming && t.isGeneratingImage
+        );
         const availableCycleLabels = Array.from(
-          new Set([
-            baseProvLabel,
-            ...activeModels.map((m) => {
-              const p = getProviderForModelId(m.id, activeModels);
-              return p === 'agentrouter'
-                ? 'Agent Router'
-                : p === 'grok'
-                ? 'Grok (xAI)'
-                : p === 'openrouter'
-                ? 'OpenRouter'
-                : p === 'hf'
-                ? 'Hugging Face'
-                : 'Gemini';
-            }),
-          ])
+          new Set(
+            isGeneratingActiveImage
+              ? ['Gemini', 'Claude', 'Hugging Face', 'OpenRouter', 'Grok (xAI)']
+              : [
+                  baseProvLabel,
+                  'Claude',
+                  ...activeModels.map((m) => {
+                    const p = getProviderForModelId(m.id, activeModels);
+                    return p === 'agentrouter'
+                      ? 'Agent Router'
+                      : p === 'grok'
+                      ? 'Grok (xAI)'
+                      : p === 'openrouter'
+                      ? 'OpenRouter'
+                      : p === 'hf'
+                      ? 'Hugging Face'
+                      : 'Gemini';
+                  }),
+                ]
+          )
         );
         const provLabel = busy
           ? availableCycleLabels[routerCycleIdx % availableCycleLabels.length] || baseProvLabel
           : baseProvLabel;
+        const glowColorClass =
+          provLabel === 'Claude'
+            ? 'text-purple-400'
+            : provLabel === 'Hugging Face'
+            ? 'text-amber-400'
+            : provLabel === 'OpenRouter'
+            ? 'text-emerald-400'
+            : provLabel === 'Grok (xAI)'
+            ? 'text-fuchsia-400'
+            : 'text-cyan-400';
         return (
           <div className="relative z-10 flex items-center justify-between gap-2 border-b border-slate-200/70 bg-white/65 px-3 py-1 text-[11px] backdrop-blur-md dark:border-slate-800/70 dark:bg-[#050811]/75 sm:px-4">
             <button
@@ -4647,7 +4669,7 @@ export default function App() {
               onClick={() => setSettingsOpen(true)}
               className={`flex min-w-0 items-center gap-1.5 truncate rounded-full border px-2.5 py-0.5 transition ${
                 busy
-                  ? 'bnx-provider-glow border-cyan-400/70 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300'
+                  ? 'bnx-provider-glow border-cyan-400/80 bg-cyan-500/12 text-white'
                   : 'border-transparent text-slate-600 hover:text-cyan-600 dark:text-slate-300 dark:hover:text-cyan-300'
               }`}
               title="Change Active Model or Profile"
@@ -4659,10 +4681,20 @@ export default function App() {
                     : 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]'
                 }`}
               />
-              <span className="shrink-0 font-semibold text-cyan-600 dark:text-cyan-400">{provLabel}</span>
+              <span
+                className={`shrink-0 font-bold transition-colors ${
+                  busy ? glowColorClass : 'text-cyan-600 dark:text-cyan-400'
+                }`}
+              >
+                {provLabel}
+              </span>
               <span className="text-slate-400">·</span>
               <span className="truncate font-mono text-[10px] text-slate-700 dark:text-slate-200">
-                {busy ? 'Smart Routing' : effectiveModelId}
+                {busy
+                  ? isGeneratingActiveImage
+                    ? '4-API Parallel Image'
+                    : 'Smart Routing'
+                  : effectiveModelId}
               </span>
             </button>
             <div className="flex shrink-0 items-center gap-2">
@@ -4960,16 +4992,20 @@ export default function App() {
       {/* Clean Elevated Floating Composer + Active Project Banner + Plus Menu + Microphone Wave */}
       {state.view === 'chat' && busy && !isListening && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[102px] z-20 mx-auto flex w-full max-w-4xl justify-center px-3">
-          <div className="pointer-events-auto flex items-center gap-2.5 rounded-full border border-cyan-500/45 bg-[#080E1E] px-4 py-2 text-xs font-semibold text-white shadow-[0_0_24px_rgba(34,211,238,0.22)]">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
-            <span>Generating live response…</span>
+          <div className="pointer-events-auto flex shrink-0 items-center gap-2.5 rounded-full border border-cyan-500/45 bg-[#080E1E] px-4 py-2 text-xs font-semibold text-white shadow-[0_0_24px_rgba(34,211,238,0.22)]">
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-cyan-400" />
+            <span className="truncate">
+              {state.turns.some((t) => t.streaming && t.isGeneratingImage)
+                ? 'Rendering image across 4 APIs…'
+                : 'Generating live response…'}
+            </span>
             <button
               type="button"
               onClick={handleCancelGeneration}
               title="Stop / Cancel Generation"
-              className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-rose-500 active:scale-95"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-rose-500 active:scale-95"
             >
-              <Square className="h-2.5 w-2.5 fill-current" />
+              <Square className="h-2.5 w-2.5 shrink-0 fill-current" />
               Stop
             </button>
           </div>

@@ -332,17 +332,25 @@
 @keyframes providerNeonGlow {
   0%,
   100% {
-    box-shadow: 0 0 8px rgba(34, 211, 238, 0.35), inset 0 0 8px rgba(34, 211, 238, 0.14);
-    border-color: rgba(34, 211, 238, 0.65);
+    box-shadow: 0 0 12px rgba(34, 211, 238, 0.55), inset 0 0 10px rgba(34, 211, 238, 0.22);
+    border-color: rgba(34, 211, 238, 0.85);
+  }
+  25% {
+    box-shadow: 0 0 14px rgba(168, 85, 247, 0.62), inset 0 0 10px rgba(168, 85, 247, 0.24);
+    border-color: rgba(168, 85, 247, 0.9);
   }
   50% {
-    box-shadow: 0 0 16px rgba(99, 102, 241, 0.55), inset 0 0 12px rgba(236, 72, 153, 0.22);
-    border-color: rgba(168, 85, 247, 0.85);
+    box-shadow: 0 0 14px rgba(245, 158, 11, 0.58), inset 0 0 10px rgba(245, 158, 11, 0.2);
+    border-color: rgba(245, 158, 11, 0.88);
+  }
+  75% {
+    box-shadow: 0 0 14px rgba(16, 185, 129, 0.55), inset 0 0 10px rgba(16, 185, 129, 0.2);
+    border-color: rgba(16, 185, 129, 0.88);
   }
 }
 
 .bnx-provider-glow {
-  animation: providerNeonGlow 1.5s ease-in-out infinite;
+  animation: providerNeonGlow 2.4s ease-in-out infinite;
 }
 
 .no-scrollbar::-webkit-scrollbar {

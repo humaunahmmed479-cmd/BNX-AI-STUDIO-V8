@@ -2666,9 +2666,10 @@ async function startServer() {
             ? 'openrouter/nousresearch/hermes-3-llama-3.1-70b'
             : 'openrouter/openai/gpt-4o-mini';
         queue.push({ provider: 'openrouter', model: candidate });
-        if (!filterEnabled && candidate !== 'openrouter/deepseek/deepseek-chat') {
-          queue.push({ provider: 'openrouter', model: 'openrouter/deepseek/deepseek-chat' });
-        } else if (candidate !== 'openrouter/deepseek/deepseek-chat') {
+        if (filterEnabled && candidate !== 'openrouter/anthropic/claude-3.5-haiku') {
+          queue.push({ provider: 'openrouter', model: 'openrouter/anthropic/claude-3.5-haiku' });
+        }
+        if (candidate !== 'openrouter/deepseek/deepseek-chat') {
           queue.push({ provider: 'openrouter', model: 'openrouter/deepseek/deepseek-chat' });
         }
       } else if (p === 'hf') {
@@ -2770,21 +2771,23 @@ async function startServer() {
       })
     );
 
-    // 2. Live Web Search via DuckDuckGo HTML lite (works for ALL providers — HF, OpenRouter, Grok, Gemini)
+    // 2. Parallel Live Web & News Search (Google News RSS + DuckDuckGo HTML lite) — works for ALL providers
     if (needsWebGrounding(promptText) && snippets.length < 2) {
       const cleanQuery = promptText
         .replace(/https?:\/\/[^\s]+/gi, '')
         .trim()
         .slice(0, 140);
       if (cleanQuery.length >= 3) {
-        try {
-          const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`;
-          const ddgResp = await fetch(ddgUrl, {
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
-            },
-            signal: AbortSignal.timeout(3200),
-          });
+        const isNewsQuery = /\b(news|latest|headline|today|breaking|score|match|update|current)\b|খবর|আজকের|সর্বশেষ|আপডেট|হেডলাইন/i.test(cleanQuery);
+        const ddgTask = (async () => {
+          try {
+            const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`;
+            const ddgResp = await fetch(ddgUrl, {
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+              },
+              signal: AbortSignal.timeout(2600),
+            });
           if (ddgResp.ok) {
             const html = await ddgResp.text();
             const linkRegex =
@@ -2820,9 +2823,45 @@ async function startServer() {
               );
             });
           }
-        } catch {
-          // non-blocking search fallback
-        }
+          } catch {
+            // non-blocking search fallback
+          }
+        })();
+
+        const newsTask = isNewsQuery
+          ? (async () => {
+              try {
+                const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQuery)}&hl=en-US&gl=US&ceid=US:en`;
+                const rssResp = await fetch(rssUrl, {
+                  headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BNXAIStudioBot/1.0)' },
+                  signal: AbortSignal.timeout(2600),
+                });
+                if (!rssResp.ok) return;
+                const xml = await rssResp.text();
+                const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+                let im: RegExpExecArray | null;
+                let count = 0;
+                while ((im = itemRe.exec(xml)) !== null && count < 5) {
+                  const block = im[1];
+                  const tMatch = block.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/i);
+                  const lMatch = block.match(/<link>([\s\S]*?)<\/link>/i);
+                  const pMatch = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i);
+                  const title = tMatch ? stripHtmlToText(tMatch[1], 140) : '';
+                  const uri = lMatch ? lMatch[1].trim() : '';
+                  const pub = pMatch ? pMatch[1].trim() : '';
+                  if (title && isSafePublicUrl(uri)) {
+                    sources.push({ title, uri });
+                    snippets.push(`[Headline] ${title}${pub ? ` (${pub})` : ''} — ${uri}`);
+                    count++;
+                  }
+                }
+              } catch {
+                // non-blocking news RSS fallback
+              }
+            })()
+          : Promise.resolve();
+
+        await Promise.allSettled([ddgTask, newsTask]);
       }
     }
 
@@ -2890,7 +2929,8 @@ async function startServer() {
       ? '\n\n[AGENTIC RICH OUTPUT MODE]: Structure your build response cleanly with: (1) **Prototype Architecture & Core Features**, (2) **Visual Design Reference / Wireframe Layout** (clean ASCII/layout spec & color tokens), (3) **Complete Modular Source Code** (ready-to-run, zero placeholders), and (4) **Implementation & Testing Notes**.'
       : '';
 
-    const shouldUseTools = Boolean(enableWebSearch) && !casualFast && needsWebGrounding(trimmedPrompt);
+    const wantsLiveWeb = needsWebGrounding(trimmedPrompt);
+    const shouldUseTools = (Boolean(enableWebSearch) || wantsLiveWeb) && wantsLiveWeb;
     const webCtx =
       shouldUseTools || /https?:\/\//i.test(trimmedPrompt)
         ? await gatherLiveWebContext(trimmedPrompt)
@@ -2953,11 +2993,21 @@ async function startServer() {
       res.write(`data: ${JSON.stringify({ sources: collectedSources })}\n\n`);
     }
 
-    // Zero-error silent multi-provider fallback loop
+    // Zero-error silent multi-provider fallback loop with live switching events
+    const attemptTimeoutMs = casualFast || wantsLiveWeb ? 10000 : 18000;
     for (let idx = 0; idx < attemptQueue.length; idx++) {
       if (clientClosed) break;
       const candidate = attemptQueue[idx];
       let emittedForAttempt = false;
+      if (idx > 0) {
+        res.write(
+          `data: ${JSON.stringify({
+            switching: true,
+            provider: candidate.provider,
+            model: candidate.model,
+          })}\n\n`
+        );
+      }
 
       try {
         if (candidate.provider === 'gemini') {
@@ -2987,8 +3037,8 @@ async function startServer() {
                 streamPromise,
                 new Promise<never>((_, reject) => {
                   timeoutHandle = setTimeout(
-                    () => reject(new Error(`Gemini timeout after 18000ms (${candidate.model})`)),
-                    18000
+                    () => reject(new Error(`Gemini timeout after ${attemptTimeoutMs}ms (${candidate.model})`)),
+                    attemptTimeoutMs
                   );
                 }),
               ]);
@@ -3036,7 +3086,7 @@ async function startServer() {
             modelId: candidate.model,
             messages: openAiMessages,
             streamMode: true,
-            timeoutMs: 18000,
+            timeoutMs: attemptTimeoutMs,
             onChunk: (delta) => {
               emittedForAttempt = true;
               res.write(`data: ${JSON.stringify({ text: delta })}\n\n`);
@@ -4182,6 +4232,49 @@ Only fix files that actually have compile/gradle errors.`;
             model: 'sdxl-base-1.0-hf',
             fallbackUsed: true,
           };
+        })()
+      );
+    }
+
+    const grokRaceKey = getGrokApiKey();
+    if (grokRaceKey && !hasReferenceImage && raceTasks.length < 4) {
+      raceTasks.push(
+        (async (): Promise<RaceImageWinner> => {
+          const grokResp = await fetch('https://api.x.ai/v1/images/generations', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${grokRaceKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model: 'grok-2-image-1212',
+              prompt: enhancedPrompt,
+              n: 1,
+              response_format: 'b64_json',
+            }),
+            signal: AbortSignal.timeout(16000),
+          });
+          if (!grokResp.ok) throw new Error(`Grok Image HTTP ${grokResp.status}`);
+          const grokData = (await grokResp.json()) as {
+            data?: Array<{ b64_json?: string; url?: string }>;
+          };
+          const b64 = grokData.data?.[0]?.b64_json;
+          const imgLink = grokData.data?.[0]?.url;
+          if (b64) {
+            return {
+              imageUrl: `data:image/png;base64,${b64}`,
+              model: 'grok-2-image-1212',
+              fallbackUsed: false,
+            };
+          }
+          if (imgLink) {
+            return {
+              imageUrl: imgLink,
+              model: 'grok-2-image-1212',
+              fallbackUsed: false,
+            };
+          }
+          throw new Error('Grok image returned empty data');
         })()
       );
     }
