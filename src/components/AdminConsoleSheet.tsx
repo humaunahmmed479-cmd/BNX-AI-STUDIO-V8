@@ -88,6 +88,7 @@ import {
   loadAdminTokensVault,
   purgeExpiredSmsTransactionsInFirestore,
   saveAdminTokensVault,
+  sendFirebasePasswordReset,
   subscribeMailReplies,
   syncSecurityVaultMetadataToFirestore,
   updatePaymentRequestStatusInFirestore,
@@ -124,6 +125,12 @@ interface AdminConsoleSheetProps {
       balance?: number;
       proExpiresAt?: string;
       proExpiryDate?: string;
+      boundDeviceId?: string;
+      deviceLockEnabled?: boolean;
+      recoveryEmail?: string;
+      recoveryPhone?: string;
+      recoveryEmailVerified?: boolean;
+      recoveryPhoneVerified?: boolean;
       features?: Partial<UserFeatureAccess>;
     }
   ) => Promise<void>;
@@ -3041,6 +3048,9 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                           <div className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
                             {u.email} · UID: {u.uid}
                             {u.deviceId ? ` · Device: ${u.deviceId}` : ''}
+                            {u.boundDeviceId ? ` · Bound: ${u.boundDeviceId}${u.deviceLockEnabled ? ' (LOCKED)' : ''}` : ''}
+                            {u.recoveryEmail ? ` · Recovery Gmail: ${u.recoveryEmail}` : ''}
+                            {u.recoveryPhone ? ` · Recovery Phone: ${u.recoveryPhone}` : ''}
                             {u.proExpiresAt ? ` · PRO Expiry: ${u.proExpiresAt}` : ''}
                           </div>
                         </div>
@@ -3091,6 +3101,77 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                               className="min-h-[32px] rounded-lg border border-rose-500/35 px-2.5 text-xs font-semibold text-rose-500"
                             >
                               {u.banned ? 'Unban' : 'Ban'}
+                            </button>
+                            {(u.deviceLockEnabled || u.boundDeviceId) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onUpdateState((prev) => ({
+                                    ...prev,
+                                    users: prev.users.map((x) =>
+                                      x.uid === u.uid
+                                        ? { ...x, boundDeviceId: '', deviceLockEnabled: false }
+                                        : x
+                                    ),
+                                  }));
+                                  void onAdminUpdateUser?.(u.uid, {
+                                    boundDeviceId: '',
+                                    deviceLockEnabled: false,
+                                  });
+                                  onToast(`${u.displayName}-এর ডিভাইস লক রিসেট হয়েছে`);
+                                }}
+                                className="min-h-[32px] rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 text-[11px] font-bold text-amber-600 dark:text-amber-300"
+                              >
+                                Unbind Device
+                              </button>
+                            )}
+                            {(u.recoveryEmail || u.recoveryPhone) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onUpdateState((prev) => ({
+                                    ...prev,
+                                    users: prev.users.map((x) =>
+                                      x.uid === u.uid
+                                        ? {
+                                            ...x,
+                                            recoveryEmail: '',
+                                            recoveryPhone: '',
+                                            recoveryEmailVerified: false,
+                                            recoveryPhoneVerified: false,
+                                          }
+                                        : x
+                                    ),
+                                  }));
+                                  void onAdminUpdateUser?.(u.uid, {
+                                    recoveryEmail: '',
+                                    recoveryPhone: '',
+                                    recoveryEmailVerified: false,
+                                    recoveryPhoneVerified: false,
+                                  });
+                                  onToast(`${u.displayName}-এর রিকভারি তথ্য মুছে ফেলা হয়েছে`);
+                                }}
+                                className="min-h-[32px] rounded-lg border border-slate-400/40 px-2.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300"
+                              >
+                                Clear Recovery
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void sendFirebasePasswordReset(u.email)
+                                  .then((msg) => onToast(msg))
+                                  .catch((err: unknown) =>
+                                    onToast(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'রিসেট ইমেইল পাঠানো যায়নি।'
+                                    )
+                                  );
+                              }}
+                              className="min-h-[32px] rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 text-[11px] font-bold text-cyan-600 dark:text-cyan-300"
+                            >
+                              Reset Password Link
                             </button>
                             {u.deviceId && (
                               <button

@@ -1,11 +1,15 @@
 import { initializeApp } from 'firebase/app';
 import {
+  EmailAuthProvider,
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithCredential,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithPopup,
   signOut,
+  updatePassword,
   type Unsubscribe,
   type User,
 } from 'firebase/auth';
@@ -170,6 +174,86 @@ export async function sendFirebasePasswordReset(email: string): Promise<string> 
     throw new Error(
       err instanceof Error ? err.message : 'পাসওয়ার্ড রিসেট ইমেইল পাঠানো যায়নি।'
     );
+  }
+}
+
+export async function changeFirebasePasswordWithReauth(
+  oldPassword: string,
+  newPassword: string
+): Promise<string> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('প্রথমে লগইন করুন।');
+  }
+  const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
+  if (!hasPasswordProvider) {
+    throw new Error(
+      'আপনি Google Sign-In দিয়ে লগইন আছেন। পাসওয়ার্ড পরিবর্তন করতে Google অ্যাকাউন্ট সেটিংস অথবা Forgot Password রিসেট লিংক ব্যবহার করুন।'
+    );
+  }
+  if (!oldPassword || oldPassword.length < 4) {
+    throw new Error('প্রথমে আপনার বর্তমান (পুরনো) পাসওয়ার্ড লিখুন।');
+  }
+  if (!newPassword || newPassword.length < 8) {
+    throw new Error('নতুন পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।');
+  }
+  try {
+    const cred = EmailAuthProvider.credential(user.email, oldPassword);
+    await reauthenticateWithCredential(user, cred);
+    await updatePassword(user, newPassword);
+    return 'পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে!';
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+      throw new Error('বর্তমান পাসওয়ার্ডটি সঠিক নয়।');
+    }
+    if (code === 'auth/weak-password') {
+      throw new Error('নতুন পাসওয়ার্ডটি খুব দুর্বল — আরও শক্তিশালী পাসওয়ার্ড দিন।');
+    }
+    if (code === 'auth/requires-recent-login') {
+      throw new Error('নিরাপত্তার জন্য পুনরায় লগইন করে আবার চেষ্টা করুন।');
+    }
+    throw new Error(
+      err instanceof Error ? err.message : 'পাসওয়ার্ড পরিবর্তন করা যায়নি।'
+    );
+  }
+}
+
+export async function sendCurrentEmailVerification(): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('প্রথমে লগইন করুন।');
+  await sendEmailVerification(user);
+  return 'ভেরিফিকেশন লিংক আপনার ইমেইলে পাঠানো হয়েছে।';
+}
+
+export async function updateUserSecuritySettings(
+  uid: string,
+  patch: {
+    boundDeviceId?: string;
+    deviceLockEnabled?: boolean;
+    apkSignatureHash?: string;
+    recoveryEmail?: string;
+    recoveryPhone?: string;
+    recoveryEmailVerified?: boolean;
+    recoveryPhoneVerified?: boolean;
+  }
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('অনুমোদিত সেশন পাওয়া যায়নি।');
+  }
+  const ref = doc(db, 'users', uid);
+  const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (typeof patch.boundDeviceId === 'string') payload.boundDeviceId = patch.boundDeviceId.trim().slice(0, 128);
+  if (typeof patch.deviceLockEnabled === 'boolean') payload.deviceLockEnabled = patch.deviceLockEnabled;
+  if (typeof patch.apkSignatureHash === 'string') payload.apkSignatureHash = patch.apkSignatureHash.trim().slice(0, 128);
+  if (typeof patch.recoveryEmail === 'string') payload.recoveryEmail = patch.recoveryEmail.trim().toLowerCase().slice(0, 180);
+  if (typeof patch.recoveryPhone === 'string') payload.recoveryPhone = patch.recoveryPhone.trim().slice(0, 32);
+  if (typeof patch.recoveryEmailVerified === 'boolean') payload.recoveryEmailVerified = patch.recoveryEmailVerified;
+  if (typeof patch.recoveryPhoneVerified === 'boolean') payload.recoveryPhoneVerified = patch.recoveryPhoneVerified;
+  try {
+    await updateDoc(ref, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
   }
 }
 
@@ -502,6 +586,13 @@ export async function ensureUserProfileDoc(
       proExpiresAt: resolvedExpiry,
       proExpiryDate: resolvedExpiry,
       deviceId: typeof d.deviceId === 'string' ? d.deviceId : deviceId,
+      boundDeviceId: typeof d.boundDeviceId === 'string' ? d.boundDeviceId : '',
+      deviceLockEnabled: Boolean(d.deviceLockEnabled),
+      apkSignatureHash: typeof d.apkSignatureHash === 'string' ? d.apkSignatureHash : '',
+      recoveryEmail: typeof d.recoveryEmail === 'string' ? d.recoveryEmail : '',
+      recoveryPhone: typeof d.recoveryPhone === 'string' ? d.recoveryPhone : '',
+      recoveryEmailVerified: Boolean(d.recoveryEmailVerified),
+      recoveryPhoneVerified: Boolean(d.recoveryPhoneVerified),
       features: extractUserFeatures(d),
     };
   } catch (error) {
@@ -547,6 +638,13 @@ export function subscribeUserProfile(
         proExpiresAt: resolvedExpiry,
         proExpiryDate: resolvedExpiry,
         deviceId: typeof d.deviceId === 'string' ? d.deviceId : '',
+        boundDeviceId: typeof d.boundDeviceId === 'string' ? d.boundDeviceId : '',
+        deviceLockEnabled: Boolean(d.deviceLockEnabled),
+        apkSignatureHash: typeof d.apkSignatureHash === 'string' ? d.apkSignatureHash : '',
+        recoveryEmail: typeof d.recoveryEmail === 'string' ? d.recoveryEmail : '',
+        recoveryPhone: typeof d.recoveryPhone === 'string' ? d.recoveryPhone : '',
+        recoveryEmailVerified: Boolean(d.recoveryEmailVerified),
+        recoveryPhoneVerified: Boolean(d.recoveryPhoneVerified),
         features: extractUserFeatures(d),
       });
     },
@@ -741,6 +839,13 @@ export async function adminListAllUsers(): Promise<UserRecord[]> {
         proExpiresAt: resolvedExpiry,
         proExpiryDate: resolvedExpiry,
         deviceId: typeof d.deviceId === 'string' ? d.deviceId : '',
+        boundDeviceId: typeof d.boundDeviceId === 'string' ? d.boundDeviceId : '',
+        deviceLockEnabled: Boolean(d.deviceLockEnabled),
+        apkSignatureHash: typeof d.apkSignatureHash === 'string' ? d.apkSignatureHash : '',
+        recoveryEmail: typeof d.recoveryEmail === 'string' ? d.recoveryEmail : '',
+        recoveryPhone: typeof d.recoveryPhone === 'string' ? d.recoveryPhone : '',
+        recoveryEmailVerified: Boolean(d.recoveryEmailVerified),
+        recoveryPhoneVerified: Boolean(d.recoveryPhoneVerified),
         features: extractUserFeatures(d),
       };
     });
@@ -754,7 +859,20 @@ export async function adminUpdateUserAccess(
   patch: Partial<
     Pick<
       UserRecord,
-      'role' | 'isPro' | 'banned' | 'isBanned' | 'dailyLimit' | 'balance' | 'proExpiresAt' | 'proExpiryDate'
+      | 'role'
+      | 'isPro'
+      | 'banned'
+      | 'isBanned'
+      | 'dailyLimit'
+      | 'balance'
+      | 'proExpiresAt'
+      | 'proExpiryDate'
+      | 'boundDeviceId'
+      | 'deviceLockEnabled'
+      | 'recoveryEmail'
+      | 'recoveryPhone'
+      | 'recoveryEmailVerified'
+      | 'recoveryPhoneVerified'
     >
   > & {
     features?: Partial<UserFeatureAccess>;
@@ -795,6 +913,24 @@ export async function adminUpdateUserAccess(
     const cleanExp = expiryVal.trim().slice(0, 24);
     firestorePatch.proExpiresAt = cleanExp;
     firestorePatch.proExpiryDate = cleanExp;
+  }
+  if (typeof patch.boundDeviceId === 'string') {
+    firestorePatch.boundDeviceId = patch.boundDeviceId.trim().slice(0, 128);
+  }
+  if (typeof patch.deviceLockEnabled === 'boolean') {
+    firestorePatch.deviceLockEnabled = patch.deviceLockEnabled;
+  }
+  if (typeof patch.recoveryEmail === 'string') {
+    firestorePatch.recoveryEmail = patch.recoveryEmail.trim().toLowerCase().slice(0, 180);
+  }
+  if (typeof patch.recoveryPhone === 'string') {
+    firestorePatch.recoveryPhone = patch.recoveryPhone.trim().slice(0, 32);
+  }
+  if (typeof patch.recoveryEmailVerified === 'boolean') {
+    firestorePatch.recoveryEmailVerified = patch.recoveryEmailVerified;
+  }
+  if (typeof patch.recoveryPhoneVerified === 'boolean') {
+    firestorePatch.recoveryPhoneVerified = patch.recoveryPhoneVerified;
   }
   if (patch.features) {
     if (typeof patch.features.photo === 'boolean') firestorePatch.featPhoto = patch.features.photo;

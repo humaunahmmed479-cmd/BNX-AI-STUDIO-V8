@@ -141,6 +141,13 @@ service cloud.firestore {
           'proExpiryDate',
           'redeemedTxId',
           'deviceId',
+          'boundDeviceId',
+          'deviceLockEnabled',
+          'apkSignatureHash',
+          'recoveryEmail',
+          'recoveryPhone',
+          'recoveryEmailVerified',
+          'recoveryPhoneVerified',
           'featPhoto',
           'featVideo',
           'featCoding',
@@ -168,6 +175,13 @@ service cloud.firestore {
         (!('proExpiryDate' in data) || (data.proExpiryDate is string && data.proExpiryDate.size() <= 24)) &&
         (!('redeemedTxId' in data) || (data.redeemedTxId is string && data.redeemedTxId.size() <= 128)) &&
         (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128)) &&
+        (!('boundDeviceId' in data) || (data.boundDeviceId is string && data.boundDeviceId.size() <= 128)) &&
+        (!('deviceLockEnabled' in data) || data.deviceLockEnabled is bool) &&
+        (!('apkSignatureHash' in data) || (data.apkSignatureHash is string && data.apkSignatureHash.size() <= 128)) &&
+        (!('recoveryEmail' in data) || (data.recoveryEmail is string && data.recoveryEmail.size() <= 180)) &&
+        (!('recoveryPhone' in data) || (data.recoveryPhone is string && data.recoveryPhone.size() <= 32)) &&
+        (!('recoveryEmailVerified' in data) || data.recoveryEmailVerified is bool) &&
+        (!('recoveryPhoneVerified' in data) || data.recoveryPhoneVerified is bool) &&
         (!('featPhoto' in data) || data.featPhoto is bool) &&
         (!('featVideo' in data) || data.featVideo is bool) &&
         (!('featCoding' in data) || data.featCoding is bool) &&
@@ -588,8 +602,23 @@ service cloud.firestore {
               'dailyCount',
               'lastDate',
               'deviceId',
+              'boundDeviceId',
+              'deviceLockEnabled',
+              'apkSignatureHash',
+              'recoveryEmail',
+              'recoveryPhone',
+              'recoveryEmailVerified',
+              'recoveryPhoneVerified',
               'updatedAt'
-            ])
+            ]) &&
+            (
+              !('deviceLockEnabled' in existing()) ||
+              existing().deviceLockEnabled == false ||
+              (
+                incoming().deviceLockEnabled == true &&
+                (!('boundDeviceId' in existing()) || existing().boundDeviceId == '' || incoming().boundDeviceId == existing().boundDeviceId)
+              )
+            )
           ) ||
           (
             isOwner(uid) &&

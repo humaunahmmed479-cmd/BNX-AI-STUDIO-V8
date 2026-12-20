@@ -104,7 +104,8 @@ jobs:
         env:
           BNX_BACKEND_URL: ${{ github.event.inputs.backend_url }}
         run: |
-          rm -f local.properties
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "sdk.dir=$SDK_ROOT" > local.properties
           BUILD_TYPE="${{ github.event.inputs.build_type || 'debug' }}"
           if [ "$BUILD_TYPE" = "release" ]; then
             gradle assembleRelease --no-daemon --stacktrace || gradle assembleDebug --no-daemon --stacktrace

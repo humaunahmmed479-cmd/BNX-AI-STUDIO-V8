@@ -41,6 +41,7 @@ export interface ActiveProvidersSummary {
 export interface GroundingSource {
   title: string;
   uri: string;
+  imageUrl?: string;
 }
 
 export interface ImageAttachment {
@@ -183,6 +184,13 @@ export interface UserRecord {
   proExpiryDate?: string;
   redeemedTxId?: string;
   deviceId?: string;
+  boundDeviceId?: string;
+  deviceLockEnabled?: boolean;
+  apkSignatureHash?: string;
+  recoveryEmail?: string;
+  recoveryPhone?: string;
+  recoveryEmailVerified?: boolean;
+  recoveryPhoneVerified?: boolean;
   features?: UserFeatureAccess;
 }
 

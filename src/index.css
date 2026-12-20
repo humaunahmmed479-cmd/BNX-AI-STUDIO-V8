@@ -353,6 +353,141 @@
   animation: providerNeonGlow 2.4s ease-in-out infinite;
 }
 
+/* MODEL 01 • DeepSeek-style Thinking Bar bottom glowing wave */
+@keyframes bnxWaveSlide {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+@keyframes bnxDotTravel {
+  0% {
+    left: 6%;
+    opacity: 0.65;
+  }
+  50% {
+    left: 86%;
+    opacity: 1;
+  }
+  100% {
+    left: 6%;
+    opacity: 0.65;
+  }
+}
+
+.bnx-think-wave-line {
+  background: linear-gradient(
+    90deg,
+    rgba(34, 211, 238, 0.2),
+    rgba(56, 189, 248, 0.95),
+    rgba(125, 211, 252, 1),
+    rgba(56, 189, 248, 0.85),
+    rgba(34, 211, 238, 0.2)
+  );
+  background-size: 200% 100%;
+  animation: bnxWaveSlide 2.2s linear infinite;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.72);
+}
+
+.bnx-think-wave-dot {
+  animation: bnxDotTravel 2.8s ease-in-out infinite;
+  box-shadow: 0 0 10px rgba(125, 211, 252, 1), 0 0 18px rgba(34, 211, 238, 0.85);
+}
+
+/* MODEL 01 • Compact Glowing AI Microphone Orb */
+@keyframes bnxMicBreathe {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(125, 211, 252, 0.55),
+      0 0 12px rgba(34, 211, 238, 0.35),
+      inset 0 0 12px rgba(125, 211, 252, 0.25);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px rgba(56, 189, 248, 0.85),
+      0 0 22px rgba(34, 211, 238, 0.65),
+      inset 0 0 18px rgba(186, 230, 253, 0.42);
+  }
+}
+
+@keyframes bnxMicRingSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.bnx-mic-orb {
+  background: radial-gradient(
+    circle at 35% 30%,
+    rgba(186, 230, 253, 0.52) 0%,
+    rgba(56, 189, 248, 0.24) 48%,
+    rgba(15, 23, 42, 0.86) 100%
+  );
+  animation: bnxMicBreathe 2.6s ease-in-out infinite;
+}
+
+.bnx-mic-orb-active {
+  background: radial-gradient(
+    circle at 35% 30%,
+    rgba(244, 114, 182, 0.68) 0%,
+    rgba(56, 189, 248, 0.42) 52%,
+    rgba(15, 23, 42, 0.92) 100%
+  );
+  box-shadow:
+    0 0 0 2px rgba(244, 114, 182, 0.85),
+    0 0 24px rgba(236, 72, 153, 0.65),
+    inset 0 0 18px rgba(251, 207, 232, 0.45);
+}
+
+.bnx-mic-ring {
+  animation: bnxMicRingSpin 9s linear infinite;
+}
+
+/* MODEL 01 • Corner-bracketed frosted glass build tile */
+.bnx-corner-tile {
+  position: relative;
+  background: linear-gradient(180deg, rgba(148, 163, 184, 0.2) 0%, rgba(15, 23, 42, 0.55) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 6px 18px -10px rgba(2, 6, 23, 0.8);
+}
+
+.bnx-corner-tile::before,
+.bnx-corner-tile::after {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  pointer-events: none;
+  border-radius: 6px;
+}
+
+.bnx-corner-tile::before {
+  border-top: 1.5px solid rgba(226, 232, 240, 0.55);
+  border-left: 1.5px solid rgba(226, 232, 240, 0.55);
+  width: 10px;
+  height: 10px;
+  right: auto;
+  bottom: auto;
+  border-radius: 3px 0 0 0;
+}
+
+.bnx-corner-tile::after {
+  border-bottom: 1.5px solid rgba(226, 232, 240, 0.55);
+  border-right: 1.5px solid rgba(226, 232, 240, 0.55);
+  width: 10px;
+  height: 10px;
+  left: auto;
+  top: auto;
+  border-radius: 0 0 3px 0;
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -378,7 +513,11 @@
   .bnx-deepseek-streaming,
   .bnx-dotted-shimmer-grid,
   .bnx-radial-pulse,
-  .bnx-provider-glow {
+  .bnx-provider-glow,
+  .bnx-think-wave-line,
+  .bnx-think-wave-dot,
+  .bnx-mic-orb,
+  .bnx-mic-ring {
     animation: none !important;
   }
   .bnx-scan-overlay::before,

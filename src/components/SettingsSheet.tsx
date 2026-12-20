@@ -60,6 +60,11 @@ import {
   readNativePermissionStatus,
   validateSafeAutomationCommand,
 } from '../lib/automation';
+import {
+  changeFirebasePasswordWithReauth,
+  sendCurrentEmailVerification,
+  updateUserSecuritySettings,
+} from '../lib/firebase';
 import { ProcessingCoreOrb } from './ProcessingCoreOrb';
 import {
   SupportHeadsetIcon,
@@ -236,6 +241,19 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   const [showPinRecovery, setShowPinRecovery] = useState(false);
   const [recoveryCodeInput, setRecoveryCodeInput] = useState('');
   const [recoveryNewPinInput, setRecoveryNewPinInput] = useState('');
+  const [oldPassInput, setOldPassInput] = useState('');
+  const [oldPassConfirmed, setOldPassConfirmed] = useState(false);
+  const [newPassInput, setNewPassInput] = useState('');
+  const [securityBusy, setSecurityBusy] = useState(false);
+  const [securityFeedback, setSecurityFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [recEmailInput, setRecEmailInput] = useState(user.recoveryEmail || '');
+  const [recPhoneInput, setRecPhoneInput] = useState(user.recoveryPhone || '');
+  const [devLockBusy, setDevLockBusy] = useState(false);
+
+  useEffect(() => {
+    setRecEmailInput(user.recoveryEmail || '');
+    setRecPhoneInput(user.recoveryPhone || '');
+  }, [user.recoveryEmail, user.recoveryPhone]);
   const [macroName, setMacroName] = useState('');
   const [macroApp, setMacroApp] = useState('Termux');
   const [macroCmd, setMacroCmd] = useState('');
@@ -1073,6 +1091,237 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             )}
           </div>
           )}
+
+          {/* Security, Password Change, Account Recovery & Strict Device Binding */}
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/85">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Shield className="h-4 w-4 text-emerald-500" />
+                <h3 className="font-display text-sm font-bold">
+                  Security &amp; Account Recovery
+                </h3>
+              </div>
+              <span className="rounded-md bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
+                {user.deviceLockEnabled ? 'DEVICE LOCKED' : 'PROTECTED'}
+              </span>
+            </div>
+
+            {/* 1. Change Password (requires current password first) */}
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+              <div className="text-xs font-bold">Change Password</div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                নতুন পাসওয়ার্ড সেট করার আগে আপনার বর্তমান পাসওয়ার্ড যাচাই করুন।
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={oldPassInput}
+                  onChange={(e) => {
+                    setOldPassInput(e.target.value);
+                    if (oldPassConfirmed) setOldPassConfirmed(false);
+                  }}
+                  placeholder="বর্তমান পাসওয়ার্ড লিখুন…"
+                  className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900"
+                />
+                <button
+                  type="button"
+                  disabled={!oldPassInput.trim() || oldPassInput.length < 4}
+                  onClick={() => {
+                    setOldPassConfirmed(true);
+                    setSecurityFeedback({
+                      ok: true,
+                      msg: 'এবার নতুন পাসওয়ার্ড লিখে Save Password চাপুন।',
+                    });
+                  }}
+                  className="shrink-0 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-3 text-[11px] font-bold text-cyan-600 disabled:opacity-45 dark:text-cyan-300"
+                >
+                  Unlock
+                </button>
+              </div>
+              {oldPassConfirmed && (
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={newPassInput}
+                    onChange={(e) => setNewPassInput(e.target.value)}
+                    placeholder="নতুন পাসওয়ার্ড (কমপক্ষে ৮ অক্ষর)…"
+                    className="min-w-0 flex-1 rounded-xl border border-emerald-400/50 bg-white px-3 py-1.5 text-xs outline-none focus:border-emerald-500 dark:bg-slate-900"
+                  />
+                  <button
+                    type="button"
+                    disabled={securityBusy || newPassInput.length < 8}
+                    onClick={async () => {
+                      setSecurityBusy(true);
+                      setSecurityFeedback(null);
+                      try {
+                        const resMsg = await changeFirebasePasswordWithReauth(
+                          oldPassInput,
+                          newPassInput
+                        );
+                        setOldPassInput('');
+                        setNewPassInput('');
+                        setOldPassConfirmed(false);
+                        setSecurityFeedback({ ok: true, msg: resMsg });
+                        onToast(resMsg);
+                      } catch (err: unknown) {
+                        setSecurityFeedback({
+                          ok: false,
+                          msg: err instanceof Error ? err.message : 'পাসওয়ার্ড আপডেট ব্যর্থ।',
+                        });
+                      } finally {
+                        setSecurityBusy(false);
+                      }
+                    }}
+                    className="shrink-0 rounded-xl bg-emerald-600 px-3 text-[11px] font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    Save Password
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* 2. Recovery Gmail & Recovery Phone Binding */}
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+              <div className="text-xs font-bold">Recovery Gmail &amp; Phone Number</div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  type="email"
+                  value={recEmailInput}
+                  onChange={(e) => setRecEmailInput(e.target.value)}
+                  placeholder="রিকভারি Gmail (backup@gmail.com)"
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900"
+                />
+                <input
+                  type="tel"
+                  value={recPhoneInput}
+                  onChange={(e) => setRecPhoneInput(e.target.value)}
+                  placeholder="রিকভারি ফোন (+8801XXXXXXXXX)"
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={securityBusy}
+                  onClick={async () => {
+                    const cleanEmail = recEmailInput.trim().toLowerCase();
+                    const cleanPhone = recPhoneInput.trim();
+                    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+                      setSecurityFeedback({ ok: false, msg: 'সঠিক রিকভারি Gmail লিখুন।' });
+                      return;
+                    }
+                    setSecurityBusy(true);
+                    setSecurityFeedback(null);
+                    try {
+                      await updateUserSecuritySettings(user.uid, {
+                        recoveryEmail: cleanEmail,
+                        recoveryPhone: cleanPhone,
+                        recoveryEmailVerified: Boolean(cleanEmail) && cleanEmail === user.email.toLowerCase(),
+                        recoveryPhoneVerified: false,
+                      });
+                      setSecurityFeedback({
+                        ok: true,
+                        msg: 'রিকভারি ইমেইল ও ফোন নম্বর সংরক্ষণ হয়েছে।',
+                      });
+                      onToast('Recovery settings saved!');
+                    } catch (err: unknown) {
+                      setSecurityFeedback({
+                        ok: false,
+                        msg: err instanceof Error ? err.message : 'সংরক্ষণ করা যায়নি।',
+                      });
+                    } finally {
+                      setSecurityBusy(false);
+                    }
+                  }}
+                  className="min-h-[32px] rounded-xl bg-cyan-600 px-3 text-[11px] font-bold text-white hover:bg-cyan-500 disabled:opacity-50"
+                >
+                  Save Recovery Info
+                </button>
+                <button
+                  type="button"
+                  disabled={securityBusy}
+                  onClick={async () => {
+                    setSecurityBusy(true);
+                    try {
+                      const msg = await sendCurrentEmailVerification();
+                      setSecurityFeedback({ ok: true, msg });
+                      onToast(msg);
+                    } catch (err: unknown) {
+                      setSecurityFeedback({
+                        ok: false,
+                        msg: err instanceof Error ? err.message : 'ভেরিফিকেশন ইমেইল পাঠানো যায়নি।',
+                      });
+                    } finally {
+                      setSecurityBusy(false);
+                    }
+                  }}
+                  className="min-h-[32px] rounded-xl border border-slate-300 px-3 text-[11px] font-semibold dark:border-slate-700"
+                >
+                  Verify Primary Email
+                </button>
+              </div>
+              <div className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
+                ফোন নম্বর রিকভারি SMS OTP সক্রিয় করতে Firebase Console &gt; Authentication &gt; Phone provider চালু থাকতে হবে।
+              </div>
+            </div>
+
+            {/* 3. Strict Device Binding Lock */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-bold">Strict Device Binding Lock</div>
+                <div className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                  Bound: {user.boundDeviceId || 'Unlocked'} · Current: {deviceId}
+                </div>
+              </div>
+              {user.deviceLockEnabled ? (
+                <span className="rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
+                  {isAdmin ? 'Admin Bypass Active' : 'Locked (Admin resets)'}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={devLockBusy}
+                  onClick={async () => {
+                    setDevLockBusy(true);
+                    setSecurityFeedback(null);
+                    try {
+                      await updateUserSecuritySettings(user.uid, {
+                        boundDeviceId: deviceId,
+                        deviceLockEnabled: true,
+                      });
+                      setSecurityFeedback({
+                        ok: true,
+                        msg: `অ্যাকাউন্টটি এই ডিভাইসে (${deviceId}) লক করা হয়েছে।`,
+                      });
+                      onToast('Device binding lock enabled!');
+                    } catch (err: unknown) {
+                      setSecurityFeedback({
+                        ok: false,
+                        msg: err instanceof Error ? err.message : 'ডিভাইস লক করা যায়নি।',
+                      });
+                    } finally {
+                      setDevLockBusy(false);
+                    }
+                  }}
+                  className="shrink-0 rounded-xl bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 disabled:opacity-50"
+                >
+                  Lock to This Device
+                </button>
+              )}
+            </div>
+
+            {securityFeedback && (
+              <p
+                className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${
+                  securityFeedback.ok
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                }`}
+              >
+                {securityFeedback.msg}
+              </p>
+            )}
+          </div>
 
           {/* Voice Speaker (Male / Female / Customize URL), Language & Web Search */}
           <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/85">

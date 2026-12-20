@@ -94,12 +94,23 @@ const ALLOWED_MODELS = new Set([
   'gemini-4-hydrogen',
   'gemini-4-neon',
   'gemini-4-carbon',
+  'gemini-3.5-flash',
   'gemini-3.5-flash-lite',
   'gemini-3.1-pro-preview',
   'gemini-3-flash-preview',
+  'gemini-3.1-flash-image',
   'gemini-3.1-flash-lite-image',
+  'nano-banana',
+  'flux-1-schnell',
+  'veo-3',
+  'veo-2',
   'gemini-omni-1.2-flash',
+  'gemini-2.5-flash-preview-tts',
   'gemini-3.8-flash-lite-tts',
+  'lyria-3',
+  'claude-3-7-sonnet',
+  'deepseek-r1',
+  'qwen-2.5-coder-32b',
   'gemini-2.5-pro',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
@@ -495,6 +506,7 @@ interface ChatTurnInput {
 interface GroundingSourceItem {
   title: string;
   uri: string;
+  imageUrl?: string;
 }
 
 function buildConversationContents(
@@ -562,12 +574,23 @@ function extractGroundingSources(chunkOrResponse: unknown): GroundingSourceItem[
 }
 
 function mergeSources(existing: GroundingSourceItem[], incoming: GroundingSourceItem[]): GroundingSourceItem[] {
-  const seen = new Set(existing.map((s) => s.uri));
-  const out = [...existing];
+  const byUri = new Map<string, GroundingSourceItem>();
+  const out: GroundingSourceItem[] = [];
+  for (const item of existing) {
+    if (!byUri.has(item.uri)) {
+      const copy = { ...item };
+      byUri.set(item.uri, copy);
+      out.push(copy);
+    }
+  }
   for (const item of incoming) {
-    if (!seen.has(item.uri)) {
-      seen.add(item.uri);
-      out.push(item);
+    const prev = byUri.get(item.uri);
+    if (!prev) {
+      const copy = { ...item };
+      byUri.set(item.uri, copy);
+      out.push(copy);
+    } else if (!prev.imageUrl && item.imageUrl) {
+      prev.imageUrl = item.imageUrl;
     }
   }
   return out;
@@ -2765,9 +2788,14 @@ async function startServer() {
           const raw = await resp.text();
           const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
           const title = titleMatch ? stripHtmlToText(titleMatch[1], 120) : new URL(url).hostname;
+          const ogMatch = raw.match(
+            /<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']/i
+          );
+          const candidateImg = ogMatch?.[1]?.trim() || '';
+          const imageUrl = candidateImg && isSafePublicUrl(candidateImg) ? candidateImg : undefined;
           const text = stripHtmlToText(raw, 2000);
           if (text) {
-            sources.push({ title: title || url, uri: url });
+            sources.push({ title: title || url, uri: url, ...(imageUrl ? { imageUrl } : {}) });
             snippets.push(`[Visited Page: ${title} (${url})]\n${text}`);
           }
         } catch {
@@ -2854,11 +2882,18 @@ async function startServer() {
                   const tMatch = block.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/i);
                   const lMatch = block.match(/<link>([\s\S]*?)<\/link>/i);
                   const pMatch = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i);
+                  const mediaMatch =
+                    block.match(/<media:(?:content|thumbnail)[^>]+url=["']([^"']+)["']/i) ||
+                    block.match(/<enclosure[^>]+url=["']([^"']+)["'][^>]+type=["']image\//i) ||
+                    block.match(/&lt;img[^>]+src=["']([^"']+)["']/i) ||
+                    block.match(/<img[^>]+src=["']([^"']+)["']/i);
+                  const rawImg = mediaMatch?.[1]?.replace(/&amp;/g, '&').trim() || '';
+                  const imageUrl = rawImg && isSafePublicUrl(rawImg) ? rawImg : undefined;
                   const title = tMatch ? stripHtmlToText(tMatch[1], 140) : '';
                   const uri = lMatch ? lMatch[1].trim() : '';
                   const pub = pMatch ? pMatch[1].trim() : '';
                   if (title && isSafePublicUrl(uri)) {
-                    sources.push({ title, uri });
+                    sources.push({ title, uri, ...(imageUrl ? { imageUrl } : {}) });
                     snippets.push(`[Headline] ${title}${pub ? ` (${pub})` : ''} — ${uri}`);
                     count++;
                   }

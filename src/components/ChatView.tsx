@@ -144,35 +144,107 @@ const ThinkingProcessBlock: React.FC<{
   thinking: string;
   streaming: boolean;
   stillOpen: boolean;
-}> = ({ thinking, streaming, stillOpen }) => {
-  const [expanded, setExpanded] = useState(stillOpen || streaming);
+  durationMs?: number;
+}> = ({ thinking, streaming, stillOpen, durationMs }) => {
+  const active = streaming && stillOpen;
+  const [expanded, setExpanded] = useState(active);
+  const [elapsedTenths, setElapsedTenths] = useState(0);
+
   useEffect(() => {
-    if (!streaming && !stillOpen) {
+    if (!active) {
       setExpanded(false);
+      return;
     }
-  }, [streaming, stillOpen]);
+    const start = Date.now();
+    const id = window.setInterval(() => {
+      setElapsedTenths(Math.floor((Date.now() - start) / 100));
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [active]);
+
   if (!thinking) return null;
+
+  const displaySec = active
+    ? (elapsedTenths / 10).toFixed(1)
+    : ((durationMs && durationMs > 0 ? durationMs : Math.max(800, elapsedTenths * 100)) / 1000).toFixed(1);
+  const progressPct = active
+    ? Math.min(96, Math.max(18, Math.round(18 + elapsedTenths * 2.2)))
+    : 100;
+  const stageLabel =
+    progressPct < 45
+      ? 'Analyzing Prompt'
+      : progressPct < 78
+      ? 'Planning Structure'
+      : 'Building Architecture';
+
   return (
-    <div className="mb-3 overflow-hidden rounded-xl border border-slate-200/80 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-900/60">
+    <div className="relative mb-3 overflow-hidden rounded-2xl border border-cyan-400/35 bg-slate-950/90 text-slate-100 shadow-[0_6px_22px_-12px_rgba(34,211,238,0.55)] backdrop-blur-xl">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11px] font-semibold text-slate-700 transition hover:bg-slate-100/80 dark:text-slate-200 dark:hover:bg-slate-800/60"
+        className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[11px] font-semibold transition hover:bg-white/5"
       >
-        <span className="inline-flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span
             className={`h-2 w-2 shrink-0 rounded-full ${
-              stillOpen && streaming
-                ? 'bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.9)] animate-pulse'
-                : 'bg-emerald-400'
+              active
+                ? 'bg-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.95)] animate-pulse'
+                : 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]'
             }`}
           />
-          <span>{stillOpen && streaming ? 'Thinking…' : 'Thought Process'}</span>
-        </span>
-        {expanded ? <ChevronUp className="h-3.5 w-3.5 shrink-0" /> : <ChevronDown className="h-3.5 w-3.5 shrink-0" />}
+          {active ? (
+            <>
+              <span className="font-bold text-white tabular-nums">Thinking ({displaySec}s)</span>
+              <span className="text-cyan-300/75">→</span>
+              <span className="truncate text-slate-300">Analyzing Prompt</span>
+              {progressPct >= 45 && (
+                <>
+                  <span className="text-cyan-300/75">→</span>
+                  <span className="truncate text-cyan-100">{stageLabel}</span>
+                </>
+              )}
+              <span className="font-mono text-[10px] font-bold text-cyan-300 tabular-nums">
+                [{progressPct}%] ⚡
+              </span>
+            </>
+          ) : (
+            <span className="text-slate-200 tabular-nums">
+              Thought for {displaySec} seconds
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {active && (
+            <span className="hidden items-center gap-0.5 sm:inline-flex" aria-hidden="true">
+              {[0, 1, 2, 3, 4].map((dotIdx) => (
+                <span
+                  key={dotIdx}
+                  className="h-1 w-1 rounded-full bg-cyan-300/65 animate-pulse"
+                  style={{ animationDelay: `${dotIdx * 140}ms` }}
+                />
+              ))}
+            </span>
+          )}
+          {expanded ? (
+            <ChevronUp className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+          )}
+        </div>
       </button>
+
+      {active && (
+        <div className="relative h-[3px] w-full overflow-hidden bg-slate-800/80">
+          <div
+            className="bnx-think-wave-line h-full transition-all duration-300"
+            style={{ width: `${progressPct}%` }}
+          />
+          <span className="bnx-think-wave-dot absolute top-1/2 h-2 w-2 -translate-y-1/2 rounded-full bg-cyan-200" />
+        </div>
+      )}
+
       {expanded && (
-        <div className="max-h-56 overflow-y-auto border-t border-slate-200/70 px-3 py-2.5 whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-slate-600 dark:border-slate-800/70 dark:text-slate-400">
+        <div className="max-h-56 overflow-y-auto border-t border-cyan-500/20 bg-slate-950/70 px-3.5 py-2.5 whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-slate-300">
           {thinking}
         </div>
       )}
@@ -888,11 +960,12 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                 const parsed = splitThinkingTrace(turn.response);
                 return (
                   <>
-                    {isHeavyBuildTurn && parsed.thinking && (
+                    {(isHeavyBuildTurn || parsed.thinking) && parsed.thinking && (
                       <ThinkingProcessBlock
                         thinking={parsed.thinking}
                         streaming={turn.streaming}
                         stillOpen={parsed.isThinkingOpen}
+                        durationMs={turn.ms}
                       />
                     )}
                     {parsed.answer ? (
@@ -908,26 +981,77 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                 );
               })()}
 
-              {/* Autonomous Agent Interactive Live UI Preview Banner */}
+              {/* MODEL 01 • White Frosted Glass Project Build Preview Banner + 4 Corner-Bracketed Tiles */}
               {!turn.streaming && bundledHtml && (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-cyan-500/35 bg-gradient-to-r from-cyan-500/12 via-sky-500/10 to-indigo-500/12 px-3.5 py-2.5 dark:border-cyan-400/30">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
-                      <Eye className="h-4 w-4 shrink-0 text-cyan-500" />
-                      <span>Autonomous Build Ready · Interactive Live UI Preview</span>
+                <div className="mt-3 overflow-hidden rounded-2xl border border-white/30 bg-slate-900/75 shadow-[0_14px_38px_-14px_rgba(15,23,42,0.85)] backdrop-blur-2xl">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white/88 px-3.5 py-2.5 text-slate-900 backdrop-blur-xl">
+                    <div className="flex min-w-0 items-center gap-2 text-xs font-extrabold tracking-tight sm:text-[13px]">
+                      <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-cyan-500/15 text-cyan-600">
+                        <CheckCircle2 className="h-4 w-4" />
+                      </span>
+                      <span className="truncate">
+                        Project Successfully Built • Ready to Run
+                      </span>
                     </div>
-                    <div className="mt-0.5 font-mono text-[10px] text-slate-600 dark:text-slate-300">
-                      {artifacts.length > 0 ? `${artifacts.length} verified code artifact(s)` : 'Self-verified runnable HTML5 bundle'}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onPreviewHtml(bundledHtml)}
+                      className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-full border border-slate-300/80 bg-white px-3.5 text-[11px] font-extrabold tracking-wide text-slate-900 shadow-sm transition hover:border-cyan-400 hover:text-cyan-700 active:scale-95"
+                    >
+                      <Eye className="h-3.5 w-3.5 text-cyan-600" />
+                      PREVIEW / RUN
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onPreviewHtml(bundledHtml)}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-3.5 text-xs font-bold text-white shadow-sm transition hover:brightness-110 active:scale-[0.98]"
-                  >
-                    <Eye className="h-4 w-4" />
-                    Open Live Preview
-                  </button>
+
+                  <div className="grid grid-cols-2 gap-2.5 p-3 sm:grid-cols-4">
+                    <button
+                      type="button"
+                      onClick={() => onPreviewHtml(bundledHtml)}
+                      className="bnx-corner-tile flex flex-col items-center justify-center gap-1.5 rounded-xl border border-white/20 px-2.5 py-3 text-center transition hover:border-cyan-400/65 active:scale-95"
+                    >
+                      <Smartphone className="h-5 w-5 text-cyan-300 drop-shadow-[0_0_8px_rgba(34,211,238,0.8)]" />
+                      <span className="font-mono text-[10px] font-bold tracking-wider text-slate-100 uppercase">
+                        PREVIEW
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onPreviewHtml(bundledHtml)}
+                      className="bnx-corner-tile flex flex-col items-center justify-center gap-1.5 rounded-xl border border-white/20 px-2.5 py-3 text-center transition hover:border-cyan-400/65 active:scale-95"
+                    >
+                      <Play className="h-5 w-5 text-sky-300 drop-shadow-[0_0_8px_rgba(56,189,248,0.8)]" />
+                      <span className="font-mono text-[10px] font-bold tracking-wider text-slate-100 uppercase">
+                        PLAY / RUN
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        githubReady && turn.apkBuild?.status === 'success' && turn.apkBuild.installUrl
+                          ? void onSaveApkToDevice(turn)
+                          : onBuildTurnApk(turn)
+                      }
+                      className="bnx-corner-tile flex flex-col items-center justify-center gap-1.5 rounded-xl border border-white/20 px-2.5 py-3 text-center transition hover:border-emerald-400/65 active:scale-95"
+                    >
+                      <Download className="h-5 w-5 text-emerald-300 drop-shadow-[0_0_8px_rgba(52,211,153,0.75)]" />
+                      <span className="font-mono text-[10px] font-bold tracking-wider text-slate-100 uppercase">
+                        APK DOWNLOAD
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleCopyResponse}
+                      className="bnx-corner-tile flex flex-col items-center justify-center gap-1.5 rounded-xl border border-white/20 px-2.5 py-3 text-center transition hover:border-indigo-400/65 active:scale-95"
+                    >
+                      <Code2 className="h-5 w-5 text-indigo-200 drop-shadow-[0_0_8px_rgba(165,180,252,0.75)]" />
+                      <span className="font-mono text-[10px] font-bold tracking-wider text-slate-100 uppercase">
+                        {copiedResponse ? 'COPIED' : 'VIEW CODE'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1083,43 +1207,88 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                 </div>
               )}
 
-              {/* Clean Inline Sources / References Links (No Boxy Wrappers) */}
+              {/* Structured Live News Cards with Reference Images & Source Pills */}
               {!turn.streaming && mergedSources.length > 0 && (
-                <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-slate-200/70 pt-2 text-[11px] dark:border-slate-800/70">
-                  <button
-                    type="button"
-                    onClick={() => setSourcesOpen((prev) => !prev)}
-                    className="inline-flex items-center gap-1 font-semibold text-cyan-600 hover:underline dark:text-cyan-400"
-                  >
-                    <Globe className="h-3 w-3" />
-                    Sources ({mergedSources.length})
-                    {sourcesOpen ? (
-                      <ChevronUp className="h-3 w-3" />
-                    ) : (
-                      <ChevronDown className="h-3 w-3" />
-                    )}
-                  </button>
-                  {(sourcesOpen ? mergedSources : mergedSources.slice(0, 4)).map((src, idx) => (
-                    <a
-                      key={`${src.uri}-${idx}`}
-                      href={src.uri}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex max-w-[200px] items-center gap-1 truncate rounded-full border border-slate-200 bg-slate-100/80 px-2.5 py-0.5 text-[10px] font-medium text-slate-700 transition hover:border-cyan-400 hover:text-cyan-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:text-cyan-300"
-                    >
-                      <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-70" />
-                      <span className="truncate">{src.title || src.uri}</span>
-                    </a>
-                  ))}
-                  {!sourcesOpen && mergedSources.length > 3 && (
+                <div className="mt-3 space-y-2 border-t border-slate-200/70 pt-2.5 text-[11px] dark:border-slate-800/70">
+                  {(isNewsTurn || mergedSources.some((s) => Boolean(s.imageUrl))) && (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {(sourcesOpen ? mergedSources : mergedSources.slice(0, 4))
+                        .filter((src) => isNewsTurn || Boolean(src.imageUrl))
+                        .map((src, idx) => (
+                          <a
+                            key={`card-${src.uri}-${idx}`}
+                            href={src.uri}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="group flex items-center gap-2.5 overflow-hidden rounded-xl border border-slate-200/80 bg-white/80 p-2 transition hover:border-cyan-400 dark:border-slate-800 dark:bg-slate-900/75"
+                          >
+                            {src.imageUrl ? (
+                              <img
+                                src={src.imageUrl}
+                                alt={src.title}
+                                loading="lazy"
+                                className="h-14 w-16 shrink-0 rounded-lg object-cover bg-slate-800"
+                              />
+                            ) : (
+                              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-cyan-500/12 text-cyan-500">
+                                <Globe className="h-5 w-5" />
+                              </div>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="line-clamp-2 text-[11px] font-bold leading-snug text-slate-800 group-hover:text-cyan-600 dark:text-slate-100 dark:group-hover:text-cyan-300">
+                                {src.title || src.uri}
+                              </div>
+                              <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
+                                {(() => {
+                                  try {
+                                    return new URL(src.uri).hostname.replace(/^www\./, '');
+                                  } catch {
+                                    return src.uri;
+                                  }
+                                })()}
+                              </div>
+                            </div>
+                          </a>
+                        ))}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                     <button
                       type="button"
-                      onClick={() => setSourcesOpen(true)}
-                      className="text-slate-400 hover:text-cyan-500"
+                      onClick={() => setSourcesOpen((prev) => !prev)}
+                      className="inline-flex items-center gap-1 font-semibold text-cyan-600 hover:underline dark:text-cyan-400"
                     >
-                      +{mergedSources.length - 3} more
+                      <Globe className="h-3 w-3" />
+                      Sources ({mergedSources.length})
+                      {sourcesOpen ? (
+                        <ChevronUp className="h-3 w-3" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3" />
+                      )}
                     </button>
-                  )}
+                    {(sourcesOpen ? mergedSources : mergedSources.slice(0, 4)).map((src, idx) => (
+                      <a
+                        key={`${src.uri}-${idx}`}
+                        href={src.uri}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex max-w-[200px] items-center gap-1 truncate rounded-full border border-slate-200 bg-slate-100/80 px-2.5 py-0.5 text-[10px] font-medium text-slate-700 transition hover:border-cyan-400 hover:text-cyan-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:text-cyan-300"
+                      >
+                        <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-70" />
+                        <span className="truncate">{src.title || src.uri}</span>
+                      </a>
+                    ))}
+                    {!sourcesOpen && mergedSources.length > 4 && (
+                      <button
+                        type="button"
+                        onClick={() => setSourcesOpen(true)}
+                        className="text-slate-400 hover:text-cyan-500"
+                      >
+                        +{mergedSources.length - 4} more
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 

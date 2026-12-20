@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   Camera,
   ChevronUp,
   Download,
@@ -485,7 +486,10 @@ export default function App() {
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
   const scrollAnchorRef = useRef<HTMLDivElement | null>(null);
+  const userScrolledUpRef = useRef(false);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
   const apkPollTimersRef = useRef<Record<string, number>>({});
   const customVoiceAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -527,6 +531,24 @@ export default function App() {
     setBusy(false);
     showToast('জেনারেশন বন্ধ করা হয়েছে');
   }, [showToast]);
+
+  const lastTurn = state.turns[state.turns.length - 1];
+  const lastTurnResponseLen = lastTurn?.response?.length ?? 0;
+  const lastTurnStreaming = Boolean(lastTurn?.streaming);
+
+  useEffect(() => {
+    if (state.view !== 'chat' || !lastTurnStreaming || userScrolledUpRef.current) return;
+    // Pause auto-scroll once a long code block/answer passes readable threshold unless near bottom
+    const el = mainScrollRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (lastTurnResponseLen < 1200 && distFromBottom < 260) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else if (distFromBottom > 140) {
+      userScrolledUpRef.current = true;
+      setShowScrollToBottom(true);
+    }
+  }, [state.view, lastTurnStreaming, lastTurnResponseLen]);
 
   const sendSystemNotification = useCallback(
     (title: string, body: string) => {
@@ -1578,6 +1600,12 @@ export default function App() {
         balance?: number;
         proExpiresAt?: string;
         proExpiryDate?: string;
+        boundDeviceId?: string;
+        deviceLockEnabled?: boolean;
+        recoveryEmail?: string;
+        recoveryPhone?: string;
+        recoveryEmailVerified?: boolean;
+        recoveryPhoneVerified?: boolean;
         features?: Partial<UserFeatureAccess>;
       }
     ) => {
@@ -2550,6 +2578,8 @@ export default function App() {
     if (previewHtml) {
       setPreviewHtml(null);
     }
+    userScrolledUpRef.current = false;
+    setShowScrollToBottom(false);
     window.setTimeout(() => {
       scrollAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     }, 80);
@@ -4197,6 +4227,61 @@ export default function App() {
     );
   }
 
+  // Strict Device Binding Enforcement Lock Screen (Master Admin retains full bypass)
+  if (
+    !isAdmin &&
+    currentUserRecord.deviceLockEnabled &&
+    currentUserRecord.boundDeviceId &&
+    currentUserRecord.boundDeviceId !== deviceId
+  ) {
+    return (
+      <div className="fixed inset-0 flex items-center justify-center bg-[#070B14] p-5 text-slate-100">
+        <div className="w-full max-w-md space-y-4 rounded-3xl border border-rose-500/45 bg-slate-900 p-6 text-center shadow-2xl">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-400">
+            <ShieldAlert className="h-7 w-7" />
+          </div>
+          <h2 className="font-display text-lg font-extrabold text-white">
+            অনুমোদিত নয় এমন ডিভাইস শনাক্ত হয়েছে
+          </h2>
+          <p className="text-xs leading-relaxed text-slate-300">
+            এই অ্যাকাউন্টটি অন্য একটি ডিভাইসে লক (Strict Device Binding) করা রয়েছে। ডিভাইস পরিবর্তন বা আনবাইন্ড করতে অ্যাডমিনের সাথে যোগাযোগ করুন।
+          </p>
+          <div className="rounded-xl border border-slate-700 bg-slate-950/70 p-2.5 font-mono text-[10px] text-slate-400">
+            Current Device: {deviceId}
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setSupportHubOpen(true)}
+              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-cyan-600 text-xs font-bold text-white"
+            >
+              <SupportHeadsetIcon className="h-4 w-4" /> Support Hub
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-700 text-xs font-bold text-slate-300"
+            >
+              <LogOut className="h-4 w-4" /> Sign Out
+            </button>
+          </div>
+        </div>
+        {supportHubOpen && (
+          <SupportHubModal
+            socialLinks={state.socialLinks}
+            onClose={() => setSupportHubOpen(false)}
+            onSendReport={handleSendUserReport}
+            onOpenStudioBot={() => {
+              setSupportHubOpen(false);
+              setInboxInitialTab('bot');
+              setInboxOpen(true);
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
   // Maintenance / Remote App OFF Kill-Switch Lock Screen
   if (!isAdmin && state.maintenanceMode) {
     return (
@@ -4773,8 +4858,35 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Viewport */}
+      {/* Main Viewport — Smart Auto-Scroll with User Scroll Override */}
       <main
+        ref={mainScrollRef}
+        onScroll={() => {
+          const el = mainScrollRef.current;
+          if (!el) return;
+          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          const isUp = distFromBottom > 140;
+          userScrolledUpRef.current = isUp;
+          setShowScrollToBottom(isUp);
+        }}
+        onWheel={() => {
+          const el = mainScrollRef.current;
+          if (!el) return;
+          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          if (distFromBottom > 80) {
+            userScrolledUpRef.current = true;
+            setShowScrollToBottom(true);
+          }
+        }}
+        onTouchMove={() => {
+          const el = mainScrollRef.current;
+          if (!el) return;
+          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          if (distFromBottom > 80) {
+            userScrolledUpRef.current = true;
+            setShowScrollToBottom(true);
+          }
+        }}
         className={`relative z-10 flex-1 overflow-y-auto px-3 pt-3 sm:px-4 ${
           state.view === 'chat' ? 'pb-48' : 'pb-32'
         }`}
@@ -5570,13 +5682,22 @@ export default function App() {
                         state.voiceLanguage === 'auto' ? 'Auto-Detect' : state.voiceLanguage
                       })`
                 }
-                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
+                aria-label={isListening ? 'Stop Voice Input' : 'Start Voice Input'}
+                className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-cyan-300/60 transition active:scale-95 ${
                   isListening
-                    ? 'bg-pink-600 text-white shadow-md shadow-pink-500/40 animate-pulse'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    ? 'bnx-mic-orb-active text-white'
+                    : 'bnx-mic-orb text-cyan-100 hover:brightness-110'
                 }`}
               >
-                {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                <span
+                  aria-hidden="true"
+                  className="bnx-mic-ring pointer-events-none absolute inset-[-3px] rounded-full border border-dashed border-cyan-300/45"
+                />
+                {isListening ? (
+                  <MicOff className="relative z-10 h-4 w-4 drop-shadow-[0_0_8px_rgba(255,255,255,0.9)]" />
+                ) : (
+                  <Mic className="relative z-10 h-4 w-4 drop-shadow-[0_0_8px_rgba(125,211,252,0.95)]" />
+                )}
               </button>
             )}
 
@@ -5602,6 +5723,21 @@ export default function App() {
               </button>
             )}
           </div>
+
+          {showScrollToBottom && state.view === 'chat' && (
+            <button
+              type="button"
+              aria-label="Scroll to bottom"
+              onClick={() => {
+                userScrolledUpRef.current = false;
+                setShowScrollToBottom(false);
+                scrollAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+              }}
+              className="pointer-events-auto absolute -top-14 left-1/2 z-40 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full border border-cyan-400/50 bg-slate-900/90 text-cyan-200 shadow-[0_6px_18px_rgba(34,211,238,0.35)] backdrop-blur-md transition hover:bg-cyan-600 hover:text-white active:scale-95"
+            >
+              <ArrowDown className="h-4 w-4" />
+            </button>
+          )}
         </div>
       )}
 

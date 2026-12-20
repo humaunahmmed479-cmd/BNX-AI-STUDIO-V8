@@ -23,6 +23,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [confirm, setConfirm] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [showRecoveryPanel, setShowRecoveryPanel] = useState(false);
+  const [recoveryAltEmail, setRecoveryAltEmail] = useState('');
   const [msg, setMsg] = useState<{ text: string; type: 'err' | 'ok' | '' }>({ text: '', type: '' });
 
   const handleGoogle = async () => {
@@ -65,10 +67,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
   };
 
-  const handleForgot = async () => {
-    const cleanEmail = email.trim().toLowerCase();
+  const handleForgot = () => {
+    setMsg({ text: '', type: '' });
+    setShowRecoveryPanel((prev) => !prev);
+  };
+
+  const handleSendResetToEmail = async (targetEmail: string) => {
+    const cleanEmail = targetEmail.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setMsg({ text: 'আগে আপনার ইমেইল ঠিকানা লিখুন।', type: 'err' });
+      setMsg({ text: 'আগে একটি সঠিক ইমেইল ঠিকানা লিখুন।', type: 'err' });
       return;
     }
     setBusy(true);
@@ -268,9 +275,55 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             onClick={handleForgot}
             className="min-h-[36px] font-semibold text-cyan-300 hover:text-cyan-200"
           >
-            Forgot Password?
+            {showRecoveryPanel ? 'Close Recovery' : 'Forgot Password?'}
           </button>
         </div>
+
+        {showRecoveryPanel && (
+          <div className="mt-3 space-y-2.5 rounded-2xl border border-cyan-400/35 bg-slate-950/75 p-3.5 text-xs">
+            <div className="flex items-center gap-1.5 font-bold text-cyan-300">
+              <ShieldCheck className="h-4 w-4" />
+              Account Recovery Options
+            </div>
+            <p className="text-[11px] leading-relaxed text-slate-300">
+              আপনার ভেরিফায়েড রিকভারি মাধ্যম বেছে নিন:
+            </p>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleSendResetToEmail(email)}
+              className="flex w-full items-center justify-between rounded-xl border border-cyan-400/30 bg-cyan-500/10 px-3 py-2 text-left text-[11px] font-semibold text-cyan-100 transition hover:bg-cyan-500/20 disabled:opacity-50"
+            >
+              <span>1. Primary Gmail Reset Link</span>
+              <span className="font-mono text-[10px] text-cyan-300">Send Link</span>
+            </button>
+            <div className="space-y-1.5 rounded-xl border border-white/10 bg-white/[0.04] p-2.5">
+              <div className="text-[11px] font-semibold text-slate-200">
+                2. Recovery Gmail Reset
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  type="email"
+                  value={recoveryAltEmail}
+                  onChange={(e) => setRecoveryAltEmail(e.target.value)}
+                  placeholder="recovery@gmail.com"
+                  className="min-w-0 flex-1 rounded-lg border border-slate-500/30 bg-slate-900 px-2.5 py-1.5 text-[11px] text-white placeholder-slate-400 outline-none focus:border-cyan-400"
+                />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleSendResetToEmail(recoveryAltEmail || email)}
+                  className="shrink-0 rounded-lg bg-cyan-600 px-2.5 py-1.5 text-[10px] font-bold text-white hover:bg-cyan-500 disabled:opacity-50"
+                >
+                  Send
+                </button>
+              </div>
+            </div>
+            <div className="rounded-xl border border-amber-400/25 bg-amber-500/10 px-3 py-2 text-[10px] leading-relaxed text-amber-200">
+              3. Phone SMS OTP: লাইভ SMS রিকভারির জন্য Firebase Console &gt; Authentication &gt; Phone provider সক্রিয় থাকতে হবে। ফোন নম্বর প্রোফাইলের Security সেকশনে বাইন্ড করে রাখতে পারবেন।
+            </div>
+          </div>
+        )}
 
         {/* Submit Button */}
         <button

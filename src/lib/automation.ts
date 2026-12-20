@@ -116,7 +116,7 @@ export function detectDualModeRequest(rawPrompt: string): DualModeDetection {
   }
 
   const mentionsTarget =
-    /\b(youtube|yt|termux|code\s*editor|acode|spck|browser|chrome|telegram)\b|ইউটিউব|টারমাক্স|কোড\s*এডিটর|ব্রাউজার/i.test(
+    /\b(youtube|yt|termux|code\s*editor|acode|spck|browser|chrome|telegram|tiktok|free\s*fire|ff)\b|ইউটিউব|টারমাক্স|কোড\s*এডিটর|ব্রাউজার|টেলিগ্রাম|টিকটক|ফ্রি\s*ফায়ার|ফ্রি\s*ফায়ার/i.test(
       text
     );
 
@@ -129,13 +129,15 @@ export function detectDualModeRequest(rawPrompt: string): DualModeDetection {
   else if (/\btermux\b|টারমাক্স/i.test(text)) targetApp = 'Termux';
   else if (/\b(code\s*editor|acode|spck)\b|কোড\s*এডিটর/i.test(text)) targetApp = 'Code Editor';
   else if (/\btelegram\b|টেলিগ্রাম/i.test(text)) targetApp = 'Telegram';
+  else if (/\btiktok\b|টিকটক/i.test(text)) targetApp = 'TikTok';
+  else if (/\b(free\s*fire|ff)\b|ফ্রি\s*ফায়ার|ফ্রি\s*ফায়ার/i.test(text)) targetApp = 'Free Fire';
 
   // Mode A: Question / asking for commands or explanation (no launch)
   const isQuestionOnly =
     /(?:কমান্ড\s*দাও|কমান্ড\s*বলো|কমান্ড\s*লেখো|দেখাও|কিভাবে|কীভাবে|command\s*(?:list|suggest|for|give|show)|how\s*to|teach\s*me)/i.test(
       text
     ) &&
-    !/(?:ওপেন\s*করে|খুলে|চালু\s*করে|সার্চ\s*করো|চালাও|বসাও|পাস্ট|পেস্ট|open\s+.*(?:and|to)\s+|launch\s+.*(?:and|to)\s+)/i.test(
+    !/(?:ওপেন\s*করে|খুলে|চালু\s*করে|সার্চ\s*করো|চালাও|বসাও|সেট\s*আপ|পাস্ট|পেস্ট|open\s+.*(?:and|to)\s+|launch\s+.*(?:and|to)\s+)/i.test(
       text
     );
 
@@ -148,9 +150,9 @@ export function detectDualModeRequest(rawPrompt: string): DualModeDetection {
     };
   }
 
-  // Mode B: Explicit open + execute / search / paste action
+  // Mode B: Explicit open + execute / search / HUD setup / paste action
   const isActionRequest =
-    /(?:ওপেন\s*করে|খুলে|সার্চ\s*করো|চালাও|রান\s*করো|বসাও|পেস্ট\s*করো|open\s+|launch\s+|run\s+in\s+|search\s+on\s+)/i.test(
+    /(?:ওপেন\s*করে|খুলে|চালু\s*করে|সার্চ\s*করো|চালাও|রান\s*করো|বসাও|সেট\s*আপ|পেস্ট\s*করো|open\s+|launch\s+|run\s+in\s+|search\s+on\s+)/i.test(
       text
     );
 
@@ -166,7 +168,7 @@ export function detectDualModeRequest(rawPrompt: string): DualModeDetection {
   } else {
     extractedCommand = text
       .replace(
-        /^(?:youtube|yt|termux|code\s*editor|acode|browser|chrome|ইউটিউব|টারমাক্স|কোড\s*এডিটর|ব্রাউজার)\s*(?:ওপেন\s*করে|খুলে|open\s*koro|open\s*and)\s*/i,
+        /^(?:youtube|yt|termux|code\s*editor|acode|browser|chrome|telegram|tiktok|free\s*fire|ইউটিউব|টারমাক্স|কোড\s*এডিটর|ব্রাউজার|টেলিগ্রাম|টিকটক|ফ্রি\s*ফায়ার|ফ্রি\s*ফায়ার)\s*(?:ওপেন\s*করে|খুলে|open\s*koro|open\s*and)\s*/i,
         ''
       )
       .replace(/\s*(?:সার্চ\s*করো|চালাও|রান\s*করো|বসাও|পেস্ট\s*করো|search\s*koro|run\s*koro)$/i, '')
@@ -187,11 +189,20 @@ export function detectDualModeRequest(rawPrompt: string): DualModeDetection {
 
 export function buildTargetAppDeepLink(targetApp: string, command: string): string {
   const encoded = encodeURIComponent(command.trim());
+  const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
   switch (targetApp) {
     case 'YouTube':
-      return `https://www.youtube.com/results?search_query=${encoded}`;
+      return isAndroid
+        ? `vnd.youtube://results?search_query=${encoded}`
+        : `https://www.youtube.com/results?search_query=${encoded}`;
     case 'Telegram':
-      return `https://t.me/bnxknirob`;
+      return isAndroid ? 'tg://resolve?domain=bnxknirob' : 'https://t.me/bnxknirob';
+    case 'TikTok':
+      return isAndroid
+        ? 'snssdk1233://user/profile/bnxknirob'
+        : 'https://www.tiktok.com/@bnxknirob';
+    case 'Free Fire':
+      return 'intent://#Intent;package=com.dts.freefireth;end';
     case 'Browser':
       if (/^https?:\/\//i.test(command.trim())) return command.trim();
       return `https://www.google.com/search?q=${encoded}`;
