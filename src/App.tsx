@@ -4683,13 +4683,9 @@ export default function App() {
             type="button"
             onClick={() => setSettingsOpen(true)}
             title="Profile, Channels, Voice & Settings"
-            className="flex h-8 w-8 shrink-0 aspect-square items-center justify-center overflow-hidden rounded-full border-2 border-cyan-400/70 p-0.5 sm:h-9 sm:w-9"
+            className="flex h-8 w-8 shrink-0 aspect-square items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 text-cyan-600 transition hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800/80 dark:text-cyan-400 sm:h-9 sm:w-9"
           >
-            <img
-              src="/app-icon.jpg"
-              alt="Account"
-              className="h-full w-full aspect-square rounded-full object-cover"
-            />
+            <Settings className="h-4 w-4 shrink-0" />
           </button>
         </div>
       </header>
@@ -5672,33 +5668,35 @@ export default function App() {
             </button>
 
             {(isAdmin || visibility.showVoiceCallControls) && (
-              <button
-                type="button"
-                onClick={() => void handleVoiceInput()}
-                title={
-                  isListening
-                    ? 'মাইক্রোফোন বন্ধ করুন'
-                    : `ভয়েস ইনপুট চালু করুন (${
-                        state.voiceLanguage === 'auto' ? 'Auto-Detect' : state.voiceLanguage
-                      })`
-                }
-                aria-label={isListening ? 'Stop Voice Input' : 'Start Voice Input'}
-                className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-cyan-300/60 transition active:scale-95 ${
-                  isListening
-                    ? 'bnx-mic-orb-active text-white'
-                    : 'bnx-mic-orb text-cyan-100 hover:brightness-110'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className="bnx-mic-ring pointer-events-none absolute inset-[-3px] rounded-full border border-dashed border-cyan-300/45"
-                />
-                {isListening ? (
-                  <MicOff className="relative z-10 h-4 w-4 drop-shadow-[0_0_8px_rgba(255,255,255,0.9)]" />
-                ) : (
-                  <Mic className="relative z-10 h-4 w-4 drop-shadow-[0_0_8px_rgba(125,211,252,0.95)]" />
-                )}
-              </button>
+              <div className="flex flex-1 items-center justify-center">
+                <button
+                  type="button"
+                  onClick={() => void handleVoiceInput()}
+                  title={
+                    isListening
+                      ? 'মাইক্রোফোন বন্ধ করুন'
+                      : `ভয়েস ইনপুট চালু করুন (${
+                          state.voiceLanguage === 'auto' ? 'Auto-Detect' : state.voiceLanguage
+                        })`
+                  }
+                  aria-label={isListening ? 'Stop Voice Input' : 'Start Voice Input'}
+                  className={`relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-cyan-300/70 transition active:scale-95 ${
+                    isListening
+                      ? 'bnx-mic-orb-active text-white shadow-[0_0_24px_rgba(236,72,153,0.85)]'
+                      : 'bnx-mic-orb text-cyan-100 shadow-[0_0_20px_rgba(34,211,238,0.65)] hover:brightness-110'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="bnx-mic-ring pointer-events-none absolute inset-[-4px] rounded-full border border-dashed border-cyan-300/60"
+                  />
+                  {isListening ? (
+                    <MicOff className="relative z-10 h-5 w-5 drop-shadow-[0_0_10px_rgba(255,255,255,0.95)]" />
+                  ) : (
+                    <Mic className="relative z-10 h-5 w-5 drop-shadow-[0_0_10px_rgba(125,211,252,0.95)]" />
+                  )}
+                </button>
+              </div>
             )}
 
             {busy ? (
