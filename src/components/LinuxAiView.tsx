@@ -26,6 +26,8 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 interface LinuxAiViewProps {
   canAccess: boolean;
   isAdmin: boolean;
+  userEmail?: string;
+  userName?: string;
   filterEnabled?: boolean;
   onBack: () => void;
 }
@@ -63,6 +65,8 @@ function extractRunnableCommands(markdown: string): string[] {
 export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
   canAccess,
   isAdmin,
+  userEmail,
+  userName,
   filterEnabled = true,
   onBack,
 }) => {
@@ -82,6 +86,15 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
   const [fastMode, setFastMode] = useState(true);
   const [bridgePingMs, setBridgePingMs] = useState<number | null>(null);
   const [refreshingBridge, setRefreshingBridge] = useState(false);
+  const [commandHistory, setCommandHistory] = useState<string[]>([]);
+  const [historyIndex, setHistoryIndex] = useState(-1);
+
+  const usernamePart = userName
+    ? userName.toLowerCase().replace(/[^a-z0-9_-]/g, '')
+    : userEmail
+    ? userEmail.split('@')[0].toLowerCase().replace(/[^a-z0-9_-]/g, '')
+    : 'nirob';
+  const promptPrefix = `${usernamePart || 'nirob'}@bnx-linux:~$ `;
 
   const terminalScrollRef = useRef<HTMLDivElement | null>(null);
   const assistantScrollRef = useRef<HTMLDivElement | null>(null);
@@ -201,6 +214,10 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
 
     setTargetMessages([...nextHistory, placeholderReply].slice(-maxLogItems));
     if (targetMode === 'terminal') {
+      if (prompt) {
+        setCommandHistory((prev) => [...prev, prompt]);
+        setHistoryIndex(-1);
+      }
       if (!overridePrompt) setTerminalInput('');
       setTerminalLoading(true);
     } else {
@@ -612,7 +629,7 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
                   </div>
                   {msg.role === 'user' ? (
                     <pre className="whitespace-pre-wrap font-mono text-xs text-emerald-200">
-                      $ {msg.content}
+                      {promptPrefix}{msg.content}
                     </pre>
                   ) : (
                     <div className="text-xs leading-relaxed">
@@ -643,14 +660,34 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
             className="shrink-0 flex items-center gap-2 border-t border-slate-800 bg-slate-900/95 p-2.5"
           >
             <span className="shrink-0 pl-1 font-mono text-xs font-bold text-emerald-400">
-              root@bnx:~$
+              {promptPrefix}
             </span>
             <input
               ref={terminalInputRef}
               type="text"
               value={terminalInput}
               onChange={(e) => setTerminalInput(e.target.value)}
-              placeholder="Termux বা Linux কমান্ড লিখুন…"
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  if (commandHistory.length === 0) return;
+                  const nextIdx = historyIndex === -1 ? commandHistory.length - 1 : Math.max(0, historyIndex - 1);
+                  setHistoryIndex(nextIdx);
+                  setTerminalInput(commandHistory[nextIdx] || '');
+                } else if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  if (historyIndex === -1 || commandHistory.length === 0) return;
+                  const nextIdx = historyIndex + 1;
+                  if (nextIdx >= commandHistory.length) {
+                    setHistoryIndex(-1);
+                    setTerminalInput('');
+                  } else {
+                    setHistoryIndex(nextIdx);
+                    setTerminalInput(commandHistory[nextIdx] || '');
+                  }
+                }
+              }}
+              placeholder="Termux বা Linux কমান্ড লিখুন (Up/Down history)…"
               className="min-w-0 flex-1 bg-transparent px-1 py-2 font-mono text-xs text-white placeholder-slate-500 outline-none"
             />
             <button

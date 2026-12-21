@@ -5144,6 +5144,8 @@ export default function App() {
             <LinuxAiView
               canAccess={canAccessLinuxAi}
               isAdmin={isAdmin}
+              userEmail={currentUserRecord.email}
+              userName={currentUserRecord.displayName}
               filterEnabled={state.contentFilterEnabled !== false}
               onBack={() => setState((prev) => ({ ...prev, view: 'chat' }))}
             />

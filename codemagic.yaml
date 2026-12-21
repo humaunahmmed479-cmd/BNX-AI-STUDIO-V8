@@ -1,0 +1,29 @@
+workflows:
+  bnx-android-apk-build:
+    name: BNX AI Studio Android APK
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      java: 17
+      node: 20
+    scripts:
+      - name: Install Web Dependencies & Build Bundle
+        script: |
+          npm install
+          npm run build
+      - name: Sync Web Assets to Android (If Applicable)
+        script: |
+          if [ -d "dist" ] && [ -d "android/app/src/main" ]; then
+            mkdir -p android/app/src/main/assets/public
+            cp -r dist/* android/app/src/main/assets/public/
+          fi
+      - name: Set Android SDK & Permissions
+        script: |
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > android/local.properties
+          chmod +x android/gradlew
+      - name: Build Debug APK
+        script: |
+          cd android
+          ./gradlew assembleDebug --no-daemon --stacktrace
+    artifacts:
+      - android/app/build/outputs/apk/debug/*.apk
