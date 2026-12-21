@@ -6,18 +6,21 @@ workflows:
     environment:
       java: 17
       node: 20
+      vars:
+        BNX_BACKEND_URL: "https://ais-pre-lnkzai73uidx5ysno3o7tb-763345106250.asia-northeast1.run.app"
     scripts:
       - name: Install Web Dependencies & Build Bundle
         script: |
           npm config set legacy-peer-deps true
           npm install --legacy-peer-deps
           npm run build
-      - name: Sync Web Assets to Android (If Applicable)
+          test -f dist/index.html
+      - name: Sync Web Assets to Android WebView Bundle
         script: |
-          if [ -d "dist" ] && [ -d "android/app/src/main" ]; then
-            mkdir -p android/app/src/main/assets/public
-            cp -r dist/* android/app/src/main/assets/public/
-          fi
+          rm -rf android/app/src/main/assets/public
+          mkdir -p android/app/src/main/assets/public
+          cp -r dist/* android/app/src/main/assets/public/
+          test -f android/app/src/main/assets/public/index.html
       - name: Set Android SDK & Permissions
         script: |
           echo "sdk.dir=$ANDROID_SDK_ROOT" > android/local.properties

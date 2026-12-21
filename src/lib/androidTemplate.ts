@@ -202,7 +202,7 @@ export function generateNativeAndroidProject(cfg: AndroidProjectConfig): Generat
     cfg.backendUrl ||
     process.env.APP_URL ||
     process.env.RENDER_EXTERNAL_URL ||
-    ''
+    'https://ais-pre-lnkzai73uidx5ysno3o7tb-763345106250.asia-northeast1.run.app'
   ).replace(/\/+$/, '');
 
   const files: GeneratedFile[] = [];

@@ -14,7 +14,9 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
-        val configuredUrl = ((project.findProperty("bnxBackendUrl") as String?) ?: System.getenv("BNX_BACKEND_URL") ?: "").replace("\"", "")
+        val defaultPublicBackendUrl = "https://ais-pre-lnkzai73uidx5ysno3o7tb-763345106250.asia-northeast1.run.app"
+        val rawConfiguredUrl = ((project.findProperty("bnxBackendUrl") as String?) ?: System.getenv("BNX_BACKEND_URL") ?: "").trim()
+        val configuredUrl = (if (rawConfiguredUrl.isNotBlank()) rawConfiguredUrl else defaultPublicBackendUrl).trimEnd('/').replace("\"", "")
         val sslPinHost = ((project.findProperty("bnxSslPinHost") as String?) ?: System.getenv("BNX_SSL_PIN_HOST") ?: "").replace("\"", "")
         val sslPinSha = ((project.findProperty("bnxSslPinSha256") as String?) ?: System.getenv("BNX_SSL_PIN_SHA256") ?: "").replace("\"", "")
         buildConfigField("String", "BNX_BACKEND_URL", "\"$configuredUrl\"")
@@ -94,5 +96,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.webkit:webkit:1.12.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }

@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">BNX AI STUDIO</string>
+    <string name="bnx_accessibility_desc">BNX AI Studio Universal App Automation (Termux, Code Editors, Browser, Search).</string>
+</resources>

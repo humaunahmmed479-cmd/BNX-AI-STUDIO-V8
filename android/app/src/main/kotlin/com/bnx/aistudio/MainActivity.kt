@@ -1,609 +1,522 @@
 package com.bnx.aistudio
 
 import android.Manifest
-import android.content.Context
+import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
+import android.util.Base64
+import android.view.View
+import android.webkit.DownloadListener
+import android.webkit.MimeTypeMap
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColor
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-
-enum class StudioStep { SPLASH, AUTH, MAIN }
-enum class MainTab { CHAT, MUSIC, PROJECTS, SETTINGS }
-
-data class ChatTurn(val prompt: String, val reply: String, val model: String)
-data class MusicTrack(val title: String, val notes: String, val model: String)
+import androidx.webkit.WebViewAssetLoader
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val cacheManager = CacheBuildManager(this)
-        val notifier = BnxNotificationHelper(this)
-        val securityReport = BnxSecurityGuard.runRaspAudit(this)
 
-        setContent {
-            if (!BuildConfig.DEBUG && !securityReport.isSafe) {
-                TamperGuardScreen(report = securityReport)
-                return@setContent
-            }
-            BnxNativeApp(
-                cacheManager = cacheManager,
-                notifier = notifier,
-                securityReport = securityReport,
-                hasOverlay = { Settings.canDrawOverlays(this) },
-                requestOverlay = {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                    startActivity(intent)
-                },
-                startOverlayBubble = {
-                    if (Settings.canDrawOverlays(this)) {
-                        val svc = Intent(this, FloatingAiOverlayService::class.java)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc)
-                        else startService(svc)
-                    }
-                }
-            )
-        }
-    }
-}
-
-@Composable
-fun TamperGuardScreen(report: SecurityAuditReport) {
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = Color(0xFF070B14)
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(28.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                "BNX RASP SECURITY SHIELD",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Black,
-                color = Color(0xFFF43F5E)
-            )
-            Spacer(Modifier.height(12.dp))
-            Text(
-                "Runtime integrity check blocked execution in an unsafe or instrumented environment.",
-                color = Color(0xFFCBD5E1),
-                fontSize = 14.sp
-            )
-            Spacer(Modifier.height(14.dp))
-            report.reasons.forEach { reason ->
-                Text("• $reason", color = Color(0xFFFDA4AF), fontSize = 12.sp)
-            }
-        }
-    }
-}
-
-@Composable
-fun BnxNativeApp(
-    cacheManager: CacheBuildManager,
-    notifier: BnxNotificationHelper,
-    securityReport: SecurityAuditReport,
-    hasOverlay: () -> Boolean,
-    requestOverlay: () -> Unit,
-    startOverlayBubble: () -> Unit
-) {
-    var step by remember { mutableStateOf(StudioStep.SPLASH) }
-    var tab by remember { mutableStateOf(MainTab.CHAT) }
-    var speed by remember { mutableStateOf("FAST") }
-    var activeModel by remember { mutableStateOf("gemini-4-hydrogen") }
-    var userEmail by remember { mutableStateOf("") }
-    var selectedThemeIdx by remember { mutableStateOf(0) }
-
-    val themeColors = listOf(
-        Pair(Color(0xFF0B1F3A), Color(0xFF28123D)),
-        Pair(Color(0xFF062C26), Color(0xFF0A1D37)),
-        Pair(Color(0xFF2D1248), Color(0xFF3E1025)),
-        Pair(Color(0xFF070B14), Color(0xFF0F172A))
-    )
-
-    val infiniteTransition = rememberInfiniteTransition(label = "geminiAura")
-    val auraTop by infiniteTransition.animateColor(
-        initialValue = themeColors[selectedThemeIdx].first,
-        targetValue = themeColors[selectedThemeIdx].second,
-        animationSpec = infiniteRepeatable(
-            animation = tween(5500, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "auraTop"
-    )
-    val auraBottom by infiniteTransition.animateColor(
-        initialValue = Color(0xFF070B14),
-        targetValue = Color(0xFF0B2228),
-        animationSpec = infiniteRepeatable(
-            animation = tween(6800, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "auraBottom"
-    )
-
-    LaunchedEffect(Unit) {
-        delay(1200)
-        step = StudioStep.AUTH
+    companion object {
+        private const val LOCAL_APP_ORIGIN = "https://appassets.androidplatform.net"
+        private const val PUBLIC_ASSETS_PREFIX = "public/"
     }
 
-    Surface(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(auraTop, Color(0xFF0A0F1E), auraBottom))),
-        color = Color.Transparent
-    ) {
-        when (step) {
-            StudioStep.SPLASH -> SplashScreen()
-            StudioStep.AUTH -> LoginScreen(onSuccess = { email ->
-                userEmail = email.trim().lowercase()
-                step = StudioStep.MAIN
-            })
-            StudioStep.MAIN -> MainStudioScreen(
-                tab = tab,
-                speed = speed,
-                activeModel = activeModel,
-                isAdmin = userEmail == "humaunahmmed479@gmail.com",
-                selectedThemeIdx = selectedThemeIdx,
-                onSelectTab = { tab = it },
-                onCycleSpeed = {
-                    speed = when (speed) {
-                        "NORMAL" -> "FAST"
-                        "FAST" -> "TURBO"
-                        else -> "NORMAL"
-                    }
-                },
-                onSelectModel = { activeModel = it },
-                onSelectTheme = { selectedThemeIdx = it },
-                cacheManager = cacheManager,
-                notifier = notifier,
-                securityReport = securityReport,
-                hasOverlay = hasOverlay,
-                requestOverlay = requestOverlay,
-                startOverlayBubble = startOverlayBubble
-            )
-        }
-    }
-}
+    private var webViewInstance: WebView? = null
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingWebPermissionRequest: PermissionRequest? = null
+    private var automationBridge: AutomationBridge? = null
+    private lateinit var cacheManager: CacheBuildManager
+    private lateinit var notifier: BnxNotificationHelper
 
-@Composable
-fun SplashScreen() {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            ProcessingCoreOrb(sizeDp = 120)
-            Spacer(Modifier.height(16.dp))
-            Text("BNX", fontSize = 40.sp, fontWeight = FontWeight.Black, color = Color(0xFF67E8F9))
-            Text("AI STUDIO PRO", fontSize = 13.sp, letterSpacing = 3.sp, color = Color(0xFF94A3B8))
-        }
-    }
-}
-
-@Composable
-fun LoginScreen(onSuccess: (String) -> Unit) {
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var isRegister by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Text("BNX AI STUDIO", fontSize = 30.sp, fontWeight = FontWeight.Black, color = Color(0xFF67E8F9))
-        Text("ENTER THE FUTURE OF AI", fontSize = 11.sp, letterSpacing = 2.sp, color = Color(0xFFA78BFA))
-        Spacer(Modifier.height(24.dp))
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(Color(0xB811192D))
-                .border(1.dp, Color(0x3867E8F9), RoundedCornerShape(24.dp))
-                .padding(20.dp)
-        ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !isRegister, onClick = { isRegister = false }, label = { Text("Login") }, modifier = Modifier.weight(1f))
-                FilterChip(selected = isRegister, onClick = { isRegister = true }, label = { Text("Register") }, modifier = Modifier.weight(1f))
-            }
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(
-                value = email,
-                onValueChange = { email = it },
-                label = { Text("Email Address") },
-                modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
-            )
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Password") },
-                modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
-            )
-            Spacer(Modifier.height(16.dp))
-            Button(
-                onClick = { if (email.contains("@") && password.length >= 6) onSuccess(email) },
-                modifier = Modifier.fillMaxWidth().height(50.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))
-            ) {
-                Text(if (isRegister) "CREATE ACCOUNT" else "LOGIN", fontWeight = FontWeight.Bold)
-            }
-        }
-    }
-}
-
-@Composable
-fun MainStudioScreen(
-    tab: MainTab,
-    speed: String,
-    activeModel: String,
-    isAdmin: Boolean,
-    selectedThemeIdx: Int,
-    onSelectTab: (MainTab) -> Unit,
-    onCycleSpeed: () -> Unit,
-    onSelectModel: (String) -> Unit,
-    onSelectTheme: (Int) -> Unit,
-    cacheManager: CacheBuildManager,
-    notifier: BnxNotificationHelper,
-    securityReport: SecurityAuditReport,
-    hasOverlay: () -> Boolean,
-    requestOverlay: () -> Unit,
-    startOverlayBubble: () -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val prefs = remember { context.getSharedPreferences("bnx_studio_prefs", Context.MODE_PRIVATE) }
-    var backendUrl by remember {
-        mutableStateOf(
-            prefs.getString("backend_url", BuildConfig.BNX_BACKEND_URL) ?: BuildConfig.BNX_BACKEND_URL
-        )
-    }
-    val client = remember { GeminiStudioClient(backendUrl, securityReport.signingCertSha256) }
-    var prompt by remember { mutableStateOf("") }
-    var loading by remember { mutableStateOf(false) }
-    val turns = remember { mutableStateListOf<ChatTurn>() }
-    val musicHistory = remember { mutableStateListOf<MusicTrack>() }
-    val cachedFiles = remember { mutableStateListOf(*cacheManager.listCachedBuilds().toTypedArray()) }
-
-    var grantedFolderUri by remember { mutableStateOf<Uri?>(null) }
-    var notificationsGranted by remember { mutableStateOf(notifier.hasNotificationPermission()) }
-    var storageGranted by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
-            } else {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-            }
-        )
-    }
-
-    val runtimePermLauncher = rememberLauncherForActivityResult(
+    private val runtimePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notificationsGranted = results[Manifest.permission.POST_NOTIFICATIONS] == true || notifier.hasNotificationPermission()
-            storageGranted = results[Manifest.permission.READ_MEDIA_IMAGES] == true
-        } else {
-            storageGranted = results[Manifest.permission.READ_EXTERNAL_STORAGE] == true
+        val req = pendingWebPermissionRequest
+        pendingWebPermissionRequest = null
+        if (req != null) {
+            val audioGranted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            val camGranted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+            val grantedResources = req.resources.filter { res ->
+                when (res) {
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> audioGranted
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> camGranted
+                    else -> true
+                }
+            }.toTypedArray()
+            if (grantedResources.isNotEmpty()) {
+                req.grant(grantedResources)
+            } else {
+                req.deny()
+            }
         }
-        if (notificationsGranted) {
-            notifier.notifyUser("BNX AI Studio", "Notifications enabled for AI completions & builds.")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            results[Manifest.permission.POST_NOTIFICATIONS] == true
+        ) {
+            notifier.notifyUser("BNX AI STUDIO", "Notifications enabled.")
         }
     }
 
-    val folderPicker = rememberLauncherForActivityResult(
+    private val folderPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-            grantedFolderUri = uri
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+                // Persistable permission optional on some providers
+            }
             cacheManager.writeNamedFileToGrantedFolder(
                 treeUri = uri,
                 exactFileName = "BNX_AI_Studio_Workspace.txt",
                 mimeType = "text/plain",
-                contentBytes = "BNX AI Studio Workspace Ready\n".toByteArray()
+                contentBytes = "BNX AI Studio Workspace Ready\n".toByteArray(Charsets.UTF_8)
+            )
+            AutomationBridge.dispatchJsEvent(
+                "bnx-folder-granted",
+                JSONObject().apply { put("uri", uri.toString()) }.toString()
             )
         }
     }
 
-    LaunchedEffect(Unit) {
-        val toRequest = mutableListOf<String>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (!notificationsGranted) toRequest.add(Manifest.permission.POST_NOTIFICATIONS)
-            if (!storageGranted) toRequest.add(Manifest.permission.READ_MEDIA_IMAGES)
-        } else if (!storageGranted) {
-            toRequest.add(Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
-        if (toRequest.isNotEmpty()) {
-            runtimePermLauncher.launch(toRequest.toTypedArray())
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = filePathCallback ?: return@registerForActivityResult
+        filePathCallback = null
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val data = result.data
+            val clip = data?.clipData
+            if (clip != null && clip.itemCount > 0) {
+                val uris = Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+                callback.onReceiveValue(uris)
+            } else if (data?.data != null) {
+                callback.onReceiveValue(arrayOf(data.data!!))
+            } else {
+                callback.onReceiveValue(null)
+            }
+        } else {
+            callback.onReceiveValue(null)
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("BNX AI STUDIO", color = Color(0xFF67E8F9), fontWeight = FontWeight.Black, fontSize = 16.sp)
-                TextButton(onClick = onCycleSpeed) {
-                    Text(speed, color = Color(0xFFF97316), fontWeight = FontWeight.Bold)
-                }
-            }
-
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (!notificationsGranted) {
-                    FilledTonalButton(onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            runtimePermLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
-                        }
-                    }) { Text("Alerts", fontSize = 11.sp) }
-                }
-                if (grantedFolderUri == null) {
-                    FilledTonalButton(onClick = { folderPicker.launch(null) }) {
-                        Text("Folder", fontSize = 11.sp)
-                    }
-                }
-                if (!hasOverlay()) {
-                    FilledTonalButton(onClick = requestOverlay) { Text("Bubble", fontSize = 11.sp) }
-                } else {
-                    FilledTonalButton(onClick = startOverlayBubble) { Text("Orb", fontSize = 11.sp) }
-                }
-            }
-
-            when (tab) {
-                MainTab.CHAT -> {
-                    if (turns.isEmpty() && !loading) {
-                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                ProcessingCoreOrb(sizeDp = 86)
-                                Spacer(Modifier.height(14.dp))
-                                Text("BNX AI STUDIO", color = Color(0xFF67E8F9), fontSize = 22.sp, fontWeight = FontWeight.Black)
-                                Spacer(Modifier.height(6.dp))
-                                Text("Just describe what you want to create.", color = Color(0xFF94A3B8), fontSize = 13.sp)
-                            }
-                        }
-                    } else {
-                        LazyColumn(
-                            Modifier.weight(1f),
-                            contentPadding = PaddingValues(bottom = 96.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(turns) { t ->
-                                Column(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF172036)).padding(14.dp)
-                                ) {
-                                    Text(t.prompt, color = Color(0xFF67E8F9), fontWeight = FontWeight.Bold)
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(t.model, color = Color(0xFFA78BFA), fontSize = 11.sp)
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(t.reply, color = Color.White, fontSize = 14.sp)
-                                }
-                            }
-                            if (loading) {
-                                item {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        ProcessingCoreOrb(sizeDp = 44)
-                                        Text("Processing Core Active…", color = Color(0xFFA78BFA))
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Row(
-                        Modifier.fillMaxWidth().padding(bottom = 78.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = prompt,
-                            onValueChange = { prompt = it },
-                            placeholder = { Text("Tell BNX AI what to create…") },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(24.dp),
-                            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
-                        )
-                        Button(
-                            enabled = !loading && prompt.isNotBlank(),
-                            onClick = {
-                                val q = prompt
-                                prompt = ""
-                                loading = true
-                                scope.launch {
-                                    val res = client.sendPrompt(
-                                        prompt = q,
-                                        model = activeModel,
-                                        thinkingLevel = when (speed) {
-                                            "TURBO" -> "XHIGH"
-                                            "NORMAL" -> "MEDIUM"
-                                            else -> "LOW"
-                                        }
-                                    )
-                                    val replyText = res.getOrElse { "Error: ${it.message}" }
-                                    turns.add(ChatTurn(q, replyText, activeModel))
-                                    val lower = q.lowercase()
-                                    if (lower.contains("music") || lower.contains("song") || lower.contains("lyrics") || lower.contains("গান")) {
-                                        musicHistory.add(0, MusicTrack(q.take(50), replyText, activeModel))
-                                    }
-                                    loading = false
-                                    notifier.notifyUser("BNX AI Ready", replyText.take(120))
-                                }
-                            }
-                        ) { Text("Send") }
-                    }
-                }
-                MainTab.MUSIC -> {
-                    Text("Music History (${musicHistory.size})", color = Color(0xFFF472B6), fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Spacer(Modifier.height(10.dp))
-                    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(musicHistory) { track ->
-                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0xFF172036)).padding(12.dp)) {
-                                Text(track.title, color = Color(0xFFF472B6), fontWeight = FontWeight.Bold)
-                                Text(track.notes.take(240), color = Color.White, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-                MainTab.PROJECTS -> {
-                    Text("Cache APK Staging (${cachedFiles.size} cached)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            val f = cacheManager.stageBuildArtifact("BNX AI STUDIO", "1.0.0", "BNX_APK_STAGE".toByteArray())
-                            cachedFiles.add(0, f)
-                            notifier.notifyUser("Build Staged in Cache", f.name)
-                        }) { Text("Stage in Cache") }
-                        OutlinedButton(onClick = {
-                            cacheManager.clearAllCacheBuilds()
-                            cachedFiles.clear()
-                        }) { Text("Clear Cache") }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(cachedFiles) { file ->
-                            Text("📦 ${file.name} (cacheDir)", color = Color(0xFF94A3B8), fontSize = 13.sp)
-                        }
-                    }
-                }
-                MainTab.SETTINGS -> {
-                    val modelList = listOf(
-                        "gemini-4-hydrogen",
-                        "gemini-4-neon",
-                        "gemini-4-carbon",
-                        "gemini-3.5-flash-lite",
-                        "gemini-3.1-pro-preview",
-                        "gemini-3-flash-preview",
-                        "gemini-2.5-pro",
-                        "gemini-2.5-flash",
-                        "gemini-2.5-flash-lite"
+    private fun readUriAsCompressedDataUrl(uri: Uri): String? {
+        return try {
+            val mime = contentResolver.getType(uri) ?: "image/jpeg"
+            if (!mime.startsWith("image/")) return null
+            contentResolver.openInputStream(uri)?.use { stream ->
+                val bmp = BitmapFactory.decodeStream(stream) ?: return null
+                val maxDim = 1024
+                val scale = minOf(1f, maxDim.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
+                val scaled = if (scale < 0.99f) {
+                    Bitmap.createScaledBitmap(
+                        bmp,
+                        (bmp.width * scale).toInt().coerceAtLeast(1),
+                        (bmp.height * scale).toInt().coerceAtLeast(1),
+                        true
                     )
-                    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        item {
-                            Text("API Model", color = Color(0xFF67E8F9), fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        }
-                        items(modelList) { modelId ->
-                            FilledTonalButton(
-                                onClick = { onSelectModel(modelId) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(if (activeModel == modelId) "✓ $modelId" else modelId)
-                            }
-                        }
-                        item {
-                            Spacer(Modifier.height(6.dp))
-                            Text("Background Theme", color = Color(0xFFA78BFA), fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                (0..3).forEach { idx ->
-                                    FilterChip(
-                                        selected = selectedThemeIdx == idx,
-                                        onClick = { onSelectTheme(idx) },
-                                        label = { Text("Theme ${idx + 1}") }
-                                    )
-                                }
-                            }
-                        }
-                        item {
-                            OutlinedTextField(
-                                value = backendUrl,
-                                onValueChange = {
-                                    backendUrl = it
-                                    prefs.edit().putString("backend_url", it.trim()).apply()
-                                    client.updateBackendUrl(it.trim())
-                                },
-                                label = { Text("BNX Studio Backend Endpoint") },
-                                placeholder = { Text("https://your-bnx-backend.example") },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
-                            )
-                        }
-                        if (isAdmin) {
-                            item {
-                                Text("Admin Unlocked (Owner Mode Active)", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
-                            }
-                        }
+                } else {
+                    bmp
+                }
+                val baos = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+                val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                "data:image/jpeg;base64,$b64"
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action
+        if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
+            val imagesArr = JSONArray()
+            if (action == Intent.ACTION_SEND) {
+                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                streamUri?.let { u ->
+                    readUriAsCompressedDataUrl(u)?.let { dataUrl ->
+                        imagesArr.put(JSONObject().apply {
+                            put("name", "shared_image.jpg")
+                            put("mimeType", "image/jpeg")
+                            put("dataUrl", dataUrl)
+                        })
                     }
+                }
+            } else {
+                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                uris?.take(3)?.forEachIndexed { idx, u ->
+                    readUriAsCompressedDataUrl(u)?.let { dataUrl ->
+                        imagesArr.put(JSONObject().apply {
+                            put("name", "shared_${idx + 1}.jpg")
+                            put("mimeType", "image/jpeg")
+                            put("dataUrl", dataUrl)
+                        })
+                    }
+                }
+            }
+            if (sharedText.isNotBlank() || sharedSubject.isNotBlank() || imagesArr.length() > 0) {
+                val payload = JSONObject().apply {
+                    put("text", sharedText)
+                    put("subject", sharedSubject)
+                    put("images", imagesArr)
+                }.toString()
+                AutomationBridge.pendingShareJson = payload
+                AutomationBridge.dispatchJsEvent("bnx-native-share", payload)
+            }
+        }
+        if (intent.getStringExtra("bnx_action") == "voice_command") {
+            AutomationBridge.pendingVoiceCommand = true
+            AutomationBridge.dispatchJsEvent("bnx-native-voice-command", "{}")
+        }
+    }
+
+    private fun guessMimeType(assetPath: String): String {
+        val ext = assetPath.substringAfterLast('.', "").lowercase(Locale.US)
+        return when (ext) {
+            "html", "htm" -> "text/html"
+            "js", "mjs", "cjs" -> "application/javascript"
+            "css" -> "text/css"
+            "json", "webmanifest" -> "application/json"
+            "svg" -> "image/svg+xml"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "ico" -> "image/x-icon"
+            "woff" -> "font/woff"
+            "woff2" -> "font/woff2"
+            "ttf" -> "font/ttf"
+            "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
+            "mp4" -> "video/mp4"
+            "wasm" -> "application/wasm"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        }
+    }
+
+    private fun buildAssetLoader(): WebViewAssetLoader {
+        val pathHandler = WebViewAssetLoader.PathHandler { requestedPath ->
+            val cleaned = requestedPath
+                .replace('\\', '/')
+                .trimStart('/')
+                .substringBefore('?')
+                .substringBefore('#')
+
+            if (cleaned.contains("..")) {
+                return@PathHandler null
+            }
+
+            val candidatePath = if (cleaned.isBlank()) {
+                "${PUBLIC_ASSETS_PREFIX}index.html"
+            } else {
+                "${PUBLIC_ASSETS_PREFIX}$cleaned"
+            }
+
+            try {
+                val stream = assets.open(candidatePath)
+                WebResourceResponse(guessMimeType(candidatePath), "UTF-8", stream)
+            } catch (_: Exception) {
+                // SPA fallback for client routes without a file extension
+                if (!cleaned.contains('.')) {
+                    runCatching {
+                        val fallback = assets.open("${PUBLIC_ASSETS_PREFIX}index.html")
+                        WebResourceResponse("text/html", "UTF-8", fallback)
+                    }.getOrNull()
+                } else {
+                    null
                 }
             }
         }
 
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(horizontal = 16.dp, vertical = 18.dp)
-                .fillMaxWidth()
-                .height(62.dp),
-            shape = RoundedCornerShape(32.dp),
-            color = Color(0xE60F172A),
-            shadowElevation = 18.dp
-        ) {
-            Row(
-                Modifier.fillMaxSize().padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = { onSelectTab(MainTab.CHAT) }) { Text("Chat", color = if (tab == MainTab.CHAT) Color(0xFF38BDF8) else Color.Gray, fontSize = 12.sp) }
-                TextButton(onClick = { onSelectTab(MainTab.MUSIC) }) { Text("Music", color = if (tab == MainTab.MUSIC) Color(0xFFF472B6) else Color.Gray, fontSize = 12.sp) }
-                TextButton(onClick = { onSelectTab(MainTab.PROJECTS) }) { Text("Projects", color = if (tab == MainTab.PROJECTS) Color(0xFF38BDF8) else Color.Gray, fontSize = 12.sp) }
-                TextButton(onClick = { onSelectTab(MainTab.SETTINGS) }) { Text("Settings", color = if (tab == MainTab.SETTINGS) Color(0xFF38BDF8) else Color.Gray, fontSize = 12.sp) }
+        return WebViewAssetLoader.Builder()
+            .setDomain("appassets.androidplatform.net")
+            .addPathHandler("/", pathHandler)
+            .build()
+    }
+
+    private fun requestRuntimeNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifier.hasNotificationPermission()) {
+            runtimePermissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        cacheManager = CacheBuildManager(this)
+        notifier = BnxNotificationHelper(this)
+        handleIncomingIntent(intent)
+
+        val raspReport = BnxSecurityGuard.runRaspAudit(this)
+
+        setContent {
+            if (!raspReport.isSafe) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = Color(0xFF070B14)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            "SECURITY CHECK FAILED",
+                            color = Color(0xFFFB7185),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            raspReport.reasons.firstOrNull() ?: "Tampering environment detected.",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 13.sp
+                        )
+                        Spacer(Modifier.height(20.dp))
+                        Button(
+                            onClick = { finishAffinity() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48))
+                        ) {
+                            Text("Exit App", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            } else {
+                val assetLoader = remember { buildAssetLoader() }
+                val bridge = remember {
+                    AutomationBridge(
+                        context = this,
+                        cacheManager = cacheManager,
+                        notifier = notifier,
+                        appIntegrityDigest = raspReport.signingCertSha256,
+                        onRequestNotifications = { requestRuntimeNotificationPermission() },
+                        onOpenFolderPicker = { folderPickerLauncher.launch(null) }
+                    ).also { automationBridge = it }
+                }
+
+                BackHandler {
+                    val wv = webViewInstance
+                    if (wv != null && wv.canGoBack()) {
+                        wv.goBack()
+                    } else {
+                        finish()
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF070B14))
+                ) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                webViewInstance = this
+                                setBackgroundColor(android.graphics.Color.parseColor("#070B14"))
+                                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.databaseEnabled = true
+                                settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
+                                settings.setSupportZoom(false)
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = true
+                                settings.mediaPlaybackRequiresUserGesture = false
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                settings.setSupportMultipleWindows(false)
+
+                                AutomationBridge.attachWebView(this)
+                                addJavascriptInterface(bridge, "BnxNative")
+
+                                setDownloadListener(DownloadListener { url, _, _, _, _ ->
+                                    if (url.startsWith("https://") || url.startsWith("http://")) {
+                                        bridge.launchExternalUrl(url)
+                                    }
+                                })
+
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldInterceptRequest(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): WebResourceResponse? {
+                                        val uri = request?.url ?: return null
+                                        if (uri.scheme == "https" && uri.host == "appassets.androidplatform.net") {
+                                            return assetLoader.shouldInterceptRequest(uri)
+                                        }
+                                        return super.shouldInterceptRequest(view, request)
+                                    }
+
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): Boolean {
+                                        val uri = request?.url ?: return false
+                                        val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+                                        if (scheme in setOf("vnd.youtube", "tg", "snssdk1233", "mailto", "tel")) {
+                                            bridge.launchExternalUrl(uri.toString())
+                                            return true
+                                        }
+                                        return false
+                                    }
+
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        val backend = JSONObject.quote(bridge.getBackendUrl())
+                                        view?.evaluateJavascript(
+                                            "window.__BNX_BACKEND_URL__ = $backend;",
+                                            null
+                                        )
+                                        AutomationBridge.pendingShareJson?.let { payload ->
+                                            AutomationBridge.dispatchJsEvent("bnx-native-share", payload)
+                                        }
+                                        if (AutomationBridge.pendingVoiceCommand) {
+                                            AutomationBridge.pendingVoiceCommand = false
+                                            AutomationBridge.dispatchJsEvent("bnx-native-voice-command", "{}")
+                                        }
+                                    }
+                                }
+
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onPermissionRequest(request: PermissionRequest?) {
+                                        if (request == null) return
+                                        runOnUiThread {
+                                            val needed = mutableListOf<String>()
+                                            if (request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) &&
+                                                ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                                            ) {
+                                                needed.add(Manifest.permission.RECORD_AUDIO)
+                                            }
+                                            if (request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE) &&
+                                                ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+                                            ) {
+                                                needed.add(Manifest.permission.CAMERA)
+                                            }
+                                            if (needed.isEmpty()) {
+                                                request.grant(request.resources)
+                                            } else {
+                                                pendingWebPermissionRequest = request
+                                                runtimePermissionLauncher.launch(needed.toTypedArray())
+                                            }
+                                        }
+                                    }
+
+                                    override fun onShowFileChooser(
+                                        webView: WebView?,
+                                        filePathCallback: ValueCallback<Array<Uri>>?,
+                                        fileChooserParams: FileChooserParams?
+                                    ): Boolean {
+                                        this@MainActivity.filePathCallback?.onReceiveValue(null)
+                                        this@MainActivity.filePathCallback = filePathCallback
+                                        val acceptTypes = fileChooserParams?.acceptTypes?.filter { it.isNotBlank() }
+                                        val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                            addCategory(Intent.CATEGORY_OPENABLE)
+                                            type = if (acceptTypes != null && acceptTypes.size == 1) acceptTypes.first() else "*/*"
+                                            putExtra(
+                                                Intent.EXTRA_MIME_TYPES,
+                                                arrayOf("image/*", "video/*", "audio/*", "application/*")
+                                            )
+                                            putExtra(
+                                                Intent.EXTRA_ALLOW_MULTIPLE,
+                                                fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                                            )
+                                        }
+                                        return try {
+                                            fileChooserLauncher.launch(Intent.createChooser(pickIntent, "Select Media / File"))
+                                            true
+                                        } catch (_: Exception) {
+                                            this@MainActivity.filePathCallback = null
+                                            false
+                                        }
+                                    }
+                                }
+
+                                loadUrl("$LOCAL_APP_ORIGIN/")
+                            }
+                        }
+                    )
+                }
             }
         }
     }
-}
 
-@Composable
-fun ProcessingCoreOrb(sizeDp: Int) {
-    val inf = rememberInfiniteTransition(label = "orb")
-    val angle by inf.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing)),
-        label = "rot"
-    )
-    Canvas(modifier = Modifier.size(sizeDp.dp)) {
-        drawCircle(
-            brush = Brush.sweepGradient(listOf(Color(0xFF22D3EE), Color(0xFFA855F7), Color(0xFFEC4899), Color(0xFF22D3EE))),
-            style = Stroke(width = 6f)
-        )
-        drawCircle(color = Color(0x5522D3EE), radius = size.minDimension * 0.25f)
+    override fun onDestroy() {
+        AutomationBridge.attachWebView(null)
+        automationBridge?.cleanup()
+        webViewInstance?.destroy()
+        webViewInstance = null
+        super.onDestroy()
     }
 }

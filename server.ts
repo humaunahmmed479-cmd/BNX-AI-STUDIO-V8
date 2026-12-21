@@ -7235,10 +7235,16 @@ Media Studio > Video & Screen ট্যাবে আপনার ভিডিও
       }
 
       const fileEntries: Array<{ path: string; content: string }> = [];
+      const blockedPathRe = /(?:^|\/)(?:node_modules|\.git|\.bnx_data)(?:\/|$)|(?:^|\/)\.env(?:\..+)?$|\.(?:jks|keystore|pem|p12|pfx)$/i;
       if (files && typeof files === 'object') {
-        for (const [fPath, fContent] of Object.entries(files as Record<string, unknown>).slice(0, 20)) {
-          const safePath = fPath.replace(/^\/+/, '').replace(/\.\./g, '');
-          if (safePath && typeof fContent === 'string' && fContent.trim()) {
+        for (const [fPath, fContent] of Object.entries(files as Record<string, unknown>).slice(0, 250)) {
+          const safePath = fPath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\.\./g, '');
+          if (
+            safePath &&
+            !blockedPathRe.test(safePath) &&
+            typeof fContent === 'string' &&
+            fContent.trim()
+          ) {
             fileEntries.push({ path: safePath, content: fContent });
           }
         }

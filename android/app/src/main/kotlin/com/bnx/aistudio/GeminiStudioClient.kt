@@ -38,8 +38,9 @@ class GeminiStudioClient(
     }
 
     fun updateBackendUrl(url: String) {
-        if (url.startsWith("https://")) {
-            backendBaseUrl = url.trimEnd('/')
+        val clean = url.trim().trimEnd('/')
+        if (clean.startsWith("https://")) {
+            backendBaseUrl = clean
         }
     }
 
@@ -49,7 +50,7 @@ class GeminiStudioClient(
         thinkingLevel: String = "XHIGH"
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val base = backendBaseUrl.trimEnd('/')
+            val base = backendBaseUrl.trim().ifBlank { BuildConfig.BNX_BACKEND_URL.trim() }.trimEnd('/')
             if (base.isBlank()) {
                 error("Settings > BNX Studio Backend Endpoint-এ HTTPS সার্ভার লিংক দিন।")
             }
