@@ -25,9 +25,23 @@ workflows:
         script: |
           echo "sdk.dir=$ANDROID_SDK_ROOT" > android/local.properties
           chmod +x android/gradlew
-      - name: Build Debug APK
+      - name: Build Signed/Debug APK
         script: |
           cd android
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          if [ -n "$BNX_KEYSTORE_PATH" ] && [ -f "$BNX_KEYSTORE_PATH" ]; then
+            ./gradlew assembleRelease --no-daemon --stacktrace || ./gradlew assembleDebug --no-daemon --stacktrace
+          else
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          fi
+      - name: Save APK Directly to Project Root
+        script: |
+          APK_FILE=$(find android/app/build/outputs/apk/release android/app/build/outputs/apk/debug -type f -name "*.apk" 2>/dev/null | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            echo "ERROR: No compiled APK found!"
+            exit 1
+          fi
+          cp -f "$APK_FILE" ./BNX-AI-STUDIO.apk
+          ls -lh ./BNX-AI-STUDIO.apk
     artifacts:
-      - android/app/build/outputs/apk/debug/*.apk
+      - BNX-AI-STUDIO.apk
+      - android/app/build/outputs/apk/**/*.apk

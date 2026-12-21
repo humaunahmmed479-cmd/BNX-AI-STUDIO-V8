@@ -100,7 +100,7 @@ jobs:
         id: find_apk
         run: |
           SEARCH_DIR="\${{ github.event.inputs.app_dir || '.' }}"
-          APK_PATH=$(find "$SEARCH_DIR" -path "*/outputs/apk/debug/*.apk" | head -n 1 | sed 's|^\\./||')
+          APK_PATH=$(find "$SEARCH_DIR" \( -path "*/outputs/apk/release/*.apk" -o -path "*/outputs/apk/debug/*.apk" \) 2>/dev/null | head -n 1 | sed 's|^\\./||')
           if [ -z "$APK_PATH" ]; then
             echo "ERROR: No compiled APK found!"
             exit 1

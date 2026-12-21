@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       backend_url:
-        description: 'Live Render Web Service URL (e.g. https://bnx-ai-studio.onrender.com)'
+        description: 'Live Backend Server URL (defaults to BNX AI Studio shared backend)'
         required: false
-        default: ''
+        default: 'https://ais-pre-lnkzai73uidx5ysno3o7tb-763345106250.asia-northeast1.run.app'
   push:
     branches:
       - main
@@ -28,6 +28,23 @@ jobs:
         with:
           ref: ${{ github.ref }}
           token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Web Dependencies & Sync Bundle to Android WebView
+        shell: bash
+        run: |
+          npm config set legacy-peer-deps true
+          npm install --legacy-peer-deps
+          npm run build
+          test -f dist/index.html
+          rm -rf android/app/src/main/assets/public
+          mkdir -p android/app/src/main/assets/public
+          cp -r dist/* android/app/src/main/assets/public/
+          test -f android/app/src/main/assets/public/index.html
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -65,14 +82,18 @@ jobs:
       - name: Build Android APK
         working-directory: android
         env:
-          BNX_BACKEND_URL: ${{ github.event.inputs.backend_url }}
+          BNX_BACKEND_URL: ${{ github.event.inputs.backend_url || 'https://ais-pre-lnkzai73uidx5ysno3o7tb-763345106250.asia-northeast1.run.app' }}
         run: |
           rm -f local.properties
-          gradle assembleDebug --no-daemon --stacktrace
+          if [ -n "$BNX_KEYSTORE_PATH" ] && [ -f "$BNX_KEYSTORE_PATH" ]; then
+            gradle assembleRelease --no-daemon --stacktrace || gradle assembleDebug --no-daemon --stacktrace
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+          fi
 
       - name: Copy APK to Project Root Folder
         run: |
-          APK_FILE=$(find android/app/build/outputs/apk -type f -name "*.apk" | head -n 1)
+          APK_FILE=$(find android/app/build/outputs/apk/release android/app/build/outputs/apk/debug -type f -name "*.apk" 2>/dev/null | head -n 1)
           if [ -z "$APK_FILE" ]; then
             echo "ERROR: No compiled APK found!"
             exit 1

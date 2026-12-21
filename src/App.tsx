@@ -161,6 +161,7 @@ import {
 } from './lib/cacheAndQueue';
 import { SplashScreen } from './components/SplashScreen';
 import { LoginScreen } from './components/LoginScreen';
+import { startOllamaAutoMonitor } from './lib/ollamaAuto';
 import { ChatView } from './components/ChatView';
 import { ProjectsView } from './components/ProjectsView';
 import { CodeView } from './components/CodeView';
@@ -383,7 +384,7 @@ function getBnxNative(): BnxNativeBridge | undefined {
 export default function App() {
   const deviceId = useMemo(() => getOrCreateDeviceId(), []);
   const [state, setState] = useState<StudioState>(() => loadStudioState());
-  const [splashDone, setSplashDone] = useState(false);
+  const [splashDone, setSplashDone] = useState(true);
   const [permissionsOnboarded, setPermissionsOnboarded] = useState<boolean>(() => {
     try {
       return localStorage.getItem(PERMISSIONS_ONBOARDED_KEY) === '1';
@@ -818,10 +819,7 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    const id = window.setTimeout(() => setSplashDone(true), 700);
-    return () => window.clearTimeout(id);
-  }, []);
+  // Instant startup: UI renders immediately from local state/assets without splash delay.
 
   // Auto-save active chat conversation to lightweight Chat History (strip heavy data URLs)
   useEffect(() => {
@@ -1050,8 +1048,12 @@ export default function App() {
         }
       })
       .catch(() => {});
+    const stopOllamaMonitor = startOllamaAutoMonitor(() => {
+      void refreshActiveModels();
+    });
     const timersMap = apkPollTimersRef.current;
     return () => {
+      stopOllamaMonitor();
       unsubIntegrity();
       window.clearInterval(ttlCleanupTimer);
       Object.values(timersMap).forEach((tid) => window.clearInterval(tid));

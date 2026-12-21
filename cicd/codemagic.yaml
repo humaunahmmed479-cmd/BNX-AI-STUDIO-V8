@@ -9,8 +9,19 @@ workflows:
       vars:
         ANDROID_HOME: "/opt/android-sdk"
         PACKAGE_NAME: "com.bnx.aistudio"
+        BNX_BACKEND_URL: "https://ais-pre-lnkzai73uidx5ysno3o7tb-763345106250.asia-northeast1.run.app"
       java: 17
+      node: 20
     scripts:
+      - name: Build & Sync Web UI Bundle into Android Assets
+        script: |
+          npm config set legacy-peer-deps true
+          npm install --legacy-peer-deps
+          npm run build
+          test -f dist/index.html
+          rm -rf android/app/src/main/assets/public
+          mkdir -p android/app/src/main/assets/public
+          cp -r dist/* android/app/src/main/assets/public/
       - name: Accept Android SDK Licenses & Install NDK + CMake
         script: |
           mkdir -p "$ANDROID_HOME/licenses"
@@ -25,7 +36,17 @@ workflows:
           chmod +x gradlew
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
+      - name: Save Signed APK Directly to Project Root
+        script: |
+          APK_FILE=$(find android/app/build/outputs/apk/release android/app/build/outputs/apk/debug -type f -name "*.apk" 2>/dev/null | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            echo "ERROR: No compiled APK found!"
+            exit 1
+          fi
+          cp -f "$APK_FILE" ./BNX-AI-STUDIO.apk
+          ls -lh ./BNX-AI-STUDIO.apk
     artifacts:
+      - BNX-AI-STUDIO.apk
       - android/app/build/outputs/**/*.apk
       - android/app/build/outputs/**/*.aab
       - android/app/build/outputs/mapping/**/*.txt

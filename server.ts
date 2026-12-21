@@ -2057,6 +2057,29 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '64mb' }));
 
+  const ALLOWED_NATIVE_ORIGINS = new Set([
+    'https://appassets.androidplatform.net',
+    'https://localhost',
+    'http://localhost',
+    'http://127.0.0.1',
+    'capacitor://localhost',
+  ]);
+  app.use((req, res, next) => {
+    const origin = (req.get('origin') || '').trim();
+    if (origin && (ALLOWED_NATIVE_ORIGINS.has(origin) || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin))) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-BNX-App-Integrity, X-Github-Token, X-Netlify-Token, X-Render-Key');
+      res.setHeader('Access-Control-Max-Age', '86400');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
+    next();
+  });
+
   app.get('/api/health', (_req, res) => {
     const hasCentralRepo = Boolean(
       readSavedCentralRepo() || parseRepoSlug(process.env.GITHUB_APK_REPO)
@@ -2094,6 +2117,8 @@ async function startServer() {
       ok: true,
       activeProviders: active,
       nonGeminiAvailable: active.some((p) => p !== 'gemini'),
+      ollamaDetected: Boolean(getOllamaConfig().baseUrl && !isProviderCircuitOpen('ollama')),
+      ollamaBaseUrl: getOllamaConfig().baseUrl,
       providers,
       checkedAt: new Date().toISOString(),
     });
@@ -4217,13 +4242,17 @@ async function startServer() {
         })
       );
 
-      const appIconPath = path.resolve(process.cwd(), 'public/pwa-192x192.png');
+      const highResIconPath = path.resolve(process.cwd(), 'public/pwa-512x512.png');
+      const fallbackIconPath = path.resolve(process.cwd(), 'public/pwa-192x192.png');
+      const appIconPath = fs.existsSync(highResIconPath) ? highResIconPath : fallbackIconPath;
       if (fs.existsSync(appIconPath)) {
         const iconBytes = fs.readFileSync(appIconPath);
         for (const folder of [
           'app/src/main/res/mipmap-mdpi',
           'app/src/main/res/mipmap-hdpi',
           'app/src/main/res/mipmap-xhdpi',
+          'app/src/main/res/mipmap-xxhdpi',
+          'app/src/main/res/mipmap-xxxhdpi',
         ]) {
           commitPayload.push({ path: `${appDir}/${folder}/ic_launcher.png`, content: iconBytes });
           commitPayload.push({
@@ -7327,7 +7356,9 @@ Media Studio > Video & Screen ট্যাবে আপনার ভিডিও
 
       zip.file('.github/workflows/build-apk.yml', generateGitHubApkWorkflow());
 
-      const appIconPath = path.resolve(process.cwd(), 'public/pwa-192x192.png');
+      const highResPkgIcon = path.resolve(process.cwd(), 'public/pwa-512x512.png');
+      const fallbackPkgIcon = path.resolve(process.cwd(), 'public/pwa-192x192.png');
+      const appIconPath = fs.existsSync(highResPkgIcon) ? highResPkgIcon : fallbackPkgIcon;
       if (fs.existsSync(appIconPath)) {
         const iconBytes = await fs.promises.readFile(appIconPath);
         const mipmapFolders = [
@@ -7341,14 +7372,34 @@ Media Studio > Video & Screen ট্যাবে আপনার ভিডিও
           mipmapFolders.map(async (folder) => {
             const folderPath = path.join(buildDir, folder);
             await fs.promises.mkdir(folderPath, { recursive: true });
-            await Promise.all([
-              fs.promises.writeFile(path.join(folderPath, 'ic_launcher.png'), iconBytes),
-              fs.promises.writeFile(path.join(folderPath, 'ic_launcher_round.png'), iconBytes),
-            ]);
-            zip.file(`${folder}/ic_launcher.png`, iconBytes);
-            zip.file(`${folder}/ic_launcher_round.png`, iconBytes);
+            const localMipmap = path.resolve(process.cwd(), 'android', folder);
+            const srcIcon = fs.existsSync(path.join(localMipmap, 'ic_launcher.png'))
+              ? await fs.promises.readFile(path.join(localMipmap, 'ic_launcher.png'))
+              : iconBytes;
+            const srcRound = fs.existsSync(path.join(localMipmap, 'ic_launcher_round.png'))
+              ? await fs.promises.readFile(path.join(localMipmap, 'ic_launcher_round.png'))
+              : iconBytes;
+            const srcFg = fs.existsSync(path.join(localMipmap, 'ic_launcher_foreground.png'))
+              ? await fs.promises.readFile(path.join(localMipmap, 'ic_launcher_foreground.png'))
+              : null;
+            const writes: Array<Promise<void>> = [
+              fs.promises.writeFile(path.join(folderPath, 'ic_launcher.png'), srcIcon),
+              fs.promises.writeFile(path.join(folderPath, 'ic_launcher_round.png'), srcRound),
+            ];
+            zip.file(`${folder}/ic_launcher.png`, srcIcon);
+            zip.file(`${folder}/ic_launcher_round.png`, srcRound);
+            if (srcFg) {
+              writes.push(fs.promises.writeFile(path.join(folderPath, 'ic_launcher_foreground.png'), srcFg));
+              zip.file(`${folder}/ic_launcher_foreground.png`, srcFg);
+            }
+            await Promise.all(writes);
           })
         );
+        const adaptiveBgXml = `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#070B14</color>\n</resources>\n`;
+        const adaptiveIconXml = `<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background" />\n    <foreground android:drawable="@mipmap/ic_launcher_foreground" />\n</adaptive-icon>\n`;
+        zip.file('app/src/main/res/values/ic_launcher_background.xml', adaptiveBgXml);
+        zip.file('app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml', adaptiveIconXml);
+        zip.file('app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml', adaptiveIconXml);
       }
 
       const zipName = `${safeFileBase}_v${String(versionName || '1.0.0').replace(/[^a-zA-Z0-9._-]/g, '')}_android_studio.zip`;
@@ -7496,17 +7547,19 @@ Media Studio > Video & Screen ট্যাবে আপনার ভিডিও
     }
   });
 
-  app.get(['/api/android/download-apk', '/BNX_AI_STUDIO.apk'], (req, res) => {
-    const apkPath = path.resolve(process.cwd(), 'BNX_AI_STUDIO.apk');
+  app.get(['/api/android/download-apk', '/BNX_AI_STUDIO.apk', '/BNX-AI-STUDIO.apk'], (req, res) => {
+    const primaryApk = path.resolve(process.cwd(), 'BNX-AI-STUDIO.apk');
+    const legacyApk = path.resolve(process.cwd(), 'BNX_AI_STUDIO.apk');
+    const apkPath = fs.existsSync(primaryApk) ? primaryApk : legacyApk;
     if (!fs.existsSync(apkPath)) {
       res.status(404).json({
         error:
-          'কন্টেইনারে Android SDK না থাকায় রুট ফোল্ডারে প্রিবিল্ট APK নেই; GitHub Actions Cloud APK Factory থেকে আসল APK বিল্ড করে ডাউনলোড করুন।',
+          'কন্টেইনারে Android SDK না থাকায় রুট ফোল্ডারে প্রিবিল্ট APK নেই; GitHub Actions / Codemagic বিল্ড শেষে APK স্বয়ংক্রিয়ভাবে রুট ফোল্ডারে (BNX-AI-STUDIO.apk) সংরক্ষিত হবে।',
       });
       return;
     }
-    const rawName = String(req.query.appName || 'BNX_AI_STUDIO').trim() || 'BNX_AI_STUDIO';
-    const safeName = rawName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'BNX_AI_STUDIO';
+    const rawName = String(req.query.appName || 'BNX-AI-STUDIO').trim() || 'BNX-AI-STUDIO';
+    const safeName = rawName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'BNX-AI-STUDIO';
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
     res.download(apkPath, `${safeName}.apk`);
   });
@@ -7531,8 +7584,63 @@ Media Studio > Video & Screen ট্যাবে আপনার ভিডিও
     });
   }
 
+  // Non-blocking automatic loopback Ollama discovery & periodic reconnect health-check
+  const runBackgroundOllamaAutoConnect = async () => {
+    if (isProviderDisabled('ollama')) return;
+    const candidates = ['http://127.0.0.1:11434', 'http://localhost:11434', 'http://[::1]:11434'];
+    const probes = await Promise.all(
+      candidates.map(async (baseUrl) => {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 1100);
+        try {
+          const r = await fetch(`${baseUrl}/api/tags`, { signal: ctl.signal });
+          if (!r.ok) return null;
+          const json = (await r.json()) as { models?: Array<{ name?: string }> };
+          const models = Array.isArray(json.models)
+            ? json.models.map((m) => String(m.name || '').trim()).filter(Boolean)
+            : [];
+          return { baseUrl, models };
+        } catch {
+          return null;
+        } finally {
+          clearTimeout(timer);
+        }
+      })
+    );
+    const found = probes.find((p): p is { baseUrl: string; models: string[] } => Boolean(p));
+    const current = readAdminTokensVault();
+    if (found) {
+      const defaultModel =
+        found.models.find((m) => /llama3\.2|qwen2\.5-coder|deepseek-coder/i.test(m)) ||
+        found.models[0] ||
+        current.ollamaModel ||
+        'llama3.2';
+      if (current.ollamaBaseUrl !== found.baseUrl || current.ollamaModel !== defaultModel) {
+        writeAdminTokensVault({
+          ...current,
+          ollamaBaseUrl: found.baseUrl,
+          ollamaModel: defaultModel,
+          updatedAt: new Date().toISOString(),
+          updatedBy: current.updatedBy || 'auto-ollama',
+        });
+        invalidateModelsDiscoveryCache();
+        console.log(`[Ollama Auto-Connect] Connected to ${found.baseUrl} (${found.models.length} model(s))`);
+      }
+    } else if (current.ollamaBaseUrl && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]):11434$/i.test(current.ollamaBaseUrl)) {
+      // Clear stale cache silently so requests immediately fall back to cloud APIs
+      invalidateModelsDiscoveryCache();
+    }
+  };
+
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`BNX AI Studio server running on http://0.0.0.0:${PORT}`);
+    setTimeout(() => {
+      void runBackgroundOllamaAutoConnect();
+    }, 300);
+    const ollamaTimer = setInterval(() => {
+      void runBackgroundOllamaAutoConnect();
+    }, 45_000);
+    ollamaTimer.unref?.();
   });
 }
 

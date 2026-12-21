@@ -39,7 +39,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onDone }) => {
           AI Studio Pro
         </p>
         <div className="mt-6 h-1 w-44 overflow-hidden rounded-full bg-white/10">
-          <div className="h-full w-2/3 rounded-full bg-gradient-to-r from-cyan-400 via-purple-500 to-pink-500 animate-shimmer" />
+          <div className="h-full w-full rounded-full bg-gradient-to-r from-cyan-400 via-purple-500 to-pink-500" />
         </div>
       </div>
     </div>
