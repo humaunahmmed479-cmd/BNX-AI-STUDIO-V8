@@ -1,5 +1,15 @@
 import React from 'react';
-import { Code2, Film, FolderKanban, Gauge, Lock, MessageSquare, Terminal } from 'lucide-react';
+import {
+  Code2,
+  Film,
+  FolderKanban,
+  Gauge,
+  Lock,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Terminal,
+} from 'lucide-react';
 import type { SpeedMode, StudioView, StudioVisibilityConfig } from '../types';
 import { DEFAULT_VISIBILITY_CONFIG, SPEED_CONFIG } from '../lib/storage';
 
@@ -12,6 +22,10 @@ interface PillNavbarProps {
   visibility?: StudioVisibilityConfig;
   isAdmin?: boolean;
   canLinuxAi?: boolean;
+  showVoiceOrb?: boolean;
+  isListening?: boolean;
+  liveVoiceActive?: boolean;
+  onToggleVoiceMode?: () => void;
   onSelectView: (view: StudioView) => void;
   onToggleSpeedMenu: () => void;
   onSelectSpeed: (speed: SpeedMode) => void;
@@ -26,11 +40,15 @@ export const PillNavbar: React.FC<PillNavbarProps> = ({
   visibility = DEFAULT_VISIBILITY_CONFIG,
   isAdmin = false,
   canLinuxAi = false,
+  showVoiceOrb = true,
+  isListening = false,
+  liveVoiceActive = false,
+  onToggleVoiceMode,
   onSelectView,
   onToggleSpeedMenu,
   onSelectSpeed,
 }) => {
-  const allItems: Array<{ id: StudioView; label: string; icon: React.ReactNode; visible: boolean }> = [
+  const leftCandidates: Array<{ id: StudioView; label: string; icon: React.ReactNode; visible: boolean }> = [
     { id: 'chat', label: 'Chat', icon: <MessageSquare className="h-[18px] w-[18px]" />, visible: true },
     {
       id: 'projects',
@@ -44,6 +62,10 @@ export const PillNavbar: React.FC<PillNavbarProps> = ({
       icon: <Film className="h-[18px] w-[18px]" />,
       visible: isAdmin || visibility.showMediaTab,
     },
+  ];
+  const leftItems = leftCandidates.filter((item) => item.visible);
+
+  const rightCandidates: Array<{ id: StudioView; label: string; icon: React.ReactNode; visible: boolean }> = [
     {
       id: 'code',
       label: 'Code',
@@ -57,14 +79,34 @@ export const PillNavbar: React.FC<PillNavbarProps> = ({
       visible: Boolean(canLinuxAi),
     },
   ];
-  const navItems = allItems.filter((item) => item.visible);
-  const totalCols = navItems.length + 1;
+  const rightItems = rightCandidates.filter((item) => item.visible);
+
+  const renderNavBtn = (item: { id: StudioView; label: string; icon: React.ReactNode }) => {
+    const active = activeView === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => onSelectView(item.id)}
+        className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-full px-1 text-[10px] font-bold transition-all sm:text-[11px] ${
+          active
+            ? 'bg-gradient-to-r from-sky-400 via-violet-600 to-orange-500 text-white shadow-[0_8px_20px_rgba(124,58,237,0.36)]'
+            : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+        }`}
+      >
+        {item.icon}
+        <span className="truncate whitespace-nowrap">{item.label}</span>
+      </button>
+    );
+  };
+
+  const totalCols = leftItems.length + (showVoiceOrb ? 1 : 0) + rightItems.length + 1;
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 mx-auto w-full max-w-4xl px-4 pb-[max(20px,calc(env(safe-area-inset-bottom)+14px))]">
+    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 mx-auto w-full max-w-4xl px-3 pb-[max(18px,calc(env(safe-area-inset-bottom)+12px))] sm:px-4">
       {/* Speed Popover Tooltip */}
       {speedOpen && (
-        <div className="pointer-events-auto absolute right-5 bottom-[88px] z-40 flex items-center gap-1 rounded-2xl border border-slate-200/90 bg-white/95 p-1.5 shadow-2xl backdrop-blur-2xl dark:border-slate-700/80 dark:bg-slate-900/95">
+        <div className="pointer-events-auto absolute right-5 bottom-[92px] z-40 flex items-center gap-1 rounded-2xl border border-slate-200/90 bg-white/95 p-1.5 shadow-2xl backdrop-blur-2xl dark:border-slate-700/80 dark:bg-slate-900/95">
           {(Object.keys(SPEED_CONFIG) as SpeedMode[]).map((mode) => {
             const cfg = SPEED_CONFIG[mode];
             const selected = speed === mode;
@@ -90,7 +132,7 @@ export const PillNavbar: React.FC<PillNavbarProps> = ({
         </div>
       )}
 
-      {/* Elevated Floating Pill Bar */}
+      {/* Elevated Floating Pill Bar with Centered Glowing Cyberpunk Microphone Strictly Between Media & Code */}
       <nav
         aria-label="Studio Navigation"
         style={{
@@ -101,38 +143,51 @@ export const PillNavbar: React.FC<PillNavbarProps> = ({
               }
             : {}),
         }}
-        className="pointer-events-auto grid gap-1 rounded-full border border-slate-200/90 bg-white/90 p-1.5 shadow-[0_18px_44px_rgba(15,23,42,0.18)] backdrop-blur-2xl transition-shadow duration-[2000ms] dark:border-slate-700/75 dark:bg-slate-900/90"
+        className="pointer-events-auto relative grid items-center gap-0.5 overflow-visible rounded-full border border-slate-200/90 bg-white/92 p-1.5 shadow-[0_18px_44px_rgba(15,23,42,0.18)] backdrop-blur-2xl transition-shadow duration-[2000ms] dark:border-slate-700/75 dark:bg-slate-900/92 sm:gap-1"
       >
-        {navItems.map((item) => {
-          const active = activeView === item.id;
-          return (
+        {leftItems.map(renderNavBtn)}
+
+        {showVoiceOrb && (
+          <div className="relative flex items-center justify-center">
             <button
-              key={item.id}
               type="button"
-              onClick={() => onSelectView(item.id)}
-              className={`flex min-h-[50px] flex-col items-center justify-center gap-0.5 rounded-full text-[11px] font-bold transition-all ${
-                active
-                  ? 'bg-gradient-to-r from-sky-400 via-violet-600 to-orange-500 text-white shadow-[0_8px_20px_rgba(124,58,237,0.36)]'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              onClick={onToggleVoiceMode}
+              title={
+                isListening || liveVoiceActive
+                  ? 'Live Voice Mode বন্ধ করুন (Bangla + English)'
+                  : 'Tap for Live Bilingual Voice Mode (Bangla & English)'
+              }
+              aria-label={isListening || liveVoiceActive ? 'Stop Live Voice Mode' : 'Start Live Voice Mode'}
+              className={`relative -mt-4 flex h-[54px] w-[54px] shrink-0 items-center justify-center rounded-full border border-cyan-300/85 text-white transition active:scale-95 sm:h-[58px] sm:w-[58px] ${
+                isListening || liveVoiceActive ? 'bnx-nav-mic-orb-active' : 'bnx-nav-mic-orb'
               }`}
             >
-              {item.icon}
-              <span className="whitespace-nowrap">{item.label}</span>
+              <span
+                aria-hidden="true"
+                className="bnx-mic-ring pointer-events-none absolute inset-[-5px] rounded-full border border-dashed border-cyan-300/75"
+              />
+              {isListening ? (
+                <MicOff className="relative z-10 h-5 w-5 drop-shadow-[0_0_10px_rgba(255,255,255,0.95)]" />
+              ) : (
+                <Mic className="relative z-10 h-5 w-5 drop-shadow-[0_0_10px_rgba(0,245,255,0.95)]" />
+              )}
             </button>
-          );
-        })}
+          </div>
+        )}
+
+        {rightItems.map(renderNavBtn)}
 
         <button
           type="button"
           onClick={onToggleSpeedMenu}
-          className={`flex min-h-[50px] flex-col items-center justify-center gap-0.5 rounded-full text-[11px] font-bold transition-all ${
+          className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-full px-1 text-[10px] font-bold transition-all sm:text-[11px] ${
             speedOpen
               ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white'
               : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
           }`}
         >
           <Gauge className="h-[18px] w-[18px] text-orange-500" />
-          <span className="whitespace-nowrap">Speed</span>
+          <span className="truncate whitespace-nowrap">Speed</span>
         </button>
       </nav>
     </div>

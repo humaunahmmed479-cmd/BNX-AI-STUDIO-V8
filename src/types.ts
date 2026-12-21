@@ -18,7 +18,7 @@ export type AndroidTemplateStyle = 'compose' | 'webview';
 export type SavedProjectCategory = 'apps' | 'html' | 'photo';
 export type ProjectCategoryFilter = 'all' | SavedProjectCategory;
 
-export type AiProviderId = 'gemini' | 'agentrouter' | 'grok' | 'openrouter' | 'hf';
+export type AiProviderId = 'gemini' | 'ollama' | 'agentrouter' | 'grok' | 'openrouter' | 'hf';
 
 export interface DetectedAiModel {
   id: string;
@@ -172,6 +172,7 @@ export interface UserRecord {
   uid: string;
   displayName: string;
   email: string;
+  photoURL?: string;
   role: UserRole;
   banned: boolean;
   isBanned?: boolean;
@@ -188,6 +189,9 @@ export interface UserRecord {
   deviceLockEnabled?: boolean;
   apkSignatureHash?: string;
   recoveryEmail?: string;
+  recoveryEmailMasked?: string;
+  recoveryEmailHash?: string;
+  emailBindingLockedUntil?: string;
   recoveryPhone?: string;
   recoveryEmailVerified?: boolean;
   recoveryPhoneVerified?: boolean;
@@ -208,6 +212,8 @@ export interface AdminTokensConfig {
   agentRouterBaseUrl?: string;
   grokApiKey?: string;
   openRouterApiKey?: string;
+  ollamaBaseUrl?: string;
+  ollamaModel?: string;
   disabledProviders?: AiProviderId[];
   updatedAt?: string;
   updatedBy?: string;
@@ -236,6 +242,9 @@ export interface AdminTokensStatus {
   grokMasked?: string;
   hasOpenRouterApiKey?: boolean;
   openRouterMasked?: string;
+  hasOllama?: boolean;
+  ollamaBaseUrl?: string;
+  ollamaModel?: string;
   disabledProviders?: AiProviderId[];
   activeProviders?: AiProviderId[];
   updatedAt?: string;
@@ -506,6 +515,7 @@ export interface SessionUser {
   uid: string;
   email: string;
   displayName: string;
+  photoURL?: string;
 }
 
 export interface StudioState {

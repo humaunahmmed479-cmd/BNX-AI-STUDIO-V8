@@ -421,12 +421,16 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
     openRouterApiKey: '',
     replicateToken: '',
     hfToken: '',
+    ollamaBaseUrl: '',
+    ollamaModel: 'llama3.2',
     disabledProviders: [],
   });
   const [serverTokensStatus, setServerTokensStatus] = useState<AdminTokensStatus | null>(null);
   const [loadingTokens, setLoadingTokens] = useState(false);
   const [savingTokens, setSavingTokens] = useState(false);
   const [detectingModels, setDetectingModels] = useState(false);
+  const [detectingOllama, setDetectingOllama] = useState(false);
+  const [detectedOllamaModels, setDetectedOllamaModels] = useState<string[]>([]);
   const [vaultSaveFeedback, setVaultSaveFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
   // Quick Transactions Desk (next to Mailbox)
@@ -550,6 +554,8 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
             srvStatus?.agentRouterBaseUrl ||
             prev.agentRouterBaseUrl ||
             'https://agentrouter.org/v1',
+          ollamaBaseUrl: vault.ollamaBaseUrl || srvStatus?.ollamaBaseUrl || prev.ollamaBaseUrl || '',
+          ollamaModel: vault.ollamaModel || srvStatus?.ollamaModel || prev.ollamaModel || 'llama3.2',
           disabledProviders: Array.isArray(vault.disabledProviders)
             ? vault.disabledProviders
             : srvStatus?.disabledProviders || [],
@@ -577,6 +583,9 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
             hasReplicateToken: Boolean(vault.replicateToken),
             hasHfToken: Boolean(vault.hfToken),
             hfMasked: vault.hfToken ? 'Cloud Saved' : '',
+            hasOllama: Boolean(vault.ollamaBaseUrl),
+            ollamaBaseUrl: vault.ollamaBaseUrl || '',
+            ollamaModel: vault.ollamaModel || 'llama3.2',
             disabledProviders: vault.disabledProviders || [],
             updatedAt: vault.updatedAt,
           });
@@ -688,6 +697,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
       if (tokensVault.grokApiKey?.trim()) nextDisabled.delete('grok');
       if (tokensVault.openRouterApiKey?.trim()) nextDisabled.delete('openrouter');
       if (tokensVault.hfToken?.trim()) nextDisabled.delete('hf');
+      if (tokensVault.ollamaBaseUrl?.trim()) nextDisabled.delete('ollama');
 
       // Route ALL raw API keys strictly to the encrypted server-side proxy backend (never localStorage or raw client bundle)
       const srvResp = await fetch('/api/admin/tokens-vault', {
@@ -710,6 +720,8 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
           openRouterApiKey: tokensVault.openRouterApiKey?.trim() || '',
           replicateToken: tokensVault.replicateToken?.trim() || '',
           hfToken: tokensVault.hfToken?.trim() || '',
+          ollamaBaseUrl: tokensVault.ollamaBaseUrl?.trim() || '',
+          ollamaModel: tokensVault.ollamaModel?.trim() || 'llama3.2',
           disabledProviders: Array.from(nextDisabled),
         }),
       });
@@ -724,6 +736,8 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
         linuxAiBaseUrl: tokensVault.linuxAiBaseUrl?.trim() || 'https://api.openai.com/v1',
         linuxAiModel: tokensVault.linuxAiModel?.trim() || 'gpt-4o-mini',
         agentRouterBaseUrl: tokensVault.agentRouterBaseUrl?.trim() || 'https://agentrouter.org/v1',
+        ollamaBaseUrl: tokensVault.ollamaBaseUrl?.trim() || '',
+        ollamaModel: tokensVault.ollamaModel?.trim() || 'llama3.2',
         disabledProviders: Array.from(nextDisabled),
       }).catch(() => {});
 
@@ -764,13 +778,41 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
     }
   };
 
+  const normalizeClientOllamaUrl = (raw: string): { ok: true; url: string } | { ok: false; error: string } => {
+    const clean = raw.trim() || 'http://localhost:11434';
+    if (/^(?:AIza|sk-|hf_|xai-|ar_|ghp_|github_pat_)/i.test(clean) || (!/[.:/]/.test(clean) && clean.length > 16)) {
+      return {
+        ok: false,
+        error:
+          'Ollama-তে API Token নয়, বরং Local Host URL (যেমন http://localhost:11434 বা http://127.0.0.1:11434) দিতে হয় — কোনো টোকেন লাগে না!',
+      };
+    }
+    const candidate = /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(clean) ? clean : `http://${clean}`;
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return { ok: false, error: 'Invalid Ollama Base URL (http/https required).' };
+      }
+      return { ok: true, url: candidate.replace(/\/+$/, '') };
+    } catch {
+      return { ok: false, error: 'Invalid Ollama Base URL — উদাহরণ: http://localhost:11434' };
+    }
+  };
+
   const handleSaveProviderToken = async (
     provider: AiProviderId,
     tokenValue: string,
     extraBaseUrl?: string
   ) => {
-    const cleanToken = tokenValue.trim();
-    if (!cleanToken) {
+    let cleanToken = tokenValue.trim();
+    if (provider === 'ollama') {
+      const norm = normalizeClientOllamaUrl(cleanToken);
+      if (!norm.ok) {
+        onToast(norm.error);
+        return;
+      }
+      cleanToken = norm.url;
+    } else if (!cleanToken) {
       onToast('অনুগ্রহ করে বৈধ API Token লিখুন।');
       return;
     }
@@ -809,6 +851,12 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
           ...(provider === 'grok' ? { grokApiKey: cleanToken } : {}),
           ...(provider === 'openrouter' ? { openRouterApiKey: cleanToken } : {}),
           ...(provider === 'hf' ? { hfToken: cleanToken } : {}),
+          ...(provider === 'ollama'
+            ? {
+                ollamaBaseUrl: cleanToken,
+                ollamaModel: tokensVault.ollamaModel?.trim() || 'llama3.2',
+              }
+            : {}),
           disabledProviders: Array.from(nextDisabled),
         }),
       });
@@ -832,14 +880,158 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
         ...(provider === 'grok' ? { grokApiKey: '' } : {}),
         ...(provider === 'openrouter' ? { openRouterApiKey: '' } : {}),
         ...(provider === 'hf' ? { hfToken: '' } : {}),
+        ...(provider === 'ollama' ? { ollamaBaseUrl: cleanToken } : {}),
         disabledProviders: Array.from(nextDisabled),
       }));
       await onRefreshActiveModels?.();
-      onToast(`${provider.toUpperCase()} কী সার্ভার প্রক্সিতে যুক্ত হয়েছে এবং লাইভ মডেল ডিটেক্ট সম্পন্ন!`);
+      onToast(
+        provider === 'ollama'
+          ? `Ollama Local Server (${cleanToken}) সক্রিয় হয়েছে — কোনো API Token ছাড়াই সংযুক্ত!`
+          : `${provider.toUpperCase()} কী সার্ভার প্রক্সিতে যুক্ত হয়েছে এবং লাইভ মডেল ডিটেক্ট সম্পন্ন!`
+      );
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : 'টোকেন অ্যাক্টিভ করা যায়নি।');
     } finally {
       setSavingTokens(false);
+    }
+  };
+
+  const handleAutoDetectOllama = async () => {
+    if (detectingOllama || savingTokens) return;
+    if (!firebaseUserActive) {
+      onToast('Ollama অটো-ডিটেক্ট সেভ করতে Google দিয়ে লগইন করুন।');
+      return;
+    }
+    setDetectingOllama(true);
+    try {
+      const localCandidates = [
+        'http://localhost:11434',
+        'http://127.0.0.1:11434',
+        'http://localhost:11435',
+        'http://127.0.0.1:11435',
+      ];
+
+      // 1. Direct browser-side probe (connects to local PC / Android Termux Ollama directly without token)
+      const clientProbes = await Promise.all(
+        localCandidates.map(async (url) => {
+          const ctl = new AbortController();
+          const timer = window.setTimeout(() => ctl.abort(), 1200);
+          try {
+            const resp = await fetch(`${url}/api/tags`, { signal: ctl.signal });
+            if (!resp.ok) return null;
+            const json = (await resp.json()) as { models?: Array<{ name?: string }> };
+            const models = Array.isArray(json.models)
+              ? json.models.map((m) => String(m.name || '').trim()).filter(Boolean)
+              : [];
+            return { baseUrl: url, models };
+          } catch {
+            return null;
+          } finally {
+            window.clearTimeout(timer);
+          }
+        })
+      );
+
+      let found = clientProbes.find((p): p is { baseUrl: string; models: string[] } => Boolean(p)) || null;
+      const idToken = await getCurrentIdToken(true);
+      if (!idToken) throw new Error('Firebase সাইন-ইন টোকেন পাওয়া যায়নি।');
+
+      // 2. Fallback to backend loopback probe if browser probe didn't see local daemon
+      if (!found) {
+        const srvResp = await fetch('/api/ai/ollama/auto-detect', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ autoSave: true }),
+        });
+        const srvData = (await srvResp.json().catch(() => ({}))) as {
+          detected?: boolean;
+          baseUrl?: string;
+          models?: string[];
+          defaultModel?: string;
+          status?: AdminTokensStatus;
+          message?: string;
+          error?: string;
+        };
+        if (!srvResp.ok) {
+          throw new Error(srvData.error || `Auto-detect HTTP ${srvResp.status}`);
+        }
+        if (srvData.detected && srvData.baseUrl) {
+          const srvModels = Array.isArray(srvData.models) ? srvData.models : [];
+          setDetectedOllamaModels(srvModels);
+          setTokensVault((prev) => ({
+            ...prev,
+            ollamaBaseUrl: srvData.baseUrl || prev.ollamaBaseUrl,
+            ollamaModel: srvData.defaultModel || srvModels[0] || prev.ollamaModel || 'llama3.2',
+          }));
+          if (srvData.status) {
+            setServerTokensStatus(srvData.status);
+          }
+          await onRefreshActiveModels?.();
+          onToast(
+            `Ollama অটো-ডিটেক্ট সফল (${srvData.baseUrl}) • ${srvModels.length || 1}টি মডেল ACTIVE হয়েছে!`
+          );
+          return;
+        }
+        // Pre-fill default local endpoint cleanly so user can run `ollama serve` & save in 1 tap
+        setTokensVault((prev) => ({
+          ...prev,
+          ollamaBaseUrl: prev.ollamaBaseUrl?.trim() || 'http://localhost:11434',
+        }));
+        onToast(
+          srvData.message ||
+            'চলমান Ollama সার্ভার পাওয়া যায়নি — ডিফল্ট http://localhost:11434 বসিয়ে দেওয়া হয়েছে। Termux/PC-তে "ollama serve" চালিয়ে পুনরায় ক্লিক করুন।'
+        );
+        return;
+      }
+
+      const preferredModel =
+        found.models.find((m) => /llama3\.2|qwen2\.5-coder|deepseek-coder/i.test(m)) ||
+        found.models[0] ||
+        tokensVault.ollamaModel ||
+        'llama3.2';
+
+      setDetectedOllamaModels(found.models);
+      setTokensVault((prev) => ({
+        ...prev,
+        ollamaBaseUrl: found.baseUrl,
+        ollamaModel: preferredModel,
+      }));
+
+      const nextDisabled = new Set<AiProviderId>(
+        Array.isArray(serverTokensStatus?.disabledProviders)
+          ? serverTokensStatus.disabledProviders
+          : []
+      );
+      nextDisabled.delete('ollama');
+
+      const saveResp = await fetch('/api/admin/tokens-vault', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          ollamaBaseUrl: found.baseUrl,
+          ollamaModel: preferredModel,
+          disabledProviders: Array.from(nextDisabled),
+        }),
+      });
+      const saveJson = (await saveResp.json()) as { status?: AdminTokensStatus; error?: string };
+      if (!saveResp.ok) throw new Error(saveJson.error || `Vault HTTP ${saveResp.status}`);
+      if (saveJson.status) {
+        setServerTokensStatus(saveJson.status);
+      }
+      await onRefreshActiveModels?.();
+      onToast(
+        `Local Ollama অটো-কানেক্ট সম্পন্ন (${found.baseUrl}) • ${found.models.length || 1}টি মডেল ACTIVE হয়েছে!`
+      );
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'Ollama অটো-ডিটেক্ট ব্যর্থ হয়েছে।');
+    } finally {
+      setDetectingOllama(false);
     }
   };
 
@@ -865,6 +1057,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
         grok: 'grokApiKey',
         openrouter: 'openRouterApiKey',
         hf: 'hfToken',
+        ollama: 'ollamaBaseUrl',
       };
 
       const response = await fetch('/api/admin/tokens-vault', {
@@ -892,6 +1085,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
         ...(provider === 'grok' ? { grokApiKey: '' } : {}),
         ...(provider === 'openrouter' ? { openRouterApiKey: '' } : {}),
         ...(provider === 'hf' ? { hfToken: '' } : {}),
+        ...(provider === 'ollama' ? { ollamaBaseUrl: '' } : {}),
         disabledProviders: Array.from(nextDisabled),
       }));
       await onRefreshActiveModels?.();
@@ -933,6 +1127,8 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
         'linuxAiApiKey',
         'linuxAiBaseUrl',
         'linuxAiModel',
+        'ollamaBaseUrl',
+        'ollamaModel',
       ];
       for (const k of keyMap) {
         if (typeof parsed[k] === 'string' && String(parsed[k]).trim()) {
@@ -2616,6 +2812,20 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                         onChange: (val: string) =>
                           setTokensVault((p) => ({ ...p, hfToken: val })),
                       },
+                      {
+                        id: 'ollama' as AiProviderId,
+                        title: 'Ollama LLM (Local / Reverse-Proxy)',
+                        subtitle: 'Llama 3.2, Qwen 2.5 Coder & DeepSeek Coder v2 via Ollama API',
+                        active:
+                          !serverTokensStatus?.disabledProviders?.includes('ollama') &&
+                          (Boolean(activeProviders?.activeProviders?.includes('ollama')) ||
+                            Boolean(serverTokensStatus?.hasOllama)),
+                        masked: serverTokensStatus?.ollamaModel || '',
+                        value: tokensVault.ollamaBaseUrl || '',
+                        placeholder: 'https://ollama-host.example বা http://127.0.0.1:11434',
+                        onChange: (val: string) =>
+                          setTokensVault((p) => ({ ...p, ollamaBaseUrl: val })),
+                      },
                     ]
                   ).map((prov) => {
                     const provModels = activeModels.filter((m) => m.provider === prov.id);
@@ -2660,21 +2870,51 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                           />
                         )}
 
+                        {prov.id === 'ollama' && (
+                          <select
+                            value={tokensVault.ollamaModel || 'llama3.2'}
+                            onChange={(e) =>
+                              setTokensVault((p) => ({ ...p, ollamaModel: e.target.value }))
+                            }
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-mono text-[11px] outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900"
+                          >
+                            {Array.from(
+                              new Set([
+                                ...detectedOllamaModels,
+                                'llama3.2',
+                                'qwen2.5-coder',
+                                'deepseek-coder-v2',
+                                'mistral',
+                                'gemma2',
+                              ])
+                            ).map((mName) => (
+                              <option key={mName} value={mName}>
+                                {mName}
+                                {detectedOllamaModels.includes(mName) ? ' (Local Installed)' : ''}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+
                         <div className="flex flex-wrap gap-1.5">
                           <input
-                            type="password"
+                            type={prov.id === 'ollama' ? 'text' : 'password'}
                             value={prov.value}
                             onChange={(e) => prov.onChange(e.target.value)}
                             placeholder={
                               prov.active
-                                ? `Configured — নতুন টোকেন দিলে আপডেট হবে`
+                                ? prov.id === 'ollama'
+                                  ? 'Configured — http://localhost:11434 বা নতুন URL দিন (টোকেন লাগে না)'
+                                  : 'Configured — নতুন টোকেন দিলে আপডেট হবে'
                                 : prov.placeholder
                             }
                             className="min-w-[160px] flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900"
                           />
                           <button
                             type="button"
-                            disabled={savingTokens || !prov.value.trim()}
+                            disabled={
+                              savingTokens || (prov.id !== 'ollama' && !prov.value.trim())
+                            }
                             onClick={() =>
                               void handleSaveProviderToken(
                                 prov.id,
@@ -2689,6 +2929,22 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                             <Plus className="h-3.5 w-3.5" />
                             Add / Save
                           </button>
+                          {prov.id === 'ollama' && (
+                            <button
+                              type="button"
+                              disabled={detectingOllama || savingTokens}
+                              onClick={() => void handleAutoDetectOllama()}
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-emerald-500/45 bg-emerald-500/12 px-2.5 text-xs font-bold text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                              title="Probe localhost:11434 & 127.0.0.1:11434 automatically with no API key"
+                            >
+                              {detectingOllama ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <RotateCw className="h-3.5 w-3.5" />
+                              )}
+                              Auto-Detect Local Ollama
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={savingTokens || !prov.active}
@@ -4590,6 +4846,37 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                       setTokensVault((prev) => ({ ...prev, agentRouterBaseUrl: e.target.value }))
                     }
                     placeholder="https://agentrouter.org/v1"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700 dark:text-slate-200">
+                    Ollama Reverse-Proxy Base URL
+                  </label>
+                  <input
+                    type="text"
+                    value={tokensVault.ollamaBaseUrl || ''}
+                    onChange={(e) =>
+                      setTokensVault((prev) => ({ ...prev, ollamaBaseUrl: e.target.value }))
+                    }
+                    placeholder="https://ollama-node.example বা http://127.0.0.1:11434"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700 dark:text-slate-200">
+                    Ollama Default Model
+                  </label>
+                  <input
+                    type="text"
+                    value={tokensVault.ollamaModel || 'llama3.2'}
+                    onChange={(e) =>
+                      setTokensVault((prev) => ({ ...prev, ollamaModel: e.target.value }))
+                    }
+                    placeholder="llama3.2 / qwen2.5-coder / deepseek-coder-v2"
                     className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
                   />
                 </div>

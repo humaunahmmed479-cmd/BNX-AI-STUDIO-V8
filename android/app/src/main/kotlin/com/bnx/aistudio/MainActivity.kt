@@ -48,11 +48,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val cacheManager = CacheBuildManager(this)
         val notifier = BnxNotificationHelper(this)
+        val securityReport = BnxSecurityGuard.runRaspAudit(this)
 
         setContent {
+            if (!BuildConfig.DEBUG && !securityReport.isSafe) {
+                TamperGuardScreen(report = securityReport)
+                return@setContent
+            }
             BnxNativeApp(
                 cacheManager = cacheManager,
                 notifier = notifier,
+                securityReport = securityReport,
                 hasOverlay = { Settings.canDrawOverlays(this) },
                 requestOverlay = {
                     val intent = Intent(
@@ -74,9 +80,41 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+fun TamperGuardScreen(report: SecurityAuditReport) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = Color(0xFF070B14)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(28.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                "BNX RASP SECURITY SHIELD",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Black,
+                color = Color(0xFFF43F5E)
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Runtime integrity check blocked execution in an unsafe or instrumented environment.",
+                color = Color(0xFFCBD5E1),
+                fontSize = 14.sp
+            )
+            Spacer(Modifier.height(14.dp))
+            report.reasons.forEach { reason ->
+                Text("• $reason", color = Color(0xFFFDA4AF), fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
 fun BnxNativeApp(
     cacheManager: CacheBuildManager,
     notifier: BnxNotificationHelper,
+    securityReport: SecurityAuditReport,
     hasOverlay: () -> Boolean,
     requestOverlay: () -> Unit,
     startOverlayBubble: () -> Unit
@@ -150,6 +188,7 @@ fun BnxNativeApp(
                 onSelectTheme = { selectedThemeIdx = it },
                 cacheManager = cacheManager,
                 notifier = notifier,
+                securityReport = securityReport,
                 hasOverlay = hasOverlay,
                 requestOverlay = requestOverlay,
                 startOverlayBubble = startOverlayBubble
@@ -238,6 +277,7 @@ fun MainStudioScreen(
     onSelectTheme: (Int) -> Unit,
     cacheManager: CacheBuildManager,
     notifier: BnxNotificationHelper,
+    securityReport: SecurityAuditReport,
     hasOverlay: () -> Boolean,
     requestOverlay: () -> Unit,
     startOverlayBubble: () -> Unit
@@ -250,7 +290,7 @@ fun MainStudioScreen(
             prefs.getString("backend_url", BuildConfig.BNX_BACKEND_URL) ?: BuildConfig.BNX_BACKEND_URL
         )
     }
-    val client = remember { GeminiStudioClient(backendUrl) }
+    val client = remember { GeminiStudioClient(backendUrl, securityReport.signingCertSha256) }
     var prompt by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     val turns = remember { mutableStateListOf<ChatTurn>() }

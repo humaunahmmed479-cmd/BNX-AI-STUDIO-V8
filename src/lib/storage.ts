@@ -423,6 +423,27 @@ export const MODEL_CATALOG: GeminiModelOption[] = [
     era: 'Classic',
     tier: 'Free',
   },
+  {
+    id: 'ollama/llama3.2',
+    label: 'Ollama Llama 3.2 (Local / Self-Hosted)',
+    bestFor: 'Private zero-cost local inference via Ollama server',
+    era: '2026',
+    tier: 'Free',
+  },
+  {
+    id: 'ollama/qwen2.5-coder',
+    label: 'Ollama Qwen 2.5 Coder (Local)',
+    bestFor: 'Offline-capable fast code generation & debugging',
+    era: '2026',
+    tier: 'Free',
+  },
+  {
+    id: 'ollama/deepseek-coder-v2',
+    label: 'Ollama DeepSeek Coder V2 (Local)',
+    bestFor: 'Self-hosted reasoning & multi-file engineering',
+    era: '2026',
+    tier: 'Free',
+  },
 ];
 
 export const TASK_MODEL_GUIDE: Array<{
@@ -652,6 +673,7 @@ export function getProviderForModelId(
   const matched = activeModels?.find((m) => m.id === modelId);
   if (matched) return matched.provider;
   const low = String(modelId || '').toLowerCase();
+  if (low.startsWith('ollama/')) return 'ollama';
   if (low.startsWith('openrouter/')) return 'openrouter';
   if (low.startsWith('grok')) return 'grok';
   if (low.startsWith('agentrouter/') || low.includes('deepseek') || low.includes('claude')) {

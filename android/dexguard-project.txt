@@ -1,0 +1,26 @@
+# DexGuard Enterprise Hardening Rules for BNX AI STUDIO
+-injars app/build/intermediates/javac/release/classes
+-outjars app/build/outputs/dexguard/bnx-studio-obfuscated.apk
+
+-repackageclasses 'o'
+-allowaccessmodification
+-overloadaggressively
+-optimizations !code/allocation/variable
+
+# String, class, and arithmetic encryption (enterprise DexGuard directives)
+-encryptstrings class com.bnx.aistudio.**
+-encryptclasses class com.bnx.aistudio.BnxSecurityGuard
+-encryptclasses class com.bnx.aistudio.GeminiStudioClient
+
+# Native & Compose Runtime Preservation
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
+-keep class com.bnx.aistudio.BnxSecurityGuard {
+    public *;
+    native <methods>;
+}
+-keepattributes Signature,*Annotation*,SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+-dontwarn okhttp3.**
+-dontwarn okio.**

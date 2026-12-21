@@ -15,14 +15,49 @@ android {
         versionCode = 1
         versionName = "1.0.0"
         val configuredUrl = ((project.findProperty("bnxBackendUrl") as String?) ?: System.getenv("BNX_BACKEND_URL") ?: "").replace("\"", "")
+        val sslPinHost = ((project.findProperty("bnxSslPinHost") as String?) ?: System.getenv("BNX_SSL_PIN_HOST") ?: "").replace("\"", "")
+        val sslPinSha = ((project.findProperty("bnxSslPinSha256") as String?) ?: System.getenv("BNX_SSL_PIN_SHA256") ?: "").replace("\"", "")
         buildConfigField("String", "BNX_BACKEND_URL", "\"$configuredUrl\"")
+        buildConfigField("String", "BNX_SSL_PIN_HOST", "\"$sslPinHost\"")
+        buildConfigField("String", "BNX_SSL_PIN_SHA256", "\"$sslPinSha\"")
         vectorDrawables { useSupportLibrary = true }
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+        externalNativeBuild {
+            cmake {
+                cppFlags += "-std=c++17"
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("BNX_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("BNX_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("BNX_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("BNX_KEY_PASSWORD") ?: ""
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            val ksPath = System.getenv("BNX_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -21,6 +21,7 @@ const SECURITY_VAULT_PATH = path.join(PERSISTENT_DATA_DIR, 'security-vault.json'
 const VISIBILITY_CONFIG_PATH = path.join(PERSISTENT_DATA_DIR, 'ui-visibility.json');
 const BANNED_DEVICES_PATH = path.join(PERSISTENT_DATA_DIR, 'banned-devices.json');
 const ADMIN_TOKENS_VAULT_PATH = path.join(PERSISTENT_DATA_DIR, 'admin-tokens-vault.enc.json');
+const RECOVERY_LOCKS_PATH = path.join(PERSISTENT_DATA_DIR, 'recovery-locks.json');
 const SERVER_PEPPER_PATH = path.join(PERSISTENT_DATA_DIR, '.server-pepper');
 const OWNER_EMAIL = 'humaunahmmed479@gmail.com';
 const ADMIN_UIDS = new Set(['93lr1QcLReRxc2FhFxj92NzgpA32', 'xwGzx5lGHuV1q2dzjstcdeap3U23']);
@@ -41,7 +42,7 @@ const FIREBASE_APPLET_CONFIG: FirebaseAppletConfig = (() => {
   }
 })();
 
-type AiProviderId = 'gemini' | 'agentrouter' | 'grok' | 'openrouter' | 'hf';
+type AiProviderId = 'gemini' | 'agentrouter' | 'grok' | 'openrouter' | 'hf' | 'ollama';
 
 interface DetectedAiModelServer {
   id: string;
@@ -67,6 +68,8 @@ interface AdminTokensVaultPayload {
   agentRouterBaseUrl: string;
   grokApiKey: string;
   openRouterApiKey: string;
+  ollamaBaseUrl: string;
+  ollamaModel: string;
   disabledProviders: AiProviderId[];
   updatedAt: string;
   updatedBy?: string;
@@ -86,6 +89,8 @@ const DEFAULT_TOKENS_VAULT_PAYLOAD: AdminTokensVaultPayload = {
   agentRouterBaseUrl: 'https://agentrouter.org/v1',
   grokApiKey: '',
   openRouterApiKey: '',
+  ollamaBaseUrl: '',
+  ollamaModel: 'llama3.2',
   disabledProviders: [],
   updatedAt: '',
 };
@@ -114,6 +119,11 @@ const ALLOWED_MODELS = new Set([
   'gemini-2.5-pro',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'ollama/llama3.2',
+  'ollama/qwen2.5-coder',
+  'ollama/deepseek-coder-v2',
+  'ollama/mistral',
+  'ollama/gemma2',
 ]);
 
 function ensureCacheDir(): void {
@@ -233,7 +243,7 @@ function autoCorrectModelServer(requestedModel?: string): {
 } {
   const clean = typeof requestedModel === 'string' ? requestedModel.trim().toLowerCase().replace(/\s+/g, '-') : '';
   if (!clean) return { model: 'gemini-4-hydrogen', corrected: false };
-  if (ALLOWED_MODELS.has(clean)) return { model: clean, corrected: false };
+  if (ALLOWED_MODELS.has(clean) || clean.startsWith('ollama/')) return { model: clean, corrected: false };
   if (/^(gemini-2\.5|gemini-3|gemini-4)/.test(clean)) return { model: clean, corrected: false };
   if (/gemini-1\.[05]|gemini-pro|gemini-ultra/.test(clean)) {
     const fixed = clean.includes('flash') ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
@@ -656,6 +666,75 @@ function getOpenRouterApiKey(): string {
   return pickRotatedApiKey('openrouter', vault.openRouterApiKey || process.env.OPENROUTER_API_KEY || '');
 }
 
+function normalizeOllamaBaseUrl(
+  rawUrl: string,
+  allowAdminLan = false
+): { ok: true; url: string } | { ok: false; error: string } {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) {
+    return { ok: false, error: 'Ollama Base URL খালি রয়েছে।' };
+  }
+  if (/^(?:AIza|sk-|hf_|xai-|ar_|ghp_|github_pat_)/i.test(clean) || (!/[.:/]/.test(clean) && clean.length > 16)) {
+    return {
+      ok: false,
+      error:
+        'Ollama-তে API Token নয়, বরং Local Server URL (যেমন http://localhost:11434 বা http://127.0.0.1:11434) দিতে হয় — কোনো টোকেন প্রয়োজন নেই!',
+    };
+  }
+  const hasScheme = /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(clean);
+  const candidate = hasScheme ? clean : `http://${clean}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, error: 'Invalid Ollama Base URL (http/https required).' };
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (host.startsWith('169.254.') || host === 'metadata.google.internal') {
+      return { ok: false, error: 'Metadata host addresses are not allowed for Ollama.' };
+    }
+    const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+    if (isLoopback) {
+      return { ok: true, url: parsed.origin };
+    }
+    const isLanHost =
+      host.startsWith('192.168.') ||
+      host.startsWith('10.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+    if (isLanHost) {
+      if (allowAdminLan || process.env.ALLOW_LOCAL_OLLAMA === 'true') {
+        return { ok: true, url: parsed.origin };
+      }
+      return { ok: false, error: 'LAN Ollama host requires Admin Vault configuration.' };
+    }
+    return { ok: true, url: parsed.toString().replace(/\/+$/, '') };
+  } catch {
+    return {
+      ok: false,
+      error: 'Invalid Ollama Base URL — উদাহরণ: http://localhost:11434 অথবা http://127.0.0.1:11434',
+    };
+  }
+}
+
+function isAllowedOllamaUrl(rawUrl: string, allowAdminLan = false): boolean {
+  return normalizeOllamaBaseUrl(rawUrl, allowAdminLan).ok;
+}
+
+function getOllamaConfig(): { baseUrl: string; model: string; apiKey: string } {
+  if (isProviderDisabled('ollama')) {
+    return { baseUrl: '', model: 'llama3.2', apiKey: '' };
+  }
+  const vault = readAdminTokensVault();
+  const vaultUrl = (vault.ollamaBaseUrl || '').trim();
+  const envUrl = (process.env.OLLAMA_BASE_URL || '').trim();
+  const rawUrl = vaultUrl || envUrl;
+  const fromVault = Boolean(vaultUrl);
+  const normalized = rawUrl ? normalizeOllamaBaseUrl(rawUrl, fromVault) : null;
+  const baseUrl = normalized && normalized.ok ? normalized.url.replace(/\/+$/, '') : '';
+  const model = (vault.ollamaModel || process.env.OLLAMA_MODEL || 'llama3.2').trim() || 'llama3.2';
+  const apiKey = (process.env.OLLAMA_API_KEY || '').trim();
+  return { baseUrl, model, apiKey };
+}
+
 function getActiveProviderIds(): AiProviderId[] {
   const active: AiProviderId[] = [];
   if (getGeminiApiKey()) active.push('gemini');
@@ -663,6 +742,7 @@ function getActiveProviderIds(): AiProviderId[] {
   if (getGrokApiKey()) active.push('grok');
   if (getOpenRouterApiKey()) active.push('openrouter');
   if (getHfServerToken()) active.push('hf');
+  if (getOllamaConfig().baseUrl) active.push('ollama');
   return active;
 }
 
@@ -1037,6 +1117,7 @@ async function discoverActiveModelsAndProviders(forceRefresh = false): Promise<{
   const grokKey = getGrokApiKey();
   const openRouterKey = getOpenRouterApiKey();
   const hfKey = getHfServerToken();
+  const ollamaCfg = getOllamaConfig();
 
   const tasks: Promise<void>[] = [];
 
@@ -1376,6 +1457,68 @@ async function discoverActiveModelsAndProviders(forceRefresh = false): Promise<{
     );
   }
 
+  if (ollamaCfg.baseUrl) {
+    tasks.push(
+      (async () => {
+        const headers: Record<string, string> = {};
+        if (ollamaCfg.apiKey) headers.Authorization = `Bearer ${ollamaCfg.apiKey}`;
+        const discovered = (await fetchJsonWithTimeout(`${ollamaCfg.baseUrl}/api/tags`, headers, 3200)) as {
+          models?: Array<{ name?: string }>;
+        } | null;
+
+        const curated: DetectedAiModelServer[] = [
+          {
+            id: 'ollama/llama3.2',
+            label: 'Llama 3.2 (Ollama)',
+            provider: 'ollama',
+            providerLabel: 'Ollama LLM',
+            capabilities: ['text', 'code'],
+            bestFor: 'Private Fast Reasoning & Multilingual Chat',
+            tier: 'Free',
+          },
+          {
+            id: 'ollama/qwen2.5-coder',
+            label: 'Qwen 2.5 Coder (Ollama)',
+            provider: 'ollama',
+            providerLabel: 'Ollama LLM',
+            capabilities: ['text', 'code'],
+            bestFor: 'Dedicated Code & Web/Android Architecture',
+            tier: 'Free',
+          },
+          {
+            id: 'ollama/deepseek-coder-v2',
+            label: 'DeepSeek Coder v2 (Ollama)',
+            provider: 'ollama',
+            providerLabel: 'Ollama LLM',
+            capabilities: ['text', 'code'],
+            bestFor: 'Deep Logic & Multi-File Synthesis',
+            tier: 'Free',
+          },
+        ];
+        const seen = new Set(curated.map((c) => c.id));
+        models.push(...curated);
+        if (discovered?.models && Array.isArray(discovered.models)) {
+          for (const entry of discovered.models.slice(0, 10)) {
+            const rawName = String(entry.name || '').trim();
+            if (!rawName) continue;
+            const fullId = rawName.startsWith('ollama/') ? rawName : `ollama/${rawName}`;
+            if (seen.has(fullId)) continue;
+            seen.add(fullId);
+            models.push({
+              id: fullId,
+              label: `${rawName} (Ollama)`,
+              provider: 'ollama',
+              providerLabel: 'Ollama LLM',
+              capabilities: ['text', 'code'],
+              bestFor: 'Detected Ollama Endpoint Model',
+              tier: 'Free',
+            });
+          }
+        }
+      })()
+    );
+  }
+
   await Promise.all(tasks);
 
   const primary = models[0] || null;
@@ -1405,6 +1548,7 @@ function buildAdminTokensStatusPayload() {
   const agentRouter = getAgentRouterConfig();
   const grok = getGrokApiKey();
   const openRouter = getOpenRouterApiKey();
+  const ollama = getOllamaConfig();
   const vault = readAdminTokensVault();
 
   return {
@@ -1430,6 +1574,9 @@ function buildAdminTokensStatusPayload() {
     grokMasked: maskSecretToken(grok),
     hasOpenRouterApiKey: Boolean(openRouter),
     openRouterMasked: maskSecretToken(openRouter),
+    hasOllama: Boolean(ollama.baseUrl),
+    ollamaBaseUrl: ollama.baseUrl,
+    ollamaModel: ollama.model,
     disabledProviders: Array.isArray(vault.disabledProviders) ? vault.disabledProviders : [],
     activeProviders: getActiveProviderIds(),
     updatedAt: vault.updatedAt || undefined,
@@ -1730,24 +1877,8 @@ async function commitFilesToGithub(params: {
   const repoInfo = (await repoResp.json()) as { default_branch?: string };
   const branch = repoInfo.default_branch || 'main';
 
-  const refResp = await githubFetch(`/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(branch)}`, token);
-  if (!refResp.ok) {
-    throw new Error(
-      `Could not read branch "${branch}" (${refResp.status}). Initialize the GitHub repository with at least one file (like README.md) first.`
-    );
-  }
-  const refData = (await refResp.json()) as { object: { sha: string } };
-  const headCommitSha = refData.object.sha;
-
-  const commitResp = await githubFetch(`/repos/${owner}/${repo}/git/commits/${headCommitSha}`, token);
-  if (!commitResp.ok) {
-    throw new Error(`Failed reading HEAD commit (${commitResp.status}).`);
-  }
-  const commitData = (await commitResp.json()) as { tree: { sha: string } };
-  const baseTreeSha = commitData.tree.sha;
-
+  // Upload content-addressed blobs once so any ref fast-forward retry reuses the exact SHAs
   const treeEntries: Array<{ path: string; mode: string; type: 'blob'; sha: string }> = [];
-
   for (const file of files) {
     const isBuffer = Buffer.isBuffer(file.content);
     const blobResp = await githubFetch(`/repos/${owner}/${repo}/git/blobs`, token, {
@@ -1774,50 +1905,79 @@ async function commitFilesToGithub(params: {
     });
   }
 
-  const newTreeResp = await githubFetch(`/repos/${owner}/${repo}/git/trees`, token, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      base_tree: baseTreeSha,
-      tree: treeEntries,
-    }),
-  });
-  if (!newTreeResp.ok) {
-    const errText = await newTreeResp.text();
-    throw new Error(`Failed creating git tree: ${redactSecrets(errText)}`);
-  }
-  const newTreeJson = (await newTreeResp.json()) as { sha: string };
-
-  const createCommitResp = await githubFetch(`/repos/${owner}/${repo}/git/commits`, token, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      message,
-      tree: newTreeJson.sha,
-      parents: [headCommitSha],
-    }),
-  });
-  if (!createCommitResp.ok) {
-    const errText = await createCommitResp.text();
-    throw new Error(`Failed creating commit: ${redactSecrets(errText)}`);
-  }
-  const newCommitJson = (await createCommitResp.json()) as { sha: string };
-
-  const updateRefResp = await githubFetch(
-    `/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(branch)}`,
-    token,
-    {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sha: newCommitJson.sha }),
+  let lastUpdateErr = '';
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const refResp = await githubFetch(`/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(branch)}`, token);
+    if (!refResp.ok) {
+      throw new Error(
+        `Could not read branch "${branch}" (${refResp.status}). Initialize the GitHub repository with at least one file (like README.md) first.`
+      );
     }
-  );
-  if (!updateRefResp.ok) {
-    const errText = await updateRefResp.text();
-    throw new Error(`Failed updating branch ref: ${redactSecrets(errText)}`);
+    const refData = (await refResp.json()) as { object: { sha: string } };
+    const headCommitSha = refData.object.sha;
+
+    const commitResp = await githubFetch(`/repos/${owner}/${repo}/git/commits/${headCommitSha}`, token);
+    if (!commitResp.ok) {
+      throw new Error(`Failed reading HEAD commit (${commitResp.status}).`);
+    }
+    const commitData = (await commitResp.json()) as { tree: { sha: string } };
+    const baseTreeSha = commitData.tree.sha;
+
+    const newTreeResp = await githubFetch(`/repos/${owner}/${repo}/git/trees`, token, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        base_tree: baseTreeSha,
+        tree: treeEntries,
+      }),
+    });
+    if (!newTreeResp.ok) {
+      const errText = await newTreeResp.text();
+      throw new Error(`Failed creating git tree: ${redactSecrets(errText)}`);
+    }
+    const newTreeJson = (await newTreeResp.json()) as { sha: string };
+
+    const createCommitResp = await githubFetch(`/repos/${owner}/${repo}/git/commits`, token, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message,
+        tree: newTreeJson.sha,
+        parents: [headCommitSha],
+      }),
+    });
+    if (!createCommitResp.ok) {
+      const errText = await createCommitResp.text();
+      throw new Error(`Failed creating commit: ${redactSecrets(errText)}`);
+    }
+    const newCommitJson = (await createCommitResp.json()) as { sha: string };
+
+    const updateRefResp = await githubFetch(
+      `/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(branch)}`,
+      token,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sha: newCommitJson.sha,
+          ...(attempt === 3 ? { force: true } : {}),
+        }),
+      }
+    );
+    if (updateRefResp.ok) {
+      return { branch, commitSha: newCommitJson.sha };
+    }
+
+    lastUpdateErr = await updateRefResp.text().catch(() => '');
+    const isFastForwardConflict =
+      updateRefResp.status === 422 || /not a fast forward|fast-forward/i.test(lastUpdateErr);
+    if (!isFastForwardConflict || attempt === 3) {
+      throw new Error(`Failed updating branch ref: ${redactSecrets(lastUpdateErr)}`);
+    }
+    await new Promise((r) => setTimeout(r, 250 * attempt));
   }
 
-  return { branch, commitSha: newCommitJson.sha };
+  throw new Error(`Failed updating branch ref: ${redactSecrets(lastUpdateErr)}`);
 }
 
 async function ensureWorkflowFileOnBranch(params: {
@@ -1918,7 +2078,7 @@ async function startServer() {
   // Lightweight cached parallel provider readiness & circuit status check
   app.get('/api/ai/provider-health', (_req, res) => {
     const active = getActiveProviderIds();
-    const providers = (['gemini', 'hf', 'openrouter', 'grok', 'agentrouter'] as AiProviderId[]).map(
+    const providers = (['gemini', 'hf', 'openrouter', 'grok', 'agentrouter', 'ollama'] as AiProviderId[]).map(
       (id) => {
         const configured = active.includes(id);
         const circuitOpen = configured ? isProviderCircuitOpen(id) : false;
@@ -1965,6 +2125,170 @@ async function startServer() {
     }
     const summary = await discoverActiveModelsAndProviders(true);
     res.json({ ok: true, ...summary });
+  });
+
+  // Admin-Only Automatic Local Ollama Server Probe (SSRF-safe fixed loopback candidate list)
+  app.post('/api/ai/ollama/auto-detect', async (req, res) => {
+    const identity = await verifyFirebaseBearerToken(req);
+    if (!isVerifiedMasterAdmin(identity)) {
+      res.status(403).json({ error: 'Only Master Admin can auto-detect Ollama.' });
+      return;
+    }
+    const body = (req.body || {}) as { autoSave?: boolean };
+    const candidates = [
+      'http://127.0.0.1:11434',
+      'http://localhost:11434',
+      'http://[::1]:11434',
+      'http://127.0.0.1:11435',
+      'http://localhost:11435',
+      'http://127.0.0.1:8080',
+    ];
+
+    const probes = await Promise.all(
+      candidates.map(async (baseUrl) => {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 1300);
+        try {
+          const r = await fetch(`${baseUrl}/api/tags`, { signal: ctl.signal });
+          if (!r.ok) return null;
+          const json = (await r.json()) as { models?: Array<{ name?: string }> };
+          const models = Array.isArray(json.models)
+            ? json.models.map((m) => String(m.name || '').trim()).filter(Boolean)
+            : [];
+          return { baseUrl, models };
+        } catch {
+          return null;
+        } finally {
+          clearTimeout(timer);
+        }
+      })
+    );
+
+    const found = probes.find((p): p is { baseUrl: string; models: string[] } => Boolean(p));
+    if (!found) {
+      res.json({
+        ok: true,
+        detected: false,
+        baseUrl: '',
+        models: [],
+        message: 'সার্ভার লোকালে Ollama চালু পাওয়া যায়নি। ব্রাউজার/Termux লোকালে Ollama চালু থাকলে ক্লায়েন্ট-সাইড প্রোব স্বয়ংক্রিয়ভাবে যুক্ত করবে।',
+      });
+      return;
+    }
+
+    const defaultModel =
+      found.models.find((m) => /llama3\.2|qwen2\.5-coder|deepseek-coder/i.test(m)) ||
+      found.models[0] ||
+      'llama3.2';
+
+    if (body.autoSave !== false) {
+      const current = readAdminTokensVault();
+      const disabledSet = new Set<AiProviderId>(
+        Array.isArray(current.disabledProviders) ? current.disabledProviders : []
+      );
+      disabledSet.delete('ollama');
+      writeAdminTokensVault({
+        ...current,
+        ollamaBaseUrl: found.baseUrl,
+        ollamaModel: defaultModel,
+        disabledProviders: Array.from(disabledSet),
+        updatedAt: new Date().toISOString(),
+        updatedBy: identity?.uid || 'admin',
+      });
+      invalidateModelsDiscoveryCache();
+    }
+
+    const discovery = await discoverActiveModelsAndProviders(true).catch(() => null);
+    res.json({
+      ok: true,
+      detected: true,
+      baseUrl: found.baseUrl,
+      models: found.models,
+      defaultModel,
+      status: buildAdminTokensStatusPayload(),
+      discovery,
+    });
+  });
+
+  // Sandboxed External Full-Screen Emulator Preview Host (opaque null-origin isolation via CSP sandbox)
+  const ephemeralPreviewStore = new Map<string, { html: string; createdAt: number }>();
+  const PREVIEW_TTL_MS = 30 * 60 * 1000;
+  const MAX_PREVIEW_BYTES = 2 * 1024 * 1024;
+
+  app.post('/api/preview/host', (req, res) => {
+    const rawHtml = typeof req.body?.html === 'string' ? req.body.html : '';
+    if (!rawHtml.trim()) {
+      res.status(400).json({ error: 'Preview HTML is empty.' });
+      return;
+    }
+    if (Buffer.byteLength(rawHtml, 'utf8') > MAX_PREVIEW_BYTES) {
+      res.status(413).json({ error: 'Preview HTML exceeds 2MB limit.' });
+      return;
+    }
+
+    const now = Date.now();
+    for (const [k, entry] of ephemeralPreviewStore.entries()) {
+      if (now - entry.createdAt > PREVIEW_TTL_MS) {
+        ephemeralPreviewStore.delete(k);
+      }
+    }
+    while (ephemeralPreviewStore.size >= 40) {
+      const oldestKey = ephemeralPreviewStore.keys().next().value;
+      if (!oldestKey) break;
+      ephemeralPreviewStore.delete(oldestKey);
+    }
+
+    let preparedHtml = rawHtml;
+    if (!/<meta[^>]+name=["']viewport["']/i.test(preparedHtml)) {
+      const viewportMeta =
+        '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">';
+      if (/<head[^>]*>/i.test(preparedHtml)) {
+        preparedHtml = preparedHtml.replace(/<head[^>]*>/i, (m: string) => `${m}\n${viewportMeta}`);
+      } else {
+        preparedHtml = `<!doctype html><html><head><meta charset="utf-8">${viewportMeta}</head><body>${preparedHtml}</body></html>`;
+      }
+    }
+
+    const id = crypto.randomBytes(12).toString('hex');
+    ephemeralPreviewStore.set(id, { html: preparedHtml, createdAt: now });
+    res.json({ ok: true, id, previewUrl: `/preview/${id}` });
+  });
+
+  app.get('/preview/:id', (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!/^[a-f0-9]{16,32}$/.test(id)) {
+      res.status(400).send('Invalid preview id.');
+      return;
+    }
+    const entry = ephemeralPreviewStore.get(id);
+    if (!entry || Date.now() - entry.createdAt > PREVIEW_TTL_MS) {
+      ephemeralPreviewStore.delete(id);
+      res.status(404).send('Preview expired or not found. Re-open Preview / Run from BNX AI STUDIO.');
+      return;
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    // Strict sandbox without allow-same-origin: isolates hosted HTML from Studio storage/tokens while enabling 60 FPS WebGL/Canvas
+    res.setHeader(
+      'Content-Security-Policy',
+      'sandbox allow-scripts allow-forms allow-modals allow-pointer-lock allow-popups'
+    );
+    res.send(entry.html);
+  });
+
+  // Lightweight Non-Blocking Async Ping for Linux / Termux Bridge
+  app.get('/api/linux-ai/bridge-ping', async (req, res) => {
+    const authCheck = await verifyLinuxAiAuthorizedCaller(req);
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    res.json({
+      ok: true,
+      serverTime: Date.now(),
+      bridgeReady: true,
+      activeProviders: getActiveProviderIds().length,
+    });
   });
 
   // [NEW PUBLISHED] Per-Provider Circuit Breaker & In-Memory LRU Cache for 10k+ Concurrent Resilience
@@ -2159,7 +2483,8 @@ async function startServer() {
             p === 'agentrouter' ||
             p === 'grok' ||
             p === 'openrouter' ||
-            p === 'hf'
+            p === 'hf' ||
+            p === 'ollama'
           ) {
             disabledSet.add(p);
           }
@@ -2183,6 +2508,18 @@ async function startServer() {
       const agentRouterToken = pick('agentRouterToken');
       const grokApiKey = pick('grokApiKey');
       const openRouterApiKey = pick('openRouterApiKey');
+      const rawOllamaUrl = pick('ollamaBaseUrl').replace(/\/+$/, '');
+      let ollamaBaseUrl = rawOllamaUrl;
+      const ollamaModel = pick('ollamaModel') || 'llama3.2';
+
+      if (rawOllamaUrl) {
+        const normOllama = normalizeOllamaBaseUrl(rawOllamaUrl, true);
+        if (!normOllama.ok) {
+          res.status(400).json({ error: normOllama.error });
+          return;
+        }
+        ollamaBaseUrl = normOllama.url.replace(/\/+$/, '');
+      }
 
       if (clearSet.has('geminiApiKey')) disabledSet.add('gemini');
       else if (typeof body.geminiApiKey === 'string' && body.geminiApiKey.trim()) disabledSet.delete('gemini');
@@ -2199,6 +2536,9 @@ async function startServer() {
       if (clearSet.has('openRouterApiKey')) disabledSet.add('openrouter');
       else if (typeof body.openRouterApiKey === 'string' && body.openRouterApiKey.trim()) disabledSet.delete('openrouter');
 
+      if (clearSet.has('ollamaBaseUrl')) disabledSet.add('ollama');
+      else if (typeof body.ollamaBaseUrl === 'string' && body.ollamaBaseUrl.trim()) disabledSet.delete('ollama');
+
       const next: AdminTokensVaultPayload = {
         githubToken: pick('githubToken', 'githubPat'),
         renderApiKey: pick('renderApiKey'),
@@ -2213,6 +2553,8 @@ async function startServer() {
         agentRouterBaseUrl: (pick('agentRouterBaseUrl') || 'https://agentrouter.org/v1').replace(/\/+$/, ''),
         grokApiKey,
         openRouterApiKey,
+        ollamaBaseUrl,
+        ollamaModel,
         disabledProviders: Array.from(disabledSet),
         updatedAt: new Date().toISOString(),
         updatedBy: identity?.uid || 'admin',
@@ -2232,7 +2574,7 @@ async function startServer() {
     }
   });
 
-  // Strictly Isolated & Admin-Gated Linux AI Module Endpoint
+  // Strictly Isolated & Admin-Gated Linux AI Module Endpoint (Supports Streaming & Low-Latency Mode)
   app.post('/api/linux-ai/query', async (req, res) => {
     const started = Date.now();
     const authCheck = await verifyLinuxAiAuthorizedCaller(req);
@@ -2241,11 +2583,20 @@ async function startServer() {
       return;
     }
 
-    const { prompt = '', mode = 'bot', history = [], filterEnabled = true } = (req.body || {}) as {
+    const {
+      prompt = '',
+      mode = 'bot',
+      history = [],
+      filterEnabled = true,
+      stream = false,
+      lowLatency = false,
+    } = (req.body || {}) as {
       prompt?: string;
-      mode?: 'bot' | 'terminal';
+      mode?: 'bot' | 'terminal' | 'termux_terminal';
       history?: Array<{ role?: string; content?: string }>;
       filterEnabled?: boolean;
+      stream?: boolean;
+      lowLatency?: boolean;
     };
     const cleanPrompt = String(prompt || '').trim();
     if (!cleanPrompt) {
@@ -2260,14 +2611,37 @@ async function startServer() {
       return;
     }
 
-    const systemPromptBase =
-      mode === 'terminal'
-        ? 'You are BNX Linux & Termux Command Engine. Provide concise, accurate shell commands, expected output/exit steps, and troubleshooting tips for Android Termux / Debian / Ubuntu. Use clean bash code blocks.'
-        : 'You are BNX Linux AI Assistant. Help the developer with Linux, Termux, VPS, Docker, Nginx, PM2, SSH, and shell scripting in clear Bengali + English technical guidance.';
+    const isTerminalMode = mode === 'terminal' || mode === 'termux_terminal';
+    const systemPromptBase = isTerminalMode
+      ? lowLatency
+        ? 'You are BNX Termux Fast Engine. Reply immediately with concise, executable bash/Termux commands and minimal terse output notes in ```bash blocks. Skip verbose filler.'
+        : 'You are BNX Linux & Termux Command Engine. Provide concise, accurate shell commands, expected output/exit steps, and troubleshooting tips for Android Termux / Debian / Ubuntu. Use clean bash code blocks.'
+      : lowLatency
+      ? 'You are BNX Fast Linux AI. Be crisp, direct, and technical in Bengali + English with concise commands.'
+      : 'You are BNX Linux AI Assistant. Help the developer with Linux, Termux, VPS, Docker, Nginx, PM2, SSH, and shell scripting in clear Bengali + English technical guidance.';
     const systemPrompt =
       filterEnabled === false
         ? `${systemPromptBase} Respond directly and thoroughly for authorized research, security testing, and developer workflows without unnecessary disclaimers.`
         : systemPromptBase;
+
+    const historyLimit = lowLatency ? 4 : 8;
+    const reqTimeoutMs = lowLatency ? 14000 : 22000;
+
+    const sendSseEvent = (payload: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    const startSseIfNeeded = () => {
+      if (!stream || res.headersSent) return;
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+      res.write(': connected\n\n');
+    };
 
     // Graceful zero-error fallback to active coding provider if dedicated Linux AI key is unset
     if (!linuxCfg.apiKey) {
@@ -2281,46 +2655,91 @@ async function startServer() {
       }
       const fbMessages = [
         { role: 'system', content: systemPrompt },
-        ...(Array.isArray(history) ? history.slice(-8) : []).map((h) => ({
+        ...(Array.isArray(history) ? history.slice(-historyLimit) : []).map((h) => ({
           role: h.role === 'assistant' ? 'assistant' : 'user',
-          content: String(h.content || '').slice(0, 4000),
+          content: String(h.content || '').slice(0, lowLatency ? 1800 : 4000),
         })),
         { role: 'user', content: cleanPrompt },
       ];
+
+      if (stream) startSseIfNeeded();
+
       for (const candidate of fallbackQueue.slice(0, 4)) {
         try {
           if (candidate.provider === 'gemini') {
             const aiFb = createAiClient();
             if (!aiFb) continue;
-            const out = await aiFb.models.generateContent({
-              model: candidate.model,
-              contents: fbMessages
-                .filter((m) => m.role !== 'system')
-                .map((m) => ({
-                  role: m.role === 'assistant' ? 'model' : 'user',
-                  parts: [{ text: m.content }],
-                })),
-              config: { systemInstruction: systemPrompt },
-            });
-            const text = (out.text || '').trim();
-            if (text) {
-              res.json({
-                ok: true,
-                text,
-                model: `${candidate.model} (auto-fallback)`,
-                fallbackUsed: true,
-                ms: Date.now() - started,
+            const gContents = fbMessages
+              .filter((m) => m.role !== 'system')
+              .map((m) => ({
+                role: m.role === 'assistant' ? 'model' : 'user',
+                parts: [{ text: m.content }],
+              }));
+
+            if (stream) {
+              const streamIter = (await aiFb.models.generateContentStream({
+                model: candidate.model,
+                contents: gContents,
+                config: { systemInstruction: systemPrompt },
+              })) as AsyncIterable<{ text?: string }>;
+              let fullText = '';
+              for await (const chunk of streamIter) {
+                const delta = chunk.text || '';
+                if (delta) {
+                  fullText += delta;
+                  sendSseEvent({ delta, model: `${candidate.model} (fast-bridge)` });
+                }
+              }
+              if (fullText.trim()) {
+                sendSseEvent({
+                  done: true,
+                  model: `${candidate.model} (fast-bridge)`,
+                  fallbackUsed: true,
+                  ms: Date.now() - started,
+                });
+                res.end();
+                return;
+              }
+            } else {
+              const out = await aiFb.models.generateContent({
+                model: candidate.model,
+                contents: gContents,
+                config: { systemInstruction: systemPrompt },
               });
-              return;
+              const text = (out.text || '').trim();
+              if (text) {
+                res.json({
+                  ok: true,
+                  text,
+                  model: `${candidate.model} (auto-fallback)`,
+                  fallbackUsed: true,
+                  ms: Date.now() - started,
+                });
+                return;
+              }
             }
           } else {
             const out = await runOpenAiProviderChat({
               provider: candidate.provider,
               modelId: candidate.model,
               messages: fbMessages,
-              streamMode: false,
+              streamMode: stream,
+              timeoutMs: reqTimeoutMs,
+              onChunk: stream
+                ? (delta) => sendSseEvent({ delta, model: `${candidate.model} (fast-bridge)` })
+                : undefined,
             });
             if (out.text.trim()) {
+              if (stream) {
+                sendSseEvent({
+                  done: true,
+                  model: `${out.model} (fast-bridge)`,
+                  fallbackUsed: true,
+                  ms: Date.now() - started,
+                });
+                res.end();
+                return;
+              }
               res.json({
                 ok: true,
                 text: out.text.trim(),
@@ -2335,6 +2754,13 @@ async function startServer() {
           // try next fallback provider silently
         }
       }
+      if (stream && res.headersSent) {
+        sendSseEvent({
+          error: 'Linux AI ও ফলব্যাক প্রোভাইডারগুলো এই মুহূর্তে ব্যস্ত — কিছুক্ষণ পর আবার চেষ্টা করুন।',
+        });
+        res.end();
+        return;
+      }
       res.status(502).json({
         error: 'Linux AI ও ফলব্যাক প্রোভাইডারগুলো এই মুহূর্তে ব্যস্ত — কিছুক্ষণ পর আবার চেষ্টা করুন।',
       });
@@ -2346,18 +2772,65 @@ async function startServer() {
       const isGeminiNative = /generativelanguage\.googleapis\.com/i.test(base) || /^AIza/i.test(linuxCfg.apiKey);
 
       const abortCtl = new AbortController();
-      const reqTimer = setTimeout(() => abortCtl.abort(), 22000);
+      const reqTimer = setTimeout(() => abortCtl.abort(), reqTimeoutMs);
       try {
         if (isGeminiNative) {
           const modelName = linuxCfg.model || 'gemini-2.5-flash';
-          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(linuxCfg.apiKey)}`;
           const contents = [
-            ...(Array.isArray(history) ? history.slice(-8) : []).map((h) => ({
+            ...(Array.isArray(history) ? history.slice(-historyLimit) : []).map((h) => ({
               role: h.role === 'assistant' ? 'model' : 'user',
-              parts: [{ text: String(h.content || '').slice(0, 4000) }],
+              parts: [{ text: String(h.content || '').slice(0, lowLatency ? 1800 : 4000) }],
             })),
             { role: 'user', parts: [{ text: cleanPrompt }] },
           ];
+          if (stream) {
+            startSseIfNeeded();
+            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(linuxCfg.apiKey)}`;
+            const gResp = await fetch(endpoint, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+                contents,
+              }),
+              signal: abortCtl.signal,
+            });
+            if (!gResp.ok || !gResp.body) {
+              const errText = await gResp.text().catch(() => '');
+              throw new Error(redactSecrets(errText || `Linux AI API error (${gResp.status})`));
+            }
+            const reader = gResp.body.getReader();
+            const decoder = new TextDecoder();
+            let buf = '';
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buf += decoder.decode(value, { stream: true });
+              const lines = buf.split('\n');
+              buf = lines.pop() ?? '';
+              for (const rawLine of lines) {
+                const line = rawLine.trim();
+                if (!line.startsWith('data:')) continue;
+                const payload = line.slice(5).trim();
+                if (!payload) continue;
+                try {
+                  const parsed = JSON.parse(payload) as {
+                    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+                  };
+                  const delta =
+                    parsed.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+                  if (delta) sendSseEvent({ delta, model: modelName });
+                } catch {
+                  // ignore partial frame
+                }
+              }
+            }
+            sendSseEvent({ done: true, model: modelName, ms: Date.now() - started });
+            res.end();
+            return;
+          }
+
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(linuxCfg.apiKey)}`;
           const gResp = await fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -2385,16 +2858,68 @@ async function startServer() {
           return;
         }
 
-        // OpenAI-compatible Chat Completions endpoint (Groq, OpenRouter, Together, OpenAI, Custom Linux AI Proxy)
+        // OpenAI-compatible Chat Completions endpoint
         const endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
         const messages = [
           { role: 'system', content: systemPrompt },
-          ...(Array.isArray(history) ? history.slice(-8) : []).map((h) => ({
+          ...(Array.isArray(history) ? history.slice(-historyLimit) : []).map((h) => ({
             role: h.role === 'assistant' ? 'assistant' : 'user',
-            content: String(h.content || '').slice(0, 4000),
+            content: String(h.content || '').slice(0, lowLatency ? 1800 : 4000),
           })),
           { role: 'user', content: cleanPrompt },
         ];
+        if (stream) {
+          startSseIfNeeded();
+          const oaiResp = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${linuxCfg.apiKey}`,
+            },
+            body: JSON.stringify({
+              model: linuxCfg.model || 'gpt-4o-mini',
+              messages,
+              stream: true,
+              temperature: isTerminalMode ? 0.2 : 0.5,
+              ...(lowLatency ? { max_tokens: 1400 } : {}),
+            }),
+            signal: abortCtl.signal,
+          });
+          if (!oaiResp.ok || !oaiResp.body) {
+            const errTxt = await oaiResp.text().catch(() => '');
+            throw new Error(redactSecrets(errTxt || `Linux AI API failed (${oaiResp.status})`));
+          }
+          const reader = oaiResp.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const lines = buf.split('\n');
+            buf = lines.pop() ?? '';
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line.startsWith('data:')) continue;
+              const payload = line.slice(5).trim();
+              if (!payload || payload === '[DONE]') continue;
+              try {
+                const parsed = JSON.parse(payload) as {
+                  choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>;
+                };
+                const delta =
+                  parsed.choices?.[0]?.delta?.content || parsed.choices?.[0]?.message?.content || '';
+                if (delta) sendSseEvent({ delta, model: linuxCfg.model || 'linux-ai' });
+              } catch {
+                // ignore partial JSON
+              }
+            }
+          }
+          sendSseEvent({ done: true, model: linuxCfg.model || 'linux-ai', ms: Date.now() - started });
+          res.end();
+          return;
+        }
+
         const oaiResp = await fetch(endpoint, {
           method: 'POST',
           headers: {
@@ -2404,7 +2929,8 @@ async function startServer() {
           body: JSON.stringify({
             model: linuxCfg.model || 'gpt-4o-mini',
             messages,
-            temperature: mode === 'terminal' ? 0.2 : 0.5,
+            temperature: isTerminalMode ? 0.2 : 0.5,
+            ...(lowLatency ? { max_tokens: 1400 } : {}),
           }),
           signal: abortCtl.signal,
         });
@@ -2428,11 +2954,15 @@ async function startServer() {
       }
     } catch (err: unknown) {
       const isTimeout = err instanceof Error && err.name === 'AbortError';
-      res.status(isTimeout ? 504 : 502).json({
-        error: isTimeout
-          ? 'Linux AI API টাইমআউট হয়েছে (২২ সেকেন্ড) — অনুগ্রহ করে Base URL / API Key যাচাই করুন।'
-          : redactSecrets(err instanceof Error ? err.message : 'Linux AI request failed.'),
-      });
+      const errMsg = isTimeout
+        ? 'Linux AI API টাইমআউট হয়েছে — অনুগ্রহ করে Base URL / API Key যাচাই করুন।'
+        : redactSecrets(err instanceof Error ? err.message : 'Linux AI request failed.');
+      if (stream && res.headersSent) {
+        sendSseEvent({ error: errMsg });
+        res.end();
+        return;
+      }
+      res.status(isTimeout ? 504 : 502).json({ error: errMsg });
     }
   });
 
@@ -2450,6 +2980,7 @@ async function startServer() {
 
     // 1. Strictly honor user's explicit model/provider choice first
     if (reqStr) {
+      if (reqStr.startsWith('ollama/') && active.includes('ollama')) return 'ollama';
       if (reqStr.startsWith('openrouter/') && active.includes('openrouter')) return 'openrouter';
       if (reqStr.startsWith('grok') && active.includes('grok')) return 'grok';
       if ((reqStr.startsWith('agentrouter/') || reqStr.includes('deepseek') || reqStr.includes('claude')) && active.includes('agentrouter')) {
@@ -2476,6 +3007,7 @@ async function startServer() {
 
     // 2. When Uncensored/Filter toggle is OFF, prefer open-weight / non-Gemini providers directly
     if (!filterEnabled && nonGeminiActive.length > 0) {
+      if (nonGeminiActive.includes('ollama')) return 'ollama';
       if (nonGeminiActive.includes('hf')) return 'hf';
       if (nonGeminiActive.includes('openrouter')) return 'openrouter';
       if (nonGeminiActive.includes('grok')) return 'grok';
@@ -2485,6 +3017,7 @@ async function startServer() {
     if (hasImages && active.includes('gemini')) return 'gemini';
     if (isCodeOrBuild && active.includes('gemini')) return 'gemini';
     if (isCodeOrBuild && active.includes('agentrouter')) return 'agentrouter';
+    if (isCodeOrBuild && active.includes('ollama')) return 'ollama';
     if (isCodeOrBuild && active.includes('openrouter')) return 'openrouter';
     if (isFastOrSearch && active.includes('grok')) return 'grok';
     if (isFastOrSearch && active.includes('gemini')) return 'gemini';
@@ -2522,7 +3055,7 @@ async function startServer() {
   }
 
   async function runOpenAiProviderChat(params: {
-    provider: 'agentrouter' | 'grok' | 'openrouter' | 'hf';
+    provider: 'agentrouter' | 'grok' | 'openrouter' | 'hf' | 'ollama';
     modelId: string;
     messages: Array<{ role: string; content: unknown }>;
     onChunk?: (text: string) => void;
@@ -2546,23 +3079,33 @@ async function startServer() {
       endpoint = 'https://openrouter.ai/api/v1/chat/completions';
       apiKey = getOpenRouterApiKey();
       resolvedModel = resolvedModel.replace(/^openrouter\//i, '') || 'openai/gpt-4o-mini';
+    } else if (params.provider === 'ollama') {
+      const oCfg = getOllamaConfig();
+      if (!oCfg.baseUrl) throw new Error('Ollama Base URL is not configured.');
+      endpoint = `${oCfg.baseUrl}/v1/chat/completions`;
+      apiKey = oCfg.apiKey;
+      resolvedModel = resolvedModel.replace(/^ollama\//i, '') || oCfg.model || 'llama3.2';
     } else {
       endpoint = 'https://router.huggingface.co/v1/chat/completions';
       apiKey = getHfServerToken();
       resolvedModel = resolvedModel.includes('/') ? resolvedModel : 'Qwen/Qwen2.5-Coder-32B-Instruct';
     }
 
-    if (!apiKey) throw new Error(`${params.provider} token is not configured.`);
+    if (params.provider !== 'ollama' && !apiKey) {
+      throw new Error(`${params.provider} token is not configured.`);
+    }
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), params.timeoutMs || 35000);
     try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
       const resp = await fetch(endpoint, {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
+        headers,
         body: JSON.stringify({
           model: resolvedModel,
           messages: params.messages,
@@ -2717,6 +3260,18 @@ async function startServer() {
         }
         if (candidate !== 'Qwen/Qwen2.5-Coder-32B-Instruct') {
           queue.push({ provider: 'hf', model: 'Qwen/Qwen2.5-Coder-32B-Instruct' });
+        }
+      } else if (p === 'ollama') {
+        const oCfg = getOllamaConfig();
+        const defaultOllamaId = `ollama/${oCfg.model || 'llama3.2'}`;
+        const candidate = reqStr.startsWith('ollama/')
+          ? reqStr
+          : /\b(code|html|css|js|ts|apk|python|react|android|kotlin)\b/i.test(promptText)
+            ? 'ollama/qwen2.5-coder'
+            : defaultOllamaId;
+        queue.push({ provider: 'ollama', model: candidate });
+        if (candidate !== 'ollama/qwen2.5-coder') {
+          queue.push({ provider: 'ollama', model: 'ollama/qwen2.5-coder' });
         }
       }
     }
@@ -4189,7 +4744,12 @@ Only fix files that actually have compile/gradle errors.`;
 
     const allowedRatios = new Set(['1:1', '16:9', '9:16', '4:3', '3:4']);
     const safeRatio = allowedRatios.has(String(aspectRatio)) ? String(aspectRatio) : '1:1';
-    const enhancedPrompt = enhanceImagePromptForPrecision(cleanPrompt, safeRatio);
+    const hasReferenceImage = Boolean(
+      typeof referenceImageBase64 === 'string' && referenceImageBase64.trim()
+    );
+    const enhancedPrompt = hasReferenceImage
+      ? `STRICT IDENTITY PRESERVATION: Preserve the exact face shape, eyes, nose, lips, skin tone, hair silhouette, and recognizable identity of the subject in the reference image while seamlessly applying the requested edit: ${enhanceImagePromptForPrecision(cleanPrompt, safeRatio)}`
+      : enhanceImagePromptForPrecision(cleanPrompt, safeRatio);
     const imageModel = String(model || '').includes('image')
       ? String(model)
       : 'gemini-3.1-flash-lite-image';
@@ -4198,8 +4758,8 @@ Only fix files that actually have compile/gradle errors.`;
       { text: string } | { inlineData: { data: string; mimeType: string } }
     > = [];
 
-    if (typeof referenceImageBase64 === 'string' && referenceImageBase64.trim()) {
-      const cleanBase64 = referenceImageBase64.replace(/^data:[^;]+;base64,/, '');
+    if (hasReferenceImage) {
+      const cleanBase64 = String(referenceImageBase64).replace(/^data:[^;]+;base64,/, '');
       parts.push({
         inlineData: {
           data: cleanBase64,
@@ -4249,9 +4809,6 @@ Only fix files that actually have compile/gradle errors.`;
 
     type RaceImageWinner = { imageUrl: string; model: string; fallbackUsed: boolean; noteText?: string };
     const raceTasks: Array<Promise<RaceImageWinner>> = [];
-    const hasReferenceImage = Boolean(
-      typeof referenceImageBase64 === 'string' && referenceImageBase64.trim()
-    );
 
     if (hfTokenForImage && !hasReferenceImage) {
       raceTasks.push(
@@ -4476,17 +5033,16 @@ Only fix files that actually have compile/gradle errors.`;
     if (!imageUrl && ai) {
       for (const interModel of ['gemini-3.1-flash-lite-image', 'gemini-nano-banana-3']) {
         try {
-          const interInput =
-            typeof referenceImageBase64 === 'string' && referenceImageBase64.trim()
-              ? [
-                  {
-                    type: 'image' as const,
-                    data: referenceImageBase64.replace(/^data:[^;]+;base64,/, ''),
-                    mime_type: String(referenceMimeType || 'image/png'),
-                  },
-                  { type: 'text' as const, text: cleanPrompt },
-                ]
-              : cleanPrompt;
+          const interInput = hasReferenceImage
+            ? [
+                {
+                  type: 'image' as const,
+                  data: String(referenceImageBase64).replace(/^data:[^;]+;base64,/, ''),
+                  mime_type: String(referenceMimeType || 'image/png'),
+                },
+                { type: 'text' as const, text: enhancedPrompt },
+              ]
+            : enhancedPrompt;
           const inter = await withExponentialBackoff(
             async () =>
               ai.interactions.create({
@@ -5115,6 +5671,340 @@ Media Studio > Video & Screen ট্যাবে আপনার ভিডিও
       isDeviceBanned: Boolean(deviceBanEntry),
       banReason: deviceBanEntry?.reason || null,
       bannedDeviceCount: banned.length,
+    });
+  });
+
+  const DISPOSABLE_EMAIL_DOMAINS_SERVER = new Set([
+    'mailinator.com',
+    'guerrillamail.com',
+    'guerrillamail.net',
+    'guerrillamail.org',
+    'sharklasers.com',
+    '10minutemail.com',
+    '10minutemail.net',
+    'temp-mail.org',
+    'tempmail.com',
+    'tempmail.net',
+    'yopmail.com',
+    'yopmail.fr',
+    'throwawaymail.com',
+    'trashmail.com',
+    'maildrop.cc',
+    'getnada.com',
+    'dispostable.com',
+    'fakeinbox.com',
+    'mintemail.com',
+    'mohmal.com',
+    'emailondeck.com',
+    'burnermail.io',
+    'tmpmail.org',
+    'tmpmail.net',
+    'linshi-email.com',
+    'tempail.com',
+  ]);
+
+  function isDisposableEmailServer(rawEmail: string): boolean {
+    const clean = String(rawEmail || '').trim().toLowerCase();
+    const atIdx = clean.lastIndexOf('@');
+    if (atIdx < 1) return true;
+    const domain = clean.slice(atIdx + 1);
+    if (!domain || !domain.includes('.')) return true;
+    if (DISPOSABLE_EMAIL_DOMAINS_SERVER.has(domain)) return true;
+    for (const bad of DISPOSABLE_EMAIL_DOMAINS_SERVER) {
+      if (domain.endsWith(`.${bad}`)) return true;
+    }
+    return false;
+  }
+
+  function maskEmailServer(rawEmail: string): string {
+    const clean = String(rawEmail || '').trim().toLowerCase();
+    const atIdx = clean.indexOf('@');
+    if (atIdx <= 0) return '***';
+    const local = clean.slice(0, atIdx);
+    const domain = clean.slice(atIdx + 1);
+    if (local.length <= 1) return `${local[0] || '*'}***@${domain}`;
+    if (local.length === 2) return `${local[0]}*${local[1]}@${domain}`;
+    return `${local[0]}***${local[local.length - 1]}@${domain}`;
+  }
+
+  function readRecoveryLocks(): Record<string, string> {
+    try {
+      if (!fs.existsSync(RECOVERY_LOCKS_PATH)) return {};
+      const parsed = JSON.parse(fs.readFileSync(RECOVERY_LOCKS_PATH, 'utf8'));
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function writeRecoveryLocks(locks: Record<string, string>): void {
+    ensureCacheDir();
+    fs.writeFileSync(RECOVERY_LOCKS_PATH, JSON.stringify(locks, null, 2), 'utf8');
+  }
+
+  function getOtpHmacKey(): Buffer {
+    const envOtp = (process.env.OTP_PEPPER || '').trim();
+    if (envOtp.length >= 16) {
+      return crypto.createHash('sha256').update(envOtp).digest();
+    }
+    return getServerPepper();
+  }
+
+  function signOtpChallenge(payload: Record<string, unknown>): string {
+    const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sig = crypto.createHmac('sha256', getOtpHmacKey()).update(body).digest('base64url');
+    return `${body}.${sig}`;
+  }
+
+  function verifyOtpChallenge(token: string): Record<string, unknown> | null {
+    const parts = String(token || '').split('.');
+    if (parts.length !== 2) return null;
+    const [body, sig] = parts;
+    const expectedSig = crypto.createHmac('sha256', getOtpHmacKey()).update(body).digest('base64url');
+    const bufA = Buffer.from(sig, 'utf8');
+    const bufB = Buffer.from(expectedSig, 'utf8');
+    if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) return null;
+    try {
+      return JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  }
+
+  async function sendRecoveryOtpEmailSmtp(toEmail: string, otpCode: string): Promise<boolean> {
+    const host = (process.env.SMTP_HOST || '').trim();
+    const user = (process.env.SMTP_USER || '').trim();
+    const pass = (process.env.SMTP_PASS || '').trim();
+    const port = Number(process.env.SMTP_PORT || '587');
+    const fromAddr = (process.env.SMTP_FROM || user || 'no-reply@bnxaistudio.app').trim();
+    if (!host || !user || !pass) return false;
+
+    const netMod = await import('net');
+    const tlsMod = await import('tls');
+
+    await new Promise<void>((resolve, reject) => {
+      const useDirectTls = port === 465;
+      let socket: import('net').Socket | import('tls').TLSSocket = useDirectTls
+        ? tlsMod.connect({ host, port, servername: host })
+        : netMod.createConnection({ host, port });
+
+      let buffer = '';
+      let stage = 0;
+      let finished = false;
+      const done = (err?: Error) => {
+        if (finished) return;
+        finished = true;
+        try {
+          socket.destroy();
+        } catch {
+          // ignore
+        }
+        if (err) reject(err);
+        else resolve();
+      };
+      const timer = setTimeout(() => done(new Error('SMTP timeout')), 12000);
+
+      const attachListeners = (sock: import('net').Socket | import('tls').TLSSocket) => {
+        sock.on('error', (err) => {
+          clearTimeout(timer);
+          done(err);
+        });
+        sock.on('data', (chunk) => {
+          buffer += chunk.toString('utf8');
+          const lines = buffer.split('\r\n');
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            if (!line || /^\d{3}-/.test(line)) continue;
+            const code = Number(line.slice(0, 3));
+            if (code >= 400) {
+              clearTimeout(timer);
+              done(new Error(`SMTP error ${line}`));
+              return;
+            }
+            if (stage === 0) {
+              stage = 1;
+              sock.write(`EHLO bnxaistudio.local\r\n`);
+            } else if (stage === 1 && !useDirectTls) {
+              stage = 2;
+              sock.write(`STARTTLS\r\n`);
+            } else if ((stage === 1 && useDirectTls) || stage === 2) {
+              if (stage === 2 && !useDirectTls) {
+                stage = 3;
+                const upgraded = tlsMod.connect({ socket: sock, servername: host });
+                socket = upgraded;
+                attachListeners(upgraded);
+                upgraded.write(`EHLO bnxaistudio.local\r\n`);
+                return;
+              }
+              stage = 4;
+              sock.write(`AUTH LOGIN\r\n`);
+            } else if (stage === 3) {
+              stage = 4;
+              sock.write(`AUTH LOGIN\r\n`);
+            } else if (stage === 4) {
+              stage = 5;
+              sock.write(`${Buffer.from(user, 'utf8').toString('base64')}\r\n`);
+            } else if (stage === 5) {
+              stage = 6;
+              sock.write(`${Buffer.from(pass, 'utf8').toString('base64')}\r\n`);
+            } else if (stage === 6) {
+              stage = 7;
+              sock.write(`MAIL FROM:<${fromAddr}>\r\n`);
+            } else if (stage === 7) {
+              stage = 8;
+              sock.write(`RCPT TO:<${toEmail}>\r\n`);
+            } else if (stage === 8) {
+              stage = 9;
+              sock.write(`DATA\r\n`);
+            } else if (stage === 9) {
+              stage = 10;
+              const body = [
+                `From: BNX AI STUDIO <${fromAddr}>`,
+                `To: <${toEmail}>`,
+                `Subject: BNX AI STUDIO Security Recovery OTP`,
+                `MIME-Version: 1.0`,
+                `Content-Type: text/plain; charset=UTF-8`,
+                ``,
+                `Your BNX AI STUDIO 6-digit recovery verification code is: ${otpCode}`,
+                `This code expires in 10 minutes. Do not share this code with anyone.`,
+                `.`,
+              ].join('\r\n');
+              sock.write(`${body}\r\n`);
+            } else if (stage === 10) {
+              stage = 11;
+              sock.write(`QUIT\r\n`);
+              clearTimeout(timer);
+              done();
+            }
+          }
+        });
+      };
+
+      attachListeners(socket);
+    });
+
+    return true;
+  }
+
+  app.post('/api/security/recovery-otp/request', async (req, res) => {
+    const identity = await verifyFirebaseBearerToken(req);
+    if (!identity || !identity.emailVerified) {
+      res.status(401).json({ error: 'ভেরিফায়েড অ্যাকাউন্ট লগইন প্রয়োজন।' });
+      return;
+    }
+    const rawEmail = String((req.body || {}).email || '').trim().toLowerCase();
+    if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+      res.status(400).json({ error: 'সঠিক রিকভারি ইমেইল লিখুন।' });
+      return;
+    }
+    if (isDisposableEmailServer(rawEmail)) {
+      res.status(400).json({ error: 'Disposable বা অস্থায়ী ইমেইল (Temp-Mail) ব্যবহার অনুমোদিত নয়।' });
+      return;
+    }
+
+    const locks = readRecoveryLocks();
+    const lockUntilIso = locks[identity.uid];
+    if (lockUntilIso && new Date(lockUntilIso).getTime() > Date.now()) {
+      res.status(429).json({
+        error: '২৪ ঘণ্টার নিরাপত্তা কুলডাউন চালু রয়েছে — অনুগ্রহ করে নির্ধারিত সময় পর চেষ্টা করুন।',
+      });
+      return;
+    }
+
+    const hasSmtp = Boolean(
+      process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim()
+    );
+    const maskedTarget = maskEmailServer(rawEmail);
+
+    if (!hasSmtp) {
+      res.json({
+        ok: true,
+        delivery: 'unconfigured',
+        maskedTarget,
+        message: 'সার্ভারে SMTP মেইল কনফিগার করা নেই; প্রাইমারি Firebase ভেরিফায়েড ইমেইল ফ্লো ব্যবহার করুন।',
+      });
+      return;
+    }
+
+    try {
+      const otpCode = String(crypto.randomInt(100000, 1000000));
+      await sendRecoveryOtpEmailSmtp(rawEmail, otpCode);
+      const emailHash = crypto.createHash('sha256').update(rawEmail).digest('hex');
+      const otpHash = crypto.createHmac('sha256', getOtpHmacKey()).update(`${identity.uid}:${emailHash}:${otpCode}`).digest('hex');
+      const challengeToken = signOtpChallenge({
+        uid: identity.uid,
+        emailHash,
+        otpHash,
+        exp: Date.now() + 10 * 60_000,
+      });
+      res.json({
+        ok: true,
+        delivery: 'smtp',
+        challengeToken,
+        maskedTarget,
+      });
+    } catch (err: unknown) {
+      res.status(502).json({
+        error: redactSecrets(err instanceof Error ? err.message : 'SMTP OTP পাঠানো যায়নি।'),
+      });
+    }
+  });
+
+  app.post('/api/security/recovery-otp/verify', async (req, res) => {
+    const identity = await verifyFirebaseBearerToken(req);
+    if (!identity || !identity.emailVerified) {
+      res.status(401).json({ error: 'ভেরিফায়েড অ্যাকাউন্ট লগইন প্রয়োজন।' });
+      return;
+    }
+    const body = (req.body || {}) as { email?: unknown; otp?: unknown; challengeToken?: unknown };
+    const rawEmail = String(body.email || '').trim().toLowerCase();
+    const otp = String(body.otp || '').trim();
+    const challengeToken = String(body.challengeToken || '').trim();
+
+    if (!rawEmail || !/^\d{6}$/.test(otp) || !challengeToken) {
+      res.status(400).json({ error: 'সঠিক ইমেইল, ৬-অঙ্কের OTP এবং চ্যালেঞ্জ টোকেন দিন।' });
+      return;
+    }
+    if (isDisposableEmailServer(rawEmail)) {
+      res.status(400).json({ error: 'Disposable বা অস্থায়ী ইমেইল অনুমোদিত নয়।' });
+      return;
+    }
+
+    const decoded = verifyOtpChallenge(challengeToken);
+    if (!decoded) {
+      res.status(400).json({ error: 'OTP চ্যালেঞ্জ অবৈধ বা বিকৃত হয়েছে।' });
+      return;
+    }
+    if (Number(decoded.exp || 0) < Date.now()) {
+      res.status(400).json({ error: 'OTP কোডের মেয়াদ শেষ হয়েছে — নতুন কোড পাঠান।' });
+      return;
+    }
+    const emailHash = crypto.createHash('sha256').update(rawEmail).digest('hex');
+    if (decoded.uid !== identity.uid || decoded.emailHash !== emailHash) {
+      res.status(403).json({ error: 'অ্যাকাউন্ট বা ইমেইল মিলছে না।' });
+      return;
+    }
+    const candidateOtpHash = crypto
+      .createHmac('sha256', getOtpHmacKey())
+      .update(`${identity.uid}:${emailHash}:${otp}`)
+      .digest('hex');
+    const a = Buffer.from(candidateOtpHash, 'utf8');
+    const b = Buffer.from(String(decoded.otpHash || ''), 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      res.status(400).json({ error: 'ভুল OTP কোড দেওয়া হয়েছে।' });
+      return;
+    }
+
+    const lockedUntil = new Date(Date.now() + 24 * 3_600_000).toISOString();
+    const locks = readRecoveryLocks();
+    locks[identity.uid] = lockedUntil;
+    writeRecoveryLocks(locks);
+
+    res.json({
+      ok: true,
+      maskedEmail: maskEmailServer(rawEmail),
+      emailHash,
+      lockedUntil,
     });
   });
 

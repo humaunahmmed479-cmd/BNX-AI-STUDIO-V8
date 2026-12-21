@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronRight, Eye, EyeOff, Lock, Mail, ShieldCheck } from 'lucide-react';
 import { BnxBrandAtom } from './ProcessingCoreOrb';
+import { isDisposableEmail } from '../lib/security';
 
 interface LoginScreenProps {
   remember: boolean;
@@ -47,6 +48,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       setMsg({ text: 'Please enter a valid email address.', type: 'err' });
       return;
     }
+    if (isDisposableEmail(cleanEmail)) {
+      setMsg({
+        text: 'Disposable বা অস্থায়ী ইমেইল (Temp-Mail / Mailinator ইত্যাদি) অনুমোদিত নয়। অনুগ্রহ করে আসল Gmail বা স্থায়ী ইমেইল ব্যবহার করুন।',
+        type: 'err',
+      });
+      return;
+    }
     if (password.length < 6) {
       setMsg({ text: 'Password must be at least 6 characters.', type: 'err' });
       return;
@@ -76,6 +84,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     const cleanEmail = targetEmail.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setMsg({ text: 'আগে একটি সঠিক ইমেইল ঠিকানা লিখুন।', type: 'err' });
+      return;
+    }
+    if (isDisposableEmail(cleanEmail)) {
+      setMsg({
+        text: 'Disposable বা অস্থায়ী ইমেইল রিকভারির জন্য ব্যবহার করা যাবে না।',
+        type: 'err',
+      });
       return;
     }
     setBusy(true);

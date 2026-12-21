@@ -56,6 +56,7 @@
         android:label="BNX AI STUDIO"
         android:supportsRtl="true"
         android:theme="@style/Theme.BNXStudio"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:usesCleartextTraffic="false">
 
         <activity

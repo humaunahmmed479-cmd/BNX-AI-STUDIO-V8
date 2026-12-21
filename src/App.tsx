@@ -1283,6 +1283,7 @@ export default function App() {
             uid: userObj.uid,
             displayName: userObj.displayName,
             email: userObj.email,
+            photoURL: userObj.photoURL || '',
             role: shouldBeAdmin ? 'ADMIN' : 'USER',
             banned: false,
             dailyLimit: shouldBeAdmin ? 9999 : prev.freeDailyLimit,
@@ -1298,6 +1299,7 @@ export default function App() {
           const resetCount = u.lastDate !== todayStr() ? 0 : u.dailyCount;
           return {
             ...u,
+            photoURL: userObj.photoURL || u.photoURL || '',
             role: shouldBeAdmin ? 'ADMIN' : u.role === 'ADMIN' ? 'USER' : u.role,
             dailyCount: resetCount,
             lastDate: todayStr(),
@@ -1320,9 +1322,10 @@ export default function App() {
         setFirebaseUid(fbUser.uid);
         const emailLower = (fbUser.email || '').toLowerCase();
         const displayName = fbUser.displayName || emailLower.split('@')[0] || 'Creator';
+        const photoURL = fbUser.photoURL || '';
         const isAdm =
           ADMIN_UIDS.includes(fbUser.uid) || emailLower === OWNER_EMAIL.toLowerCase();
-        syncLoggedInUser({ uid: fbUser.uid, email: emailLower, displayName }, state.remember);
+        syncLoggedInUser({ uid: fbUser.uid, email: emailLower, displayName, photoURL }, state.remember);
         void (async () => {
           try {
             const prof = await ensureUserProfileDoc(fbUser, todayStr(), state.freeDailyLimit, deviceId);
@@ -1505,10 +1508,11 @@ export default function App() {
     const fbUser = await signInWithGooglePopup();
     const emailLower = (fbUser.email || '').toLowerCase();
     const displayName = fbUser.displayName || emailLower.split('@')[0] || 'Creator';
+    const photoURL = fbUser.photoURL || '';
     if (ADMIN_UIDS.includes(fbUser.uid) || emailLower === OWNER_EMAIL.toLowerCase()) {
       setIntegrityReport(setIntegrityAdminBypass(true));
     }
-    syncLoggedInUser({ uid: fbUser.uid, email: emailLower, displayName }, state.remember);
+    syncLoggedInUser({ uid: fbUser.uid, email: emailLower, displayName, photoURL }, state.remember);
     showToast(`স্বাগতম, ${displayName}`);
   };
 
@@ -2584,8 +2588,14 @@ export default function App() {
       scrollAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     }, 80);
 
+    const isRefImageEditRequest =
+      effectiveImages.length > 0 &&
+      (isDirectImagePrompt(text) ||
+        /\b(edit|swap|change\s*(?:face|outfit|background|dress|cloth)|preserve\s*face|face\s*preserve|retouch|restyle|portrait)\b|এডিট|বদল|মুখ|চেহারা|ড্রেস|ব্যাকগ্রাউন্ড/i.test(
+          text
+        ));
     // [NEW PUBLISHED] Smart Media Lifecycle Guard: pause if unsaved generated media exists before generating new media
-    const wantsNewMedia = isVideoGenPrompt(text) || (effectiveImages.length === 0 && isDirectImagePrompt(text));
+    const wantsNewMedia = isVideoGenPrompt(text) || isRefImageEditRequest || (effectiveImages.length === 0 && isDirectImagePrompt(text));
     if (wantsNewMedia && !overridePrompt) {
       const existingMediaTurn = [...state.turns]
         .reverse()
@@ -2845,9 +2855,9 @@ export default function App() {
       return;
     }
 
-    // 3. Direct Image Generation from Chat (skip when sending multimodal images/screen frames)
+    // 3. Direct Image Generation & Face-Preserving Reference Image Editing from Chat
     const hasCustomImages = effectiveImages.length > 0;
-    if (!hasCustomImages && isDirectImagePrompt(text)) {
+    if ((!hasCustomImages && isDirectImagePrompt(text)) || isRefImageEditRequest) {
       const turnId = `t_${Date.now()}`;
       const imageModel = state.taskModels.image || 'gemini-3.1-flash-lite-image';
       if (!overridePrompt) {
@@ -2866,7 +2876,7 @@ export default function App() {
             prompt: text,
             response: '',
             model: imageModel,
-            profileName: 'Photo Studio AI',
+            profileName: isRefImageEditRequest ? 'Face-Preserving Studio AI' : 'Photo Studio AI',
             thinkingLevel: 'MEDIUM',
             streaming: true,
             isGeneratingImage: true,
@@ -2881,11 +2891,13 @@ export default function App() {
       activeAbortRef.current = imgAbort;
       try {
         const preferHf =
-          getProviderForModelId(state.selectedModel || imageModel, activeModels) === 'hf' ||
-          Boolean(
-            activeProviders?.activeProviders?.includes('hf') &&
-              !activeProviders?.activeProviders?.includes('gemini')
-          );
+          !isRefImageEditRequest &&
+          (getProviderForModelId(state.selectedModel || imageModel, activeModels) === 'hf' ||
+            Boolean(
+              activeProviders?.activeProviders?.includes('hf') &&
+                !activeProviders?.activeProviders?.includes('gemini')
+            ));
+        const primaryRef = isRefImageEditRequest ? effectiveImages[0] : undefined;
         const res = await fetch('/api/ai/generate-image', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2895,6 +2907,8 @@ export default function App() {
             aspectRatio: '1:1',
             model: imageModel,
             preferHf,
+            referenceImageBase64: primaryRef?.base64 || '',
+            referenceMimeType: primaryRef?.mimeType || 'image/png',
             filterEnabled: state.contentFilterEnabled !== false,
           }),
         });
@@ -4595,8 +4609,15 @@ export default function App() {
 
           <div className="flex min-w-0 items-center gap-1.5">
             <img
-              src="/app-icon.jpg"
-              alt="BNX"
+              src={currentUserRecord?.photoURL || state.sessionUser?.photoURL || '/app-icon.jpg'}
+              alt={currentUserRecord?.displayName || 'BNX'}
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                const img = e.currentTarget;
+                if (!img.src.endsWith('/app-icon.jpg')) {
+                  img.src = '/app-icon.jpg';
+                }
+              }}
               className="h-6 w-6 shrink-0 aspect-square rounded-lg border border-cyan-400/40 object-cover"
             />
             <span className="font-display truncate text-xs font-black tracking-wider bg-gradient-to-r from-cyan-500 via-indigo-500 to-pink-500 bg-clip-text text-transparent sm:text-sm">
@@ -4615,6 +4636,33 @@ export default function App() {
             >
               <Square className="h-3 w-3 shrink-0 fill-current" />
               Stop
+            </button>
+          )}
+
+          {/* Global Voice Speaker Toggle */}
+          {(isAdmin || visibility.showVoiceCallControls) && (
+            <button
+              type="button"
+              onClick={() => {
+                const nextMuted = !(state.ttsEnabled && !speakerMuted) ? false : true;
+                setSpeakerMuted(nextMuted);
+                if (nextMuted) handleStopSpeak();
+                setState((prev) => ({ ...prev, ttsEnabled: !nextMuted }));
+                showToast(nextMuted ? 'গ্লোবাল ভয়েস স্পিকার মিউট হয়েছে' : 'গ্লোবাল ভয়েস স্পিকার চালু হয়েছে');
+              }}
+              title={state.ttsEnabled && !speakerMuted ? 'ভয়েস স্পিকার চালু (ট্যাপ করে মিউট করুন)' : 'ভয়েস স্পিকার মিউট (ট্যাপ করে চালু করুন)'}
+              aria-label="Toggle Global Voice Speaker"
+              className={`flex h-8 w-8 shrink-0 aspect-square items-center justify-center rounded-xl border transition sm:h-9 sm:w-9 ${
+                state.ttsEnabled && !speakerMuted
+                  ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
+                  : 'border-slate-200 bg-slate-100/80 text-slate-500 hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-400'
+              }`}
+            >
+              {state.ttsEnabled && !speakerMuted ? (
+                <Volume2 className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
+              )}
             </button>
           )}
 
@@ -4696,7 +4744,9 @@ export default function App() {
         const effectiveModelId = state.selectedModel || activeModels[0]?.id || 'gemini-4-hydrogen';
         const effectiveProvId = getProviderForModelId(effectiveModelId, activeModels);
         const baseProvLabel =
-          effectiveProvId === 'agentrouter'
+          effectiveProvId === 'ollama'
+            ? 'Ollama Local'
+            : effectiveProvId === 'agentrouter'
             ? 'Agent Router'
             : effectiveProvId === 'grok'
             ? 'Grok (xAI)'
@@ -4717,7 +4767,9 @@ export default function App() {
                   'Claude',
                   ...activeModels.map((m) => {
                     const p = getProviderForModelId(m.id, activeModels);
-                    return p === 'agentrouter'
+                    return p === 'ollama'
+                      ? 'Ollama Local'
+                      : p === 'agentrouter'
                       ? 'Agent Router'
                       : p === 'grok'
                       ? 'Grok (xAI)'
@@ -4742,6 +4794,8 @@ export default function App() {
             ? 'text-emerald-400'
             : provLabel === 'Grok (xAI)'
             ? 'text-fuchsia-400'
+            : provLabel === 'Ollama Local'
+            ? 'text-teal-400'
             : 'text-cyan-400';
         return (
           <div className="relative z-10 flex items-center justify-between gap-2 border-b border-slate-200/70 bg-white/65 px-3 py-1 text-[11px] backdrop-blur-md dark:border-slate-800/70 dark:bg-[#050811]/75 sm:px-4">
@@ -5667,38 +5721,6 @@ export default function App() {
               />
             </button>
 
-            {(isAdmin || visibility.showVoiceCallControls) && (
-              <div className="flex flex-1 items-center justify-center">
-                <button
-                  type="button"
-                  onClick={() => void handleVoiceInput()}
-                  title={
-                    isListening
-                      ? 'মাইক্রোফোন বন্ধ করুন'
-                      : `ভয়েস ইনপুট চালু করুন (${
-                          state.voiceLanguage === 'auto' ? 'Auto-Detect' : state.voiceLanguage
-                        })`
-                  }
-                  aria-label={isListening ? 'Stop Voice Input' : 'Start Voice Input'}
-                  className={`relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-cyan-300/70 transition active:scale-95 ${
-                    isListening
-                      ? 'bnx-mic-orb-active text-white shadow-[0_0_24px_rgba(236,72,153,0.85)]'
-                      : 'bnx-mic-orb text-cyan-100 shadow-[0_0_20px_rgba(34,211,238,0.65)] hover:brightness-110'
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className="bnx-mic-ring pointer-events-none absolute inset-[-4px] rounded-full border border-dashed border-cyan-300/60"
-                  />
-                  {isListening ? (
-                    <MicOff className="relative z-10 h-5 w-5 drop-shadow-[0_0_10px_rgba(255,255,255,0.95)]" />
-                  ) : (
-                    <Mic className="relative z-10 h-5 w-5 drop-shadow-[0_0_10px_rgba(125,211,252,0.95)]" />
-                  )}
-                </button>
-              </div>
-            )}
-
             {busy ? (
               <button
                 type="button"
@@ -5800,6 +5822,23 @@ export default function App() {
         visibility={visibility}
         isAdmin={isAdmin}
         canLinuxAi={canAccessLinuxAi}
+        showVoiceOrb={isAdmin || visibility.showVoiceCallControls}
+        isListening={isListening}
+        liveVoiceActive={liveVoiceChat}
+        onToggleVoiceMode={() => {
+          if (isListening || liveVoiceChat) {
+            setLiveVoiceChat(false);
+            stopVoiceInput();
+            handleStopSpeak();
+            showToast('লাইভ ভয়েস মোড বন্ধ হয়েছে');
+            return;
+          }
+          setLiveVoiceChat(true);
+          setSpeakerMuted(false);
+          setState((prev) => ({ ...prev, ttsEnabled: true }));
+          void handleVoiceInput();
+          showToast('লাইভ ভয়েস মোড চালু (বাংলা + English Auto-Detect)');
+        }}
         onSelectView={(view) => {
           if (view === 'linux' && !canAccessLinuxAi) {
             showToast('Linux AI অ্যাক্সেস লক করা — অ্যাডমিনের অনুমতি প্রয়োজন।');

@@ -13,6 +13,7 @@ import {
   Sparkles,
   Terminal,
   X,
+  Zap,
 } from 'lucide-react';
 import { getCurrentIdToken } from '../lib/firebase';
 import {
@@ -78,17 +79,46 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
   const [termuxStatus, setTermuxStatus] = useState<TermuxBridgeStatus>(() => getTermuxBridgeStatus());
   const [bridgeBanner, setBridgeBanner] = useState<{ ok: boolean; msg: string } | null>(null);
   const [termuxSending, setTermuxSending] = useState(false);
+  const [fastMode, setFastMode] = useState(true);
+  const [bridgePingMs, setBridgePingMs] = useState<number | null>(null);
+  const [refreshingBridge, setRefreshingBridge] = useState(false);
 
   const terminalScrollRef = useRef<HTMLDivElement | null>(null);
   const assistantScrollRef = useRef<HTMLDivElement | null>(null);
   const terminalInputRef = useRef<HTMLInputElement | null>(null);
 
+  const refreshBridgeAsync = async (silent = false) => {
+    if (!silent) setRefreshingBridge(true);
+    setTermuxStatus(getTermuxBridgeStatus());
+    try {
+      const idToken = await getCurrentIdToken();
+      if (!idToken) return;
+      const t0 = performance.now();
+      const resp = await fetch('/api/linux-ai/bridge-ping', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (resp.ok) {
+        setBridgePingMs(Math.max(1, Math.round(performance.now() - t0)));
+      }
+    } catch {
+      // keep silent in background polling
+    } finally {
+      if (!silent) setRefreshingBridge(false);
+    }
+  };
+
   useEffect(() => {
-    const syncStatus = () => setTermuxStatus(getTermuxBridgeStatus());
-    syncStatus();
-    window.addEventListener('focus', syncStatus);
+    void refreshBridgeAsync(true);
+    const onFocus = () => {
+      void refreshBridgeAsync(true);
+    };
+    window.addEventListener('focus', onFocus);
+    const interval = window.setInterval(() => {
+      void refreshBridgeAsync(true);
+    }, 30000);
     return () => {
-      window.removeEventListener('focus', syncStatus);
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(interval);
     };
   }, []);
 
@@ -145,6 +175,7 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
     const isBusy = targetMode === 'terminal' ? terminalLoading : assistantLoading;
     if (!prompt || isBusy) return;
 
+    const reqStarted = performance.now();
     const userMsg: LinuxMessage = {
       id: `lx_${targetMode}_u_${Date.now()}`,
       role: 'user',
@@ -152,16 +183,27 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
       content: prompt,
       at: new Date().toLocaleTimeString(),
     };
+    const streamMsgId = `lx_${targetMode}_a_${Date.now() + 1}`;
+    const placeholderReply: LinuxMessage = {
+      id: streamMsgId,
+      role: 'assistant',
+      mode: targetMode,
+      content: '',
+      model: fastMode ? 'FAST STREAM' : 'LINUX ENGINE',
+      at: new Date().toLocaleTimeString(),
+    };
 
     const currentHistory = targetMode === 'terminal' ? terminalMessages : assistantMessages;
-    const nextHistory = [...currentHistory, userMsg];
+    const maxLogItems = fastMode ? 40 : 80;
+    const nextHistory = [...currentHistory, userMsg].slice(-maxLogItems);
+    const setTargetMessages =
+      targetMode === 'terminal' ? setTerminalMessages : setAssistantMessages;
 
+    setTargetMessages([...nextHistory, placeholderReply].slice(-maxLogItems));
     if (targetMode === 'terminal') {
-      setTerminalMessages(nextHistory);
       if (!overridePrompt) setTerminalInput('');
       setTerminalLoading(true);
     } else {
-      setAssistantMessages(nextHistory);
       if (!overridePrompt) setAssistantInput('');
       setAssistantLoading(true);
     }
@@ -172,7 +214,7 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
         throw new Error('ভেরিফায়েড Google সেশন টোকেন পাওয়া যায়নি। পুনরায় লগইন করুন।');
       }
 
-      const historyPayload = nextHistory.slice(-8).map((m) => ({
+      const historyPayload = nextHistory.slice(fastMode ? -4 : -8).map((m) => ({
         role: m.role,
         content: m.content,
       }));
@@ -188,49 +230,118 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
           mode: targetMode,
           history: historyPayload,
           filterEnabled,
+          stream: true,
+          lowLatency: fastMode,
         }),
       });
 
-      const data = (await res.json().catch(() => ({}))) as {
-        text?: string;
-        model?: string;
-        ms?: number;
-        error?: string;
-      };
-
-      if (!res.ok) {
-        throw new Error(data.error || `Linux AI request failed (${res.status})`);
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok && !contentType.includes('text/event-stream')) {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errJson.error || `Linux AI request failed (${res.status})`);
       }
 
-      const assistantReply: LinuxMessage = {
-        id: `lx_${targetMode}_a_${Date.now()}`,
-        role: 'assistant',
-        mode: targetMode,
-        content: data.text || 'কোনো আউটপুট পাওয়া যায়নি।',
-        model: data.model,
-        ms: data.ms,
-        at: new Date().toLocaleTimeString(),
-      };
+      if (contentType.includes('text/event-stream') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        let accumulated = '';
+        let finalModel = '';
+        let finalMs: number | undefined;
 
-      if (targetMode === 'terminal') {
-        setTerminalMessages((prev) => [...prev, assistantReply]);
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split('\n');
+          buf = lines.pop() ?? '';
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith('data:')) continue;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === '[DONE]') continue;
+            try {
+              const evt = JSON.parse(payload) as {
+                delta?: string;
+                done?: boolean;
+                model?: string;
+                ms?: number;
+                error?: string;
+              };
+              if (evt.error) {
+                throw new Error(evt.error);
+              }
+              if (evt.model) finalModel = evt.model;
+              if (typeof evt.ms === 'number') finalMs = evt.ms;
+              if (evt.delta) {
+                accumulated += evt.delta;
+                const snapshot = accumulated;
+                const snapModel = finalModel;
+                setTargetMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === streamMsgId
+                      ? { ...m, content: snapshot, model: snapModel || m.model }
+                      : m
+                  )
+                );
+              }
+            } catch (parseErr) {
+              if (parseErr instanceof Error && !/JSON/i.test(parseErr.message)) {
+                throw parseErr;
+              }
+            }
+          }
+        }
+
+        const totalMs = finalMs ?? Math.round(performance.now() - reqStarted);
+        setTargetMessages((prev) =>
+          prev.map((m) =>
+            m.id === streamMsgId
+              ? {
+                  ...m,
+                  content: accumulated.trim() || 'কোনো আউটপুট পাওয়া যায়নি।',
+                  model: finalModel || m.model,
+                  ms: totalMs,
+                }
+              : m
+          )
+        );
       } else {
-        setAssistantMessages((prev) => [...prev, assistantReply]);
+        const data = (await res.json().catch(() => ({}))) as {
+          text?: string;
+          model?: string;
+          ms?: number;
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(data.error || `Linux AI request failed (${res.status})`);
+        }
+        setTargetMessages((prev) =>
+          prev.map((m) =>
+            m.id === streamMsgId
+              ? {
+                  ...m,
+                  content: data.text || 'কোনো আউটপুট পাওয়া যায়নি।',
+                  model: data.model || m.model,
+                  ms: data.ms ?? Math.round(performance.now() - reqStarted),
+                }
+              : m
+          )
+        );
       }
     } catch (err: unknown) {
-      const errMsg: LinuxMessage = {
-        id: `lx_${targetMode}_e_${Date.now()}`,
-        role: 'assistant',
-        mode: targetMode,
-        content: err instanceof Error ? err.message : 'Linux AI সংযোগে সমস্যা হয়েছে।',
-        error: true,
-        at: new Date().toLocaleTimeString(),
-      };
-      if (targetMode === 'terminal') {
-        setTerminalMessages((prev) => [...prev, errMsg]);
-      } else {
-        setAssistantMessages((prev) => [...prev, errMsg]);
-      }
+      const errText = err instanceof Error ? err.message : 'Linux AI সংযোগে সমস্যা হয়েছে।';
+      setTargetMessages((prev) =>
+        prev.map((m) =>
+          m.id === streamMsgId
+            ? {
+                ...m,
+                content: errText,
+                error: true,
+              }
+            : m
+        )
+      );
     } finally {
       if (targetMode === 'terminal') {
         setTerminalLoading(false);
@@ -318,6 +429,20 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
             </button>
           </div>
 
+          <button
+            type="button"
+            onClick={() => setFastMode((f) => !f)}
+            title="Toggle Fast Execution / Low-Latency Terminal Streaming"
+            className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition ${
+              fastMode
+                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300 shadow-[0_0_10px_rgba(16,185,129,0.22)]'
+                : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+            }`}
+          >
+            <Zap className="h-3 w-3" />
+            <span className="hidden sm:inline">{fastMode ? 'Fast Mode' : 'Standard'}</span>
+          </button>
+
           {(terminalMessages.length > 0 || assistantMessages.length > 0) && (
             <button
               type="button"
@@ -374,14 +499,21 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
                     : termuxStatus.installed
                     ? 'Termux Installed (Launch + Paste)'
                     : 'Termux App Not Detected'
-                  : 'Web Sandbox Bridge (Auto Clipboard)'}
+                  : 'Async Web Bridge Ready'}
               </span>
+              {bridgePingMs !== null && (
+                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300 tabular-nums">
+                  {bridgePingMs}ms
+                </span>
+              )}
             </div>
             <button
               type="button"
-              onClick={() => setTermuxStatus(getTermuxBridgeStatus())}
-              className="rounded-md border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300 hover:border-emerald-500/50"
+              disabled={refreshingBridge}
+              onClick={() => void refreshBridgeAsync(false)}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300 hover:border-emerald-500/50 disabled:opacity-60"
             >
+              {refreshingBridge && <Loader2 className="h-2.5 w-2.5 animate-spin text-emerald-400" />}
               Refresh Bridge
             </button>
           </div>

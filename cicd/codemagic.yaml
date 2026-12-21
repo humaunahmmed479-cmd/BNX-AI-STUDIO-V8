@@ -1,0 +1,38 @@
+workflows:
+  bnx-android-release:
+    name: BNX AI STUDIO Secure Android APK & AAB
+    max_build_duration: 45
+    instance_type: linux_x2
+    environment:
+      groups:
+        - bnx_signing_secrets
+      vars:
+        ANDROID_HOME: "/opt/android-sdk"
+        PACKAGE_NAME: "com.bnx.aistudio"
+      java: 17
+    scripts:
+      - name: Accept Android SDK Licenses & Install NDK + CMake
+        script: |
+          mkdir -p "$ANDROID_HOME/licenses"
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e" > "$ANDROID_HOME/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd" > "$ANDROID_HOME/licenses/android-sdk-preview-license"
+          printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a" > "$ANDROID_HOME/licenses/google-gdk-license"
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.0.12077973"
+      - name: Build Obfuscated Release APK & AAB
+        script: |
+          cd android
+          chmod +x gradlew
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
+    artifacts:
+      - android/app/build/outputs/**/*.apk
+      - android/app/build/outputs/**/*.aab
+      - android/app/build/outputs/mapping/**/*.txt
+    publishing:
+      email:
+        recipients:
+          - humaunahmmed479@gmail.com
+        notify:
+          success: true
+          failure: true

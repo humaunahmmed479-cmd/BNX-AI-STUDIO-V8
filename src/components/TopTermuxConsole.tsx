@@ -9,7 +9,9 @@ import {
   Terminal,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
+import { getCurrentIdToken } from '../lib/firebase';
 import { executeTermuxBridgeCommand } from '../lib/automation';
 
 interface TopTermuxConsoleProps {
@@ -85,34 +87,98 @@ export const TopTermuxConsole: React.FC<TopTermuxConsoleProps> = ({
           ].slice(-25)
         );
       } else {
-        const res = await fetch('/api/linux-ai/query', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: clean,
-            mode: 'termux_terminal',
-            adminEmail: isAdmin ? adminEmail : undefined,
-            adminUid: isAdmin ? adminUid : undefined,
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        const output =
-          data.reply ||
-          data.output ||
-          bridgeRes.message ||
-          `Command queued: ${clean}`;
+        const idToken = await getCurrentIdToken();
         setEntries((prev) =>
           [
             ...prev,
             {
               id: entryId,
               cmd: clean,
-              out: String(output).slice(0, 1800),
+              out: 'Streaming output…',
               source: 'ai' as const,
               at: new Date().toLocaleTimeString(),
             },
           ].slice(-25)
         );
+        const res = await fetch('/api/linux-ai/query', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
+          body: JSON.stringify({
+            prompt: clean,
+            mode: 'terminal',
+            stream: true,
+            lowLatency: true,
+            adminEmail: isAdmin ? adminEmail : undefined,
+            adminUid: isAdmin ? adminUid : undefined,
+          }),
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('text/event-stream') && res.body) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          let accumulated = '';
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const lines = buf.split('\n');
+            buf = lines.pop() ?? '';
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line.startsWith('data:')) continue;
+              const payload = line.slice(5).trim();
+              if (!payload || payload === '[DONE]') continue;
+              try {
+                const evt = JSON.parse(payload) as { delta?: string; error?: string };
+                if (evt.error) {
+                  accumulated = evt.error;
+                } else if (evt.delta) {
+                  accumulated += evt.delta;
+                }
+                const snap = accumulated.slice(0, 1800);
+                if (snap) {
+                  setEntries((prev) =>
+                    prev.map((e) => (e.id === entryId ? { ...e, out: snap } : e))
+                  );
+                }
+              } catch {
+                // ignore partial frame
+              }
+            }
+          }
+          if (!accumulated.trim()) {
+            setEntries((prev) =>
+              prev.map((e) =>
+                e.id === entryId
+                  ? { ...e, out: bridgeRes.message || `Command queued: ${clean}` }
+                  : e
+              )
+            );
+          }
+        } else {
+          const data = (await res.json().catch(() => ({}))) as {
+            text?: string;
+            reply?: string;
+            output?: string;
+            error?: string;
+          };
+          const output =
+            data.text ||
+            data.reply ||
+            data.output ||
+            data.error ||
+            bridgeRes.message ||
+            `Command queued: ${clean}`;
+          setEntries((prev) =>
+            prev.map((e) =>
+              e.id === entryId ? { ...e, out: String(output).slice(0, 1800) } : e
+            )
+          );
+        }
       }
       window.setTimeout(() => {
         outputRef.current?.scrollTo({
@@ -122,16 +188,11 @@ export const TopTermuxConsole: React.FC<TopTermuxConsoleProps> = ({
       }, 40);
     } catch {
       setEntries((prev) =>
-        [
-          ...prev,
-          {
-            id: entryId,
-            cmd: clean,
-            out: 'Bridge offline — command copied for manual Termux run.',
-            source: 'bridge' as const,
-            at: new Date().toLocaleTimeString(),
-          },
-        ].slice(-25)
+        prev.map((e) =>
+          e.id === entryId
+            ? { ...e, out: 'Bridge offline — command copied for manual Termux run.', source: 'bridge' }
+            : e
+        )
       );
       void navigator.clipboard?.writeText(clean).catch(() => undefined);
     } finally {
@@ -155,8 +216,9 @@ export const TopTermuxConsole: React.FC<TopTermuxConsoleProps> = ({
             <span className="truncate font-mono text-[11px] font-bold text-emerald-300">
               Termux Console
             </span>
-            <span className="shrink-0 font-mono text-[9px] font-semibold tracking-wider text-cyan-400 uppercase">
-              [NEW PUBLISHED]
+            <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[9px] font-semibold tracking-wider text-cyan-400 uppercase">
+              <Zap className="h-2.5 w-2.5 text-emerald-400" />
+              FAST STREAM
             </span>
           </button>
           <div className="flex shrink-0 items-center gap-1">

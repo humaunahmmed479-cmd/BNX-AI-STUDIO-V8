@@ -226,6 +226,31 @@ export async function sendCurrentEmailVerification(): Promise<string> {
   return 'ভেরিফিকেশন লিংক আপনার ইমেইলে পাঠানো হয়েছে।';
 }
 
+export async function verifyPasswordForCurrentUser(password: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('প্রথমে লগইন করুন।');
+  }
+  const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
+  if (!hasPasswordProvider) {
+    // Google OAuth users are already verified by active Firebase ID token session
+    return;
+  }
+  if (!password || password.length < 4) {
+    throw new Error('নিরাপত্তার জন্য আপনার বর্তমান পাসওয়ার্ড লিখুন।');
+  }
+  try {
+    const cred = EmailAuthProvider.credential(user.email, password);
+    await reauthenticateWithCredential(user, cred);
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+      throw new Error('বর্তমান পাসওয়ার্ডটি সঠিক নয়।');
+    }
+    throw new Error(err instanceof Error ? err.message : 'পাসওয়ার্ড যাচাই ব্যর্থ হয়েছে।');
+  }
+}
+
 export async function updateUserSecuritySettings(
   uid: string,
   patch: {
@@ -233,6 +258,9 @@ export async function updateUserSecuritySettings(
     deviceLockEnabled?: boolean;
     apkSignatureHash?: string;
     recoveryEmail?: string;
+    recoveryEmailMasked?: string;
+    recoveryEmailHash?: string;
+    emailBindingLockedUntil?: string;
     recoveryPhone?: string;
     recoveryEmailVerified?: boolean;
     recoveryPhoneVerified?: boolean;
@@ -247,6 +275,9 @@ export async function updateUserSecuritySettings(
   if (typeof patch.deviceLockEnabled === 'boolean') payload.deviceLockEnabled = patch.deviceLockEnabled;
   if (typeof patch.apkSignatureHash === 'string') payload.apkSignatureHash = patch.apkSignatureHash.trim().slice(0, 128);
   if (typeof patch.recoveryEmail === 'string') payload.recoveryEmail = patch.recoveryEmail.trim().toLowerCase().slice(0, 180);
+  if (typeof patch.recoveryEmailMasked === 'string') payload.recoveryEmailMasked = patch.recoveryEmailMasked.trim().slice(0, 180);
+  if (typeof patch.recoveryEmailHash === 'string') payload.recoveryEmailHash = patch.recoveryEmailHash.trim().slice(0, 128);
+  if (typeof patch.emailBindingLockedUntil === 'string') payload.emailBindingLockedUntil = patch.emailBindingLockedUntil.trim().slice(0, 64);
   if (typeof patch.recoveryPhone === 'string') payload.recoveryPhone = patch.recoveryPhone.trim().slice(0, 32);
   if (typeof patch.recoveryEmailVerified === 'boolean') payload.recoveryEmailVerified = patch.recoveryEmailVerified;
   if (typeof patch.recoveryPhoneVerified === 'boolean') payload.recoveryPhoneVerified = patch.recoveryPhoneVerified;
@@ -511,10 +542,12 @@ export async function ensureUserProfileDoc(
     if (!snap.exists()) {
       const displayName = (user.displayName || user.email?.split('@')[0] || 'Creator').trim().slice(0, 120);
       const email = (user.email || 'user@bnxaistudio.app').trim().toLowerCase().slice(0, 180);
+      const photoURL = (user.photoURL || '').trim().slice(0, 512);
       await setDoc(ref, {
         uid,
         displayName,
         email,
+        photoURL,
         role: 'USER',
         isPro: false,
         banned: false,
@@ -542,6 +575,7 @@ export async function ensureUserProfileDoc(
         uid,
         displayName,
         email,
+        photoURL,
         role: 'USER',
         isPro: false,
         banned: false,
@@ -557,11 +591,17 @@ export async function ensureUserProfileDoc(
       };
     }
     const d = snap.data() as Record<string, unknown>;
+    const freshPhoto = (user.photoURL || '').trim().slice(0, 512);
+    const patchOnBoot: Record<string, unknown> = {};
     if (deviceId && d.deviceId !== deviceId && !Boolean(d.banned || d.isBanned)) {
-      await updateDoc(ref, {
-        deviceId: deviceId.slice(0, 128),
-        updatedAt: serverTimestamp(),
-      }).catch(() => {});
+      patchOnBoot.deviceId = deviceId.slice(0, 128);
+    }
+    if (freshPhoto && d.photoURL !== freshPhoto) {
+      patchOnBoot.photoURL = freshPhoto;
+    }
+    if (Object.keys(patchOnBoot).length > 0) {
+      patchOnBoot.updatedAt = serverTimestamp();
+      await updateDoc(ref, patchOnBoot).catch(() => {});
     }
     const resolvedRole = d.role === 'ADMIN' || d.role === 'PRO' ? d.role : 'USER';
     const resolvedBan = Boolean(d.banned || d.isBanned);
@@ -575,6 +615,7 @@ export async function ensureUserProfileDoc(
       uid,
       displayName: String(d.displayName || user.displayName || 'Creator'),
       email: String(d.email || user.email || ''),
+      photoURL: String(freshPhoto || d.photoURL || ''),
       role: resolvedRole,
       isPro: typeof d.isPro === 'boolean' ? d.isPro : resolvedRole === 'PRO' || resolvedRole === 'ADMIN',
       banned: resolvedBan,
@@ -590,6 +631,9 @@ export async function ensureUserProfileDoc(
       deviceLockEnabled: Boolean(d.deviceLockEnabled),
       apkSignatureHash: typeof d.apkSignatureHash === 'string' ? d.apkSignatureHash : '',
       recoveryEmail: typeof d.recoveryEmail === 'string' ? d.recoveryEmail : '',
+      recoveryEmailMasked: typeof d.recoveryEmailMasked === 'string' ? d.recoveryEmailMasked : '',
+      recoveryEmailHash: typeof d.recoveryEmailHash === 'string' ? d.recoveryEmailHash : '',
+      emailBindingLockedUntil: typeof d.emailBindingLockedUntil === 'string' ? d.emailBindingLockedUntil : '',
       recoveryPhone: typeof d.recoveryPhone === 'string' ? d.recoveryPhone : '',
       recoveryEmailVerified: Boolean(d.recoveryEmailVerified),
       recoveryPhoneVerified: Boolean(d.recoveryPhoneVerified),
@@ -627,6 +671,7 @@ export function subscribeUserProfile(
         uid,
         displayName: String(d.displayName || auth.currentUser?.displayName || 'Creator'),
         email: String(d.email || auth.currentUser?.email || ''),
+        photoURL: String(auth.currentUser?.photoURL || d.photoURL || ''),
         role: resolvedRole,
         isPro: typeof d.isPro === 'boolean' ? d.isPro : resolvedRole === 'PRO' || resolvedRole === 'ADMIN',
         banned: resolvedBan,
@@ -642,6 +687,9 @@ export function subscribeUserProfile(
         deviceLockEnabled: Boolean(d.deviceLockEnabled),
         apkSignatureHash: typeof d.apkSignatureHash === 'string' ? d.apkSignatureHash : '',
         recoveryEmail: typeof d.recoveryEmail === 'string' ? d.recoveryEmail : '',
+        recoveryEmailMasked: typeof d.recoveryEmailMasked === 'string' ? d.recoveryEmailMasked : '',
+        recoveryEmailHash: typeof d.recoveryEmailHash === 'string' ? d.recoveryEmailHash : '',
+        emailBindingLockedUntil: typeof d.emailBindingLockedUntil === 'string' ? d.emailBindingLockedUntil : '',
         recoveryPhone: typeof d.recoveryPhone === 'string' ? d.recoveryPhone : '',
         recoveryEmailVerified: Boolean(d.recoveryEmailVerified),
         recoveryPhoneVerified: Boolean(d.recoveryPhoneVerified),
@@ -1366,6 +1414,7 @@ export async function saveAdminTokensVault(tokens: AdminTokensConfig): Promise<v
     ? tokens.disabledProviders
         .filter((p): p is AiProviderId =>
           p === 'gemini' ||
+          p === 'ollama' ||
           p === 'agentrouter' ||
           p === 'grok' ||
           p === 'openrouter' ||
@@ -1387,6 +1436,8 @@ export async function saveAdminTokensVault(tokens: AdminTokensConfig): Promise<v
       agentRouterToken: (tokens.agentRouterToken || '').trim().slice(0, 512),
       agentRouterBaseUrl: (tokens.agentRouterBaseUrl || '').trim().slice(0, 512),
       grokApiKey: (tokens.grokApiKey || '').trim().slice(0, 512),
+      ollamaBaseUrl: (tokens.ollamaBaseUrl || '').trim().slice(0, 512),
+      ollamaModel: (tokens.ollamaModel || '').trim().slice(0, 160),
       disabledProviders,
       updatedBy: uid,
       updatedAt: serverTimestamp(),
@@ -1407,6 +1458,7 @@ export async function loadAdminTokensVault(): Promise<AdminTokensConfig | null> 
       ? d.disabledProviders.filter(
           (p): p is AiProviderId =>
             p === 'gemini' ||
+            p === 'ollama' ||
             p === 'agentrouter' ||
             p === 'grok' ||
             p === 'openrouter' ||
@@ -1426,6 +1478,8 @@ export async function loadAdminTokensVault(): Promise<AdminTokensConfig | null> 
       agentRouterToken: String(d.agentRouterToken || ''),
       agentRouterBaseUrl: String(d.agentRouterBaseUrl || ''),
       grokApiKey: String(d.grokApiKey || ''),
+      ollamaBaseUrl: String(d.ollamaBaseUrl || ''),
+      ollamaModel: String(d.ollamaModel || ''),
       disabledProviders,
       updatedBy: String(d.updatedBy || ''),
       updatedAt: t?.toDate ? t.toDate().toLocaleString() : undefined,

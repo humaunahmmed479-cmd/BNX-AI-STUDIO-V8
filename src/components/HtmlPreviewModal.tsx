@@ -1,9 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  BatteryCharging,
   Bookmark,
+  Circle,
   Columns2,
   Download,
+  ExternalLink,
   Globe,
   Loader2,
   Maximize2,
@@ -13,6 +17,9 @@ import {
   Rocket,
   ShieldCheck,
   Smartphone,
+  Square,
+  TabletSmartphone,
+  Wifi,
   X,
 } from 'lucide-react';
 import { embedWatermarkInHtml } from '../lib/watermark';
@@ -20,6 +27,9 @@ import type { DeployTargetPayload } from './DeployChoiceModal';
 
 interface HtmlPreviewModalProps {
   html: string;
+  initialFullscreen?: boolean;
+  initialRenderMode?: 'srcdoc' | 'blob';
+  initialDeviceView?: 'desktop' | 'mobile' | 'emulator';
   onClose: () => void;
   onSendToApk: (editedHtml?: string) => void;
   onSaveProject?: (html: string) => void;
@@ -30,6 +40,9 @@ interface HtmlPreviewModalProps {
 
 export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
   html,
+  initialFullscreen = true,
+  initialRenderMode = 'blob',
+  initialDeviceView = 'desktop',
   onClose,
   onSendToApk,
   onSaveProject,
@@ -38,13 +51,24 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
   onToast,
 }) => {
   const [viewMode, setViewMode] = useState<'preview' | 'split'>('preview');
-  const [deviceView, setDeviceView] = useState<'desktop' | 'mobile'>('desktop');
-  const [renderMode, setRenderMode] = useState<'srcdoc' | 'blob'>('srcdoc');
-  const [fullscreen, setFullscreen] = useState(false);
+  const [deviceView, setDeviceView] = useState<'desktop' | 'mobile' | 'emulator'>(initialDeviceView);
+  const [renderMode, setRenderMode] = useState<'srcdoc' | 'blob'>(initialRenderMode);
+  const [fullscreen, setFullscreen] = useState(initialFullscreen);
   const [liveCode, setLiveCode] = useState(html);
   const [frameKey, setFrameKey] = useState(0);
   const [protecting, setProtecting] = useState(false);
   const [highSecurityNotice, setHighSecurityNotice] = useState<string>('');
+  const [externalPreviewUrl, setExternalPreviewUrl] = useState<string>('');
+  const [emulatorTime, setEmulatorTime] = useState(() =>
+    new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  );
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setEmulatorTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    }, 30000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const isAlreadyShielded = useMemo(
     () => /data-bnx-shield="v2"/i.test(liveCode) || Boolean(highSecurityNotice),
@@ -62,7 +86,7 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
     const baseDoc =
       /<html[\s>]/i.test(trimmed) || /<!doctype\s+html/i.test(trimmed)
         ? trimmed
-        : `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;background:#ffffff;color:#0f172a;">${trimmed}</body></html>`;
+        : `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"></head><body style="margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;background:#ffffff;color:#0f172a;">${trimmed}</body></html>`;
     return embedWatermarkInHtml(baseDoc, {
       enabled: true,
       text: 'BNX AI STUDIO',
@@ -72,16 +96,39 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
   }, [liveCode]);
 
   const blobUrl = useMemo(() => {
-    if (renderMode !== 'blob') return '';
     const blob = new Blob([safeSrcDoc], { type: 'text/html;charset=utf-8' });
     return URL.createObjectURL(blob);
-  }, [renderMode, safeSrcDoc]);
+  }, [safeSrcDoc]);
 
   useEffect(() => {
     return () => {
       if (blobUrl) URL.revokeObjectURL(blobUrl);
     };
   }, [blobUrl]);
+
+  // Pre-warm isolated sandboxed server URL so <a target="_blank"> launches external browser at full 60 FPS
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch('/api/preview/host', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ html: safeSrcDoc }),
+        });
+        const json = (await res.json().catch(() => ({}))) as { previewUrl?: string };
+        if (active && res.ok && json.previewUrl) {
+          setExternalPreviewUrl(json.previewUrl);
+        }
+      } catch {
+        // Blob fallback remains available
+      }
+    }, 120);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [safeSrcDoc]);
 
   const handleDownload = () => {
     const output = /data-bnx-shield="v2"/i.test(liveCode) ? liveCode : safeSrcDoc;
@@ -126,16 +173,18 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-2 backdrop-blur-sm sm:p-4"
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 backdrop-blur-sm ${
+        fullscreen ? 'p-0' : 'p-2 sm:p-4'
+      }`}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`flex flex-col rounded-3xl border border-slate-200 bg-white p-3 shadow-2xl transition-all dark:border-slate-800 dark:bg-slate-900 sm:p-4 ${
+        className={`flex flex-col bg-white shadow-2xl transition-all will-change-transform transform-gpu dark:bg-slate-900 ${
           fullscreen
-            ? 'h-[96vh] w-[98vw]'
+            ? 'h-[100dvh] w-screen rounded-none border-0 p-2 sm:p-3'
             : viewMode === 'split'
-            ? 'w-full max-w-6xl'
-            : 'w-full max-w-5xl'
+            ? 'w-full max-w-6xl rounded-3xl border border-slate-200 p-3 dark:border-slate-800 sm:p-4'
+            : 'w-full max-w-5xl rounded-3xl border border-slate-200 p-3 dark:border-slate-800 sm:p-4'
         }`}
       >
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -164,15 +213,26 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
 
             <button
               type="button"
-              onClick={() => setDeviceView((d) => (d === 'desktop' ? 'mobile' : 'desktop'))}
+              onClick={() =>
+                setDeviceView((d) =>
+                  d === 'desktop' ? 'mobile' : d === 'mobile' ? 'emulator' : 'desktop'
+                )
+              }
               className={`inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-xs font-semibold transition ${
-                deviceView === 'mobile'
+                deviceView === 'emulator'
+                  ? 'border-cyan-500 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
+                  : deviceView === 'mobile'
                   ? 'border-indigo-500 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
                   : 'border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-200'
               }`}
-              title="Toggle Mobile / Desktop Viewport"
+              title="Cycle Desktop / Mobile / Virtual Android Emulator"
             >
-              {deviceView === 'mobile' ? (
+              {deviceView === 'emulator' ? (
+                <>
+                  <TabletSmartphone className="h-3.5 w-3.5" />
+                  Android Emulator
+                </>
+              ) : deviceView === 'mobile' ? (
                 <>
                   <Smartphone className="h-3.5 w-3.5" />
                   Mobile View
@@ -227,6 +287,21 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
               )}
               {isAlreadyShielded ? 'High Security Active' : 'High Security Lock'}
             </button>
+
+            <a
+              href={externalPreviewUrl || blobUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() =>
+                onToast?.('External Full-Screen Browser / Emulator-এ প্রিভিউ খোলা হচ্ছে (60 FPS)')
+              }
+              className="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-cyan-500/45 bg-cyan-500/12 px-2.5 text-xs font-bold text-cyan-700 transition hover:bg-cyan-500/20 dark:text-cyan-300"
+              title="Open live hardware-accelerated preview directly in your phone/desktop browser"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Open in External Browser</span>
+              <span className="sm:hidden">External</span>
+            </a>
 
             <button
               type="button"
@@ -328,19 +403,81 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
               }`}
             />
           )}
-          <div className="flex w-full items-center justify-center rounded-2xl border border-slate-200 bg-slate-100/80 p-1.5 dark:border-slate-800 dark:bg-slate-950/60">
-            <iframe
-              key={`${frameKey}-${renderMode}`}
-              title="Live HTML Preview"
-              src={renderMode === 'blob' && blobUrl ? blobUrl : undefined}
-              srcDoc={renderMode === 'srcdoc' ? safeSrcDoc : undefined}
-              sandbox="allow-scripts allow-forms allow-modals allow-same-origin"
-              className={`rounded-xl border border-slate-200 bg-white transition-all dark:border-slate-800 ${
-                deviceView === 'mobile'
-                  ? 'mx-auto w-full max-w-[390px] shadow-2xl ring-4 ring-slate-900/20 dark:ring-white/10'
-                  : 'w-full'
-              } ${fullscreen ? 'h-[72vh]' : 'h-[56vh]'}`}
-            />
+          <div
+            className={`flex min-h-0 w-full flex-1 items-center justify-center rounded-2xl border border-slate-200 bg-slate-100/80 dark:border-slate-800 dark:bg-slate-950/60 ${
+              fullscreen ? 'p-1' : 'p-2'
+            }`}
+          >
+            {deviceView === 'emulator' ? (
+              <div className="mx-auto flex w-full max-w-[410px] flex-col overflow-hidden rounded-[38px] border-[6px] border-slate-900 bg-slate-950 shadow-[0_24px_64px_rgba(0,245,255,0.22)] ring-2 ring-cyan-400/35 will-change-transform transform-gpu">
+                {/* Virtual Android Hardware Top Bezel + Status Bar */}
+                <div className="flex items-center justify-between bg-slate-950 px-5 pt-2.5 pb-1.5 text-[10px] font-semibold text-slate-200">
+                  <span className="font-mono">{emulatorTime}</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-slate-800 ring-1 ring-slate-700" />
+                    <span className="h-1.5 w-8 rounded-full bg-slate-800" />
+                  </div>
+                  <div className="flex items-center gap-1.5 text-cyan-300">
+                    <span className="font-mono text-[9px]">5G · GPU</span>
+                    <Wifi className="h-3 w-3" />
+                    <BatteryCharging className="h-3.5 w-3.5 text-emerald-400" />
+                  </div>
+                </div>
+                {/* Hardware-Accelerated Screen Viewport */}
+                <iframe
+                  key={`${frameKey}-${renderMode}-emu`}
+                  title="Android Virtual Phone Emulator"
+                  src={renderMode === 'blob' && blobUrl ? blobUrl : undefined}
+                  srcDoc={renderMode === 'srcdoc' ? safeSrcDoc : undefined}
+                  sandbox="allow-scripts allow-forms allow-modals allow-pointer-lock allow-same-origin"
+                  allow="accelerometer; gyroscope; fullscreen; autoplay; gamepad"
+                  className={`w-full bg-white will-change-transform transform-gpu ${
+                    fullscreen ? 'h-[76dvh]' : 'h-[50vh]'
+                  }`}
+                />
+                {/* Virtual Android System Navigation Bar */}
+                <div className="flex items-center justify-around border-t border-slate-800 bg-slate-950 px-6 py-2 text-slate-300">
+                  <button
+                    type="button"
+                    onClick={() => setFrameKey((k) => k + 1)}
+                    title="Android Back / Reload"
+                    className="flex h-7 w-12 items-center justify-center rounded-lg hover:bg-white/10 active:scale-90"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFrameKey((k) => k + 1)}
+                    title="Android Home (Restart App)"
+                    className="flex h-7 w-12 items-center justify-center rounded-lg hover:bg-white/10 active:scale-90"
+                  >
+                    <Circle className="h-3.5 w-3.5 text-cyan-300" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeviceView('desktop')}
+                    title="Exit Virtual Phone Overview"
+                    className="flex h-7 w-12 items-center justify-center rounded-lg hover:bg-white/10 active:scale-90"
+                  >
+                    <Square className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <iframe
+                key={`${frameKey}-${renderMode}`}
+                title="Live HTML Preview"
+                src={renderMode === 'blob' && blobUrl ? blobUrl : undefined}
+                srcDoc={renderMode === 'srcdoc' ? safeSrcDoc : undefined}
+                sandbox="allow-scripts allow-forms allow-modals allow-pointer-lock allow-same-origin"
+                allow="accelerometer; gyroscope; fullscreen; autoplay; gamepad"
+                className={`rounded-xl border border-slate-200 bg-white transition-all will-change-transform transform-gpu dark:border-slate-800 ${
+                  deviceView === 'mobile'
+                    ? 'mx-auto w-full max-w-[390px] shadow-2xl ring-4 ring-slate-900/20 dark:ring-white/10'
+                    : 'w-full'
+                } ${fullscreen ? 'h-full min-h-[82dvh]' : 'h-[56vh]'}`}
+              />
+            )}
           </div>
         </div>
       </div>

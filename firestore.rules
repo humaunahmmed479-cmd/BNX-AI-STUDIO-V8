@@ -129,6 +129,7 @@ service cloud.firestore {
           'uid',
           'displayName',
           'email',
+          'photoURL',
           'role',
           'isPro',
           'banned',
@@ -145,9 +146,12 @@ service cloud.firestore {
           'deviceLockEnabled',
           'apkSignatureHash',
           'recoveryEmail',
+          'recoveryEmailMasked',
+          'recoveryEmailHash',
           'recoveryPhone',
           'recoveryEmailVerified',
           'recoveryPhoneVerified',
+          'emailBindingLockedUntil',
           'featPhoto',
           'featVideo',
           'featCoding',
@@ -163,6 +167,7 @@ service cloud.firestore {
         data.uid is string && isValidId(data.uid) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 180 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512)) &&
         data.role is string && data.role in ['USER', 'PRO', 'ADMIN'] &&
         (!('isPro' in data) || data.isPro is bool) &&
         data.banned is bool &&
@@ -179,9 +184,12 @@ service cloud.firestore {
         (!('deviceLockEnabled' in data) || data.deviceLockEnabled is bool) &&
         (!('apkSignatureHash' in data) || (data.apkSignatureHash is string && data.apkSignatureHash.size() <= 128)) &&
         (!('recoveryEmail' in data) || (data.recoveryEmail is string && data.recoveryEmail.size() <= 180)) &&
+        (!('recoveryEmailMasked' in data) || (data.recoveryEmailMasked is string && data.recoveryEmailMasked.size() <= 180)) &&
+        (!('recoveryEmailHash' in data) || (data.recoveryEmailHash is string && data.recoveryEmailHash.size() <= 128)) &&
         (!('recoveryPhone' in data) || (data.recoveryPhone is string && data.recoveryPhone.size() <= 32)) &&
         (!('recoveryEmailVerified' in data) || data.recoveryEmailVerified is bool) &&
         (!('recoveryPhoneVerified' in data) || data.recoveryPhoneVerified is bool) &&
+        (!('emailBindingLockedUntil' in data) || (data.emailBindingLockedUntil is string && data.emailBindingLockedUntil.size() <= 48)) &&
         (!('featPhoto' in data) || data.featPhoto is bool) &&
         (!('featVideo' in data) || data.featVideo is bool) &&
         (!('featCoding' in data) || data.featCoding is bool) &&
@@ -366,6 +374,8 @@ service cloud.firestore {
           'agentRouterToken',
           'agentRouterBaseUrl',
           'grokApiKey',
+          'ollamaBaseUrl',
+          'ollamaModel',
           'disabledProviders',
           'updatedBy',
           'updatedAt'
@@ -382,7 +392,9 @@ service cloud.firestore {
         (!('agentRouterToken' in data) || (data.agentRouterToken is string && data.agentRouterToken.size() <= 512)) &&
         (!('agentRouterBaseUrl' in data) || (data.agentRouterBaseUrl is string && data.agentRouterBaseUrl.size() <= 512)) &&
         (!('grokApiKey' in data) || (data.grokApiKey is string && data.grokApiKey.size() <= 512)) &&
-        (!('disabledProviders' in data) || (data.disabledProviders is list && data.disabledProviders.size() <= 8)) &&
+        (!('ollamaBaseUrl' in data) || (data.ollamaBaseUrl is string && data.ollamaBaseUrl.size() <= 512)) &&
+        (!('ollamaModel' in data) || (data.ollamaModel is string && data.ollamaModel.size() <= 160)) &&
+        (!('disabledProviders' in data) || (data.disabledProviders is list && data.disabledProviders.size() <= 10)) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
         data.updatedAt is timestamp;
     }
@@ -599,6 +611,7 @@ service cloud.firestore {
             existing().banned == false &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName',
+              'photoURL',
               'dailyCount',
               'lastDate',
               'deviceId',
@@ -606,9 +619,12 @@ service cloud.firestore {
               'deviceLockEnabled',
               'apkSignatureHash',
               'recoveryEmail',
+              'recoveryEmailMasked',
+              'recoveryEmailHash',
               'recoveryPhone',
               'recoveryEmailVerified',
               'recoveryPhoneVerified',
+              'emailBindingLockedUntil',
               'updatedAt'
             ]) &&
             (
@@ -618,6 +634,16 @@ service cloud.firestore {
                 incoming().deviceLockEnabled == true &&
                 (!('boundDeviceId' in existing()) || existing().boundDeviceId == '' || incoming().boundDeviceId == existing().boundDeviceId)
               )
+            ) &&
+            (
+              !incoming().diff(existing()).affectedKeys().hasAny([
+                'recoveryEmail',
+                'recoveryEmailMasked',
+                'recoveryEmailHash'
+              ]) ||
+              !('emailBindingLockedUntil' in existing()) ||
+              existing().emailBindingLockedUntil == '' ||
+              timestamp(existing().emailBindingLockedUntil) <= request.time
             )
           ) ||
           (
@@ -907,6 +933,8 @@ service cloud.firestore {
           'agentRouterToken',
           'agentRouterBaseUrl',
           'grokApiKey',
+          'ollamaBaseUrl',
+          'ollamaModel',
           'disabledProviders',
           'updatedBy',
           'updatedAt'

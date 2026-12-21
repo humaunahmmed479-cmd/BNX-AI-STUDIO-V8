@@ -61,10 +61,20 @@ import {
   validateSafeAutomationCommand,
 } from '../lib/automation';
 import {
+  auth,
   changeFirebasePasswordWithReauth,
+  getCurrentIdToken,
   sendCurrentEmailVerification,
   updateUserSecuritySettings,
+  verifyPasswordForCurrentUser,
 } from '../lib/firebase';
+import {
+  formatRemainingLockHours,
+  isDisposableEmail,
+  isEmailLockActive,
+  maskEmailAddress,
+  sha256HexClient,
+} from '../lib/security';
 import { ProcessingCoreOrb } from './ProcessingCoreOrb';
 import {
   SupportHeadsetIcon,
@@ -246,14 +256,17 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   const [newPassInput, setNewPassInput] = useState('');
   const [securityBusy, setSecurityBusy] = useState(false);
   const [securityFeedback, setSecurityFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
-  const [recEmailInput, setRecEmailInput] = useState(user.recoveryEmail || '');
+  const [recEmailInput, setRecEmailInput] = useState('');
   const [recPhoneInput, setRecPhoneInput] = useState(user.recoveryPhone || '');
+  const [recReauthPass, setRecReauthPass] = useState('');
+  const [otpChallengeToken, setOtpChallengeToken] = useState('');
+  const [otpCodeInput, setOtpCodeInput] = useState('');
+  const [otpDeliveryInfo, setOtpDeliveryInfo] = useState('');
   const [devLockBusy, setDevLockBusy] = useState(false);
 
   useEffect(() => {
-    setRecEmailInput(user.recoveryEmail || '');
     setRecPhoneInput(user.recoveryPhone || '');
-  }, [user.recoveryEmail, user.recoveryPhone]);
+  }, [user.recoveryPhone]);
   const [macroName, setMacroName] = useState('');
   const [macroApp, setMacroApp] = useState('Termux');
   const [macroCmd, setMacroCmd] = useState('');
@@ -329,8 +342,15 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
           {/* Profile Card */}
           <div className="rounded-2xl border border-slate-200 bg-white p-4 text-center dark:border-slate-800 dark:bg-slate-900/85">
             <img
-              src="/app-icon.jpg"
-              alt="BNX AI STUDIO"
+              src={user.photoURL || '/app-icon.jpg'}
+              alt={user.displayName || 'BNX AI STUDIO'}
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                const img = e.currentTarget;
+                if (!img.src.endsWith('/app-icon.jpg')) {
+                  img.src = '/app-icon.jpg';
+                }
+              }}
               className="mx-auto mb-2.5 h-14 w-14 shrink-0 aspect-square rounded-2xl border border-cyan-400/50 object-cover shadow-md"
             />
             <div className="font-display text-base font-bold">{user.displayName}</div>
@@ -856,6 +876,21 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                         </svg>
                       ),
                     },
+                    {
+                      provider: 'ollama' as AiProviderId,
+                      name: 'Ollama',
+                      subtitle: 'Local / Self-Hosted LLM',
+                      targetModel: 'ollama/llama3.2',
+                      color: 'text-cyan-600 bg-cyan-500/12 dark:text-cyan-300',
+                      icon: (
+                        <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                          <rect x="5" y="4" width="14" height="16" rx="5" />
+                          <circle cx="9.5" cy="10.5" r="1.2" fill="currentColor" />
+                          <circle cx="14.5" cy="10.5" r="1.2" fill="currentColor" />
+                          <path d="M9 15h6" />
+                        </svg>
+                      ),
+                    },
                   ]
                 ).map((item) => {
                   const providerMatch = activeModels.find((m) => m.provider === item.provider);
@@ -864,6 +899,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   const isSelected =
                     selectedModel === resolvedModelId ||
                     (item.provider === 'gemini' && selectedModel.toLowerCase().startsWith('gemini')) ||
+                    (item.provider === 'ollama' && selectedModel.toLowerCase().startsWith('ollama/')) ||
                     (item.provider === 'grok' && selectedModel.toLowerCase().startsWith('grok')) ||
                     (item.provider === 'openrouter' && selectedModel.toLowerCase().startsWith('openrouter/')) ||
                     (item.provider === 'agentrouter' &&
@@ -871,6 +907,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                         selectedModel.toLowerCase().includes('gpt-'))) ||
                     (item.provider === 'hf' &&
                       selectedModel.includes('/') &&
+                      !selectedModel.startsWith('ollama/') &&
                       !selectedModel.startsWith('openrouter/') &&
                       !selectedModel.startsWith('agentrouter/'));
                   return (
@@ -1180,90 +1217,318 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               )}
             </div>
 
-            {/* 2. Recovery Gmail & Recovery Phone Binding */}
-            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
-              <div className="text-xs font-bold">Recovery Gmail &amp; Phone Number</div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <input
-                  type="email"
-                  value={recEmailInput}
-                  onChange={(e) => setRecEmailInput(e.target.value)}
-                  placeholder="রিকভারি Gmail (backup@gmail.com)"
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900"
-                />
-                <input
-                  type="tel"
-                  value={recPhoneInput}
-                  onChange={(e) => setRecPhoneInput(e.target.value)}
-                  placeholder="রিকভারি ফোন (+8801XXXXXXXXX)"
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900"
-                />
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={securityBusy}
-                  onClick={async () => {
-                    const cleanEmail = recEmailInput.trim().toLowerCase();
-                    const cleanPhone = recPhoneInput.trim();
-                    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-                      setSecurityFeedback({ ok: false, msg: 'সঠিক রিকভারি Gmail লিখুন।' });
-                      return;
-                    }
-                    setSecurityBusy(true);
-                    setSecurityFeedback(null);
-                    try {
-                      await updateUserSecuritySettings(user.uid, {
-                        recoveryEmail: cleanEmail,
-                        recoveryPhone: cleanPhone,
-                        recoveryEmailVerified: Boolean(cleanEmail) && cleanEmail === user.email.toLowerCase(),
-                        recoveryPhoneVerified: false,
-                      });
-                      setSecurityFeedback({
-                        ok: true,
-                        msg: 'রিকভারি ইমেইল ও ফোন নম্বর সংরক্ষণ হয়েছে।',
-                      });
-                      onToast('Recovery settings saved!');
-                    } catch (err: unknown) {
-                      setSecurityFeedback({
-                        ok: false,
-                        msg: err instanceof Error ? err.message : 'সংরক্ষণ করা যায়নি।',
-                      });
-                    } finally {
-                      setSecurityBusy(false);
-                    }
-                  }}
-                  className="min-h-[32px] rounded-xl bg-cyan-600 px-3 text-[11px] font-bold text-white hover:bg-cyan-500 disabled:opacity-50"
-                >
-                  Save Recovery Info
-                </button>
-                <button
-                  type="button"
-                  disabled={securityBusy}
-                  onClick={async () => {
-                    setSecurityBusy(true);
-                    try {
-                      const msg = await sendCurrentEmailVerification();
-                      setSecurityFeedback({ ok: true, msg });
-                      onToast(msg);
-                    } catch (err: unknown) {
-                      setSecurityFeedback({
-                        ok: false,
-                        msg: err instanceof Error ? err.message : 'ভেরিফিকেশন ইমেইল পাঠানো যায়নি।',
-                      });
-                    } finally {
-                      setSecurityBusy(false);
-                    }
-                  }}
-                  className="min-h-[32px] rounded-xl border border-slate-300 px-3 text-[11px] font-semibold dark:border-slate-700"
-                >
-                  Verify Primary Email
-                </button>
-              </div>
-              <div className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
-                ফোন নম্বর রিকভারি SMS OTP সক্রিয় করতে Firebase Console &gt; Authentication &gt; Phone provider চালু থাকতে হবে।
-              </div>
-            </div>
+            {/* 2. Recovery Gmail & Recovery Phone Binding (OTP + Masked + 24h Lock + Disposable Blocker) */}
+            {(() => {
+              const lockActive = isEmailLockActive(user.emailBindingLockedUntil);
+              const lockRemaining = formatRemainingLockHours(user.emailBindingLockedUntil);
+              const maskedSaved =
+                user.recoveryEmailMasked ||
+                (user.recoveryEmail ? maskEmailAddress(user.recoveryEmail) : '');
+              const hasPasswordAuth = Boolean(
+                auth.currentUser?.providerData?.some((p) => p.providerId === 'password')
+              );
+
+              return (
+                <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold">Recovery Gmail &amp; Phone Number</div>
+                    {maskedSaved && (
+                      <span className="rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                        Bound: {maskedSaved}
+                      </span>
+                    )}
+                  </div>
+
+                  {lockActive && (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                      নিরাপত্তা লক সক্রিয় (২৪ ঘণ্টা কুলডাউন): পরবর্তী রিকভারি Gmail পরিবর্তনের জন্য {lockRemaining} অপেক্ষা করুন।
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      type="email"
+                      disabled={lockActive}
+                      value={recEmailInput}
+                      onChange={(e) => {
+                        setRecEmailInput(e.target.value);
+                        if (otpChallengeToken) {
+                          setOtpChallengeToken('');
+                          setOtpCodeInput('');
+                          setOtpDeliveryInfo('');
+                        }
+                      }}
+                      placeholder={
+                        maskedSaved
+                          ? `নতুন রিকভারি Gmail (বর্তমান: ${maskedSaved})`
+                          : 'রিকভারি Gmail (backup@gmail.com)'
+                      }
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-cyan-500 disabled:opacity-55 dark:border-slate-700 dark:bg-slate-900"
+                    />
+                    <input
+                      type="tel"
+                      value={recPhoneInput}
+                      onChange={(e) => setRecPhoneInput(e.target.value)}
+                      placeholder="রিকভারি ফোন (+8801XXXXXXXXX)"
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </div>
+
+                  {hasPasswordAuth && recEmailInput.trim() && !lockActive && (
+                    <input
+                      type="password"
+                      value={recReauthPass}
+                      onChange={(e) => setRecReauthPass(e.target.value)}
+                      placeholder="রিকভারি ইমেইল পরিবর্তন করতে বর্তমান পাসওয়ার্ড দিন…"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  )}
+
+                  {otpChallengeToken && (
+                    <div className="space-y-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/8 p-2.5">
+                      {otpDeliveryInfo && (
+                        <div className="text-[11px] font-medium text-cyan-800 dark:text-cyan-200">
+                          {otpDeliveryInfo}
+                        </div>
+                      )}
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={otpCodeInput}
+                          onChange={(e) => setOtpCodeInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
+                          placeholder="৬-অঙ্কের OTP কোড লিখুন…"
+                          className="min-w-0 flex-1 rounded-xl border border-cyan-500/40 bg-white px-3 py-1.5 font-mono text-xs outline-none focus:border-cyan-500 dark:bg-slate-900"
+                        />
+                        <button
+                          type="button"
+                          disabled={securityBusy || otpCodeInput.length < 6}
+                          onClick={async () => {
+                            const cleanEmail = recEmailInput.trim().toLowerCase();
+                            const cleanPhone = recPhoneInput.trim();
+                            setSecurityBusy(true);
+                            setSecurityFeedback(null);
+                            try {
+                              if (hasPasswordAuth) {
+                                await verifyPasswordForCurrentUser(recReauthPass);
+                              }
+                              const idToken = await getCurrentIdToken(true);
+                              if (!idToken) throw new Error('Firebase সাইন-ইন টোকেন পাওয়া যায়নি।');
+                              const vResp = await fetch('/api/security/recovery-otp/verify', {
+                                method: 'POST',
+                                headers: {
+                                  'Content-Type': 'application/json',
+                                  Authorization: `Bearer ${idToken}`,
+                                },
+                                body: JSON.stringify({
+                                  email: cleanEmail,
+                                  otp: otpCodeInput,
+                                  challengeToken: otpChallengeToken,
+                                }),
+                              });
+                              const vJson = (await vResp.json()) as {
+                                ok?: boolean;
+                                maskedEmail?: string;
+                                emailHash?: string;
+                                lockedUntil?: string;
+                                error?: string;
+                              };
+                              if (!vResp.ok || !vJson.ok) {
+                                throw new Error(vJson.error || 'OTP যাচাই ব্যর্থ হয়েছে।');
+                              }
+                              const hashed = vJson.emailHash || (await sha256HexClient(cleanEmail));
+                              const masked = vJson.maskedEmail || maskEmailAddress(cleanEmail);
+                              const lockedUntil =
+                                vJson.lockedUntil || new Date(Date.now() + 24 * 3_600_000).toISOString();
+                              await updateUserSecuritySettings(user.uid, {
+                                recoveryEmail: '',
+                                recoveryEmailMasked: masked,
+                                recoveryEmailHash: hashed,
+                                emailBindingLockedUntil: lockedUntil,
+                                recoveryPhone: cleanPhone,
+                                recoveryEmailVerified: true,
+                                recoveryPhoneVerified: false,
+                              });
+                              setRecEmailInput('');
+                              setRecReauthPass('');
+                              setOtpChallengeToken('');
+                              setOtpCodeInput('');
+                              setOtpDeliveryInfo('');
+                              setSecurityFeedback({
+                                ok: true,
+                                msg: `রিকভারি Gmail (${masked}) ভেরিফাই ও ২৪ ঘণ্টার নিরাপত্তা লকে সংরক্ষিত হয়েছে।`,
+                              });
+                              onToast('Recovery Gmail verified & locked for 24h!');
+                            } catch (err: unknown) {
+                              setSecurityFeedback({
+                                ok: false,
+                                msg: err instanceof Error ? err.message : 'OTP যাচাই করা যায়নি।',
+                              });
+                            } finally {
+                              setSecurityBusy(false);
+                            }
+                          }}
+                          className="shrink-0 rounded-xl bg-emerald-600 px-3 text-[11px] font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                        >
+                          Verify &amp; Bind
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={securityBusy || (Boolean(recEmailInput.trim()) && lockActive)}
+                      onClick={async () => {
+                        const cleanEmail = recEmailInput.trim().toLowerCase();
+                        const cleanPhone = recPhoneInput.trim();
+                        if (cleanEmail) {
+                          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+                            setSecurityFeedback({ ok: false, msg: 'সঠিক রিকভারি Gmail লিখুন।' });
+                            return;
+                          }
+                          if (isDisposableEmail(cleanEmail)) {
+                            setSecurityFeedback({
+                              ok: false,
+                              msg: 'Disposable বা অস্থায়ী ইমেইল (Temp-Mail / Mailinator) রিকভারিতে ব্লক করা হয়েছে।',
+                            });
+                            return;
+                          }
+                          if (lockActive) {
+                            setSecurityFeedback({
+                              ok: false,
+                              msg: `২৪ ঘণ্টার নিরাপত্তা লক চালু আছে (${lockRemaining} বাকি)।`,
+                            });
+                            return;
+                          }
+                        }
+                        setSecurityBusy(true);
+                        setSecurityFeedback(null);
+                        try {
+                          if (cleanEmail) {
+                            if (hasPasswordAuth) {
+                              await verifyPasswordForCurrentUser(recReauthPass);
+                            }
+                            const idToken = await getCurrentIdToken(true);
+                            if (!idToken) throw new Error('Firebase সাইন-ইন টোকেন পাওয়া যায়নি।');
+                            const otpResp = await fetch('/api/security/recovery-otp/request', {
+                              method: 'POST',
+                              headers: {
+                                'Content-Type': 'application/json',
+                                Authorization: `Bearer ${idToken}`,
+                              },
+                              body: JSON.stringify({ email: cleanEmail }),
+                            });
+                            const otpJson = (await otpResp.json()) as {
+                              ok?: boolean;
+                              delivery?: 'smtp' | 'unconfigured';
+                              challengeToken?: string;
+                              maskedTarget?: string;
+                              message?: string;
+                              error?: string;
+                            };
+                            if (!otpResp.ok || !otpJson.ok) {
+                              throw new Error(otpJson.error || 'OTP পাঠানো যায়নি।');
+                            }
+                            if (otpJson.delivery === 'smtp' && otpJson.challengeToken) {
+                              setOtpChallengeToken(otpJson.challengeToken);
+                              setOtpDeliveryInfo(
+                                `${otpJson.maskedTarget || maskEmailAddress(cleanEmail)} ঠিকানায় ৬-অঙ্কের OTP পাঠানো হয়েছে।`
+                              );
+                              setSecurityFeedback({
+                                ok: true,
+                                msg: 'ইমেইলে পাঠানো ৬-অঙ্কের OTP কোড নিচে লিখে Verify & Bind চাপুন।',
+                              });
+                              return;
+                            }
+                            // If server SMTP is not configured, allow direct binding ONLY when the email matches user's Firebase-verified primary email
+                            const fbVerifiedPrimary =
+                              Boolean(auth.currentUser?.emailVerified) &&
+                              cleanEmail === (auth.currentUser?.email || '').toLowerCase();
+                            if (!fbVerifiedPrimary) {
+                              setSecurityFeedback({
+                                ok: false,
+                                msg:
+                                  otpJson.message ||
+                                  'বিকল্প রিকভারি ইমেইলে OTP পাঠাতে সার্ভারে SMTP কনফিগার করা নেই। অনুগ্রহ করে আপনার Firebase-verified প্রাথমিক Gmail ভেরিফাই করুন অথবা অ্যাডমিনকে SMTP সেট করতে বলুন।',
+                              });
+                              return;
+                            }
+                            const emailHash = await sha256HexClient(cleanEmail);
+                            const masked = maskEmailAddress(cleanEmail);
+                            const lockedUntil = new Date(Date.now() + 24 * 3_600_000).toISOString();
+                            await updateUserSecuritySettings(user.uid, {
+                              recoveryEmail: '',
+                              recoveryEmailMasked: masked,
+                              recoveryEmailHash: emailHash,
+                              emailBindingLockedUntil: lockedUntil,
+                              recoveryPhone: cleanPhone,
+                              recoveryEmailVerified: true,
+                              recoveryPhoneVerified: false,
+                            });
+                            setRecEmailInput('');
+                            setRecReauthPass('');
+                            setSecurityFeedback({
+                              ok: true,
+                              msg: `যাচাইকৃত ইমেইল (${masked}) ২৪ ঘণ্টার নিরাপত্তা লকসহ সংরক্ষিত হয়েছে।`,
+                            });
+                            onToast('Recovery settings saved & locked!');
+                            return;
+                          }
+
+                          await updateUserSecuritySettings(user.uid, {
+                            recoveryPhone: cleanPhone,
+                            recoveryPhoneVerified: false,
+                          });
+                          setSecurityFeedback({
+                            ok: true,
+                            msg: 'রিকভারি ফোন নম্বর সংরক্ষণ হয়েছে।',
+                          });
+                          onToast('Recovery phone saved!');
+                        } catch (err: unknown) {
+                          setSecurityFeedback({
+                            ok: false,
+                            msg: err instanceof Error ? err.message : 'সংরক্ষণ করা যায়নি।',
+                          });
+                        } finally {
+                          setSecurityBusy(false);
+                        }
+                      }}
+                      className="min-h-[32px] rounded-xl bg-cyan-600 px-3 text-[11px] font-bold text-white hover:bg-cyan-500 disabled:opacity-50"
+                    >
+                      {recEmailInput.trim() ? 'Send OTP & Lock Recovery' : 'Save Recovery Phone'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={securityBusy}
+                      onClick={async () => {
+                        setSecurityBusy(true);
+                        try {
+                          const msg = await sendCurrentEmailVerification();
+                          setSecurityFeedback({ ok: true, msg });
+                          onToast(msg);
+                        } catch (err: unknown) {
+                          setSecurityFeedback({
+                            ok: false,
+                            msg: err instanceof Error ? err.message : 'ভেরিফিকেশন ইমেইল পাঠানো যায়নি।',
+                          });
+                        } finally {
+                          setSecurityBusy(false);
+                        }
+                      }}
+                      className="min-h-[32px] rounded-xl border border-slate-300 px-3 text-[11px] font-semibold dark:border-slate-700"
+                    >
+                      Verify Primary Email
+                    </button>
+                  </div>
+                  <div className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
+                    নিরাপত্তার স্বার্থে রিকভারি Gmail মাস্কড ও SHA-256 হ্যাশ আকারে সংরক্ষিত থাকে এবং একবার পরিবর্তনের পর ২৪ ঘণ্টার কুলডাউন লক সক্রিয় হয়।
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* 3. Strict Device Binding Lock */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
