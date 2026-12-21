@@ -9,7 +9,8 @@ workflows:
     scripts:
       - name: Install Web Dependencies & Build Bundle
         script: |
-          npm install
+          npm config set legacy-peer-deps true
+          npm install --legacy-peer-deps
           npm run build
       - name: Sync Web Assets to Android (If Applicable)
         script: |

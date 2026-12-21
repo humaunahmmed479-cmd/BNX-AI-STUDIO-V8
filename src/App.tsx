@@ -3807,7 +3807,12 @@ export default function App() {
           } else {
             const polished = cleanBilingualTranscript(finalText);
             if (polished) {
-              setPrompt((prev) => `${prev ? `${prev} ` : ''}${polished}`);
+              setPrompt((prev) => {
+                const trimmedPrev = (prev || '').trim();
+                if (!trimmedPrev) return polished;
+                if (trimmedPrev.endsWith(polished) || trimmedPrev.includes(polished)) return trimmedPrev;
+                return `${trimmedPrev} ${polished}`;
+              });
             }
           }
         }
