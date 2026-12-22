@@ -3132,6 +3132,7 @@ export default function App() {
           history: priorTurns,
           responseLanguage: state.voiceLanguage,
           filterEnabled,
+          hasPaidAccess: isPro,
           systemInstruction: isShortCasual
             ? casualSys
             : `${activeProfile.sys || UNIFIED_STUDIO_SYSTEM_PROMPT}\n\n[User PROJECT_NOTES.md context]:\n${state.projectNotes.slice(0, 1200)}${activeProjectPromptContext}${sycophancySuffix}`,
@@ -4755,6 +4756,8 @@ export default function App() {
             ? 'Ollama Local'
             : effectiveProvId === 'agentrouter'
             ? 'Agent Router'
+            : effectiveProvId === 'groq'
+            ? 'Groq LPU'
             : effectiveProvId === 'grok'
             ? 'Grok (xAI)'
             : effectiveProvId === 'openrouter'
@@ -4778,6 +4781,8 @@ export default function App() {
                       ? 'Ollama Local'
                       : p === 'agentrouter'
                       ? 'Agent Router'
+                      : p === 'groq'
+                      ? 'Groq LPU'
                       : p === 'grok'
                       ? 'Grok (xAI)'
                       : p === 'openrouter'

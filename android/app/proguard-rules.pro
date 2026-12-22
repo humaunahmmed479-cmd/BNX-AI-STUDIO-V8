@@ -22,6 +22,7 @@
 }
 -keep class com.bnx.aistudio.AutomationBridge { *; }
 -keep class com.bnx.aistudio.FloatingAiOverlayService { *; }
+-keep class com.bnx.aistudio.BnxQuickSettingsTileService { *; }
 -keep class com.bnx.aistudio.BnxAccessibilityService { *; }
 
 -dontwarn okhttp3.**

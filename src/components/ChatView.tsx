@@ -129,6 +129,8 @@ function formatProviderBadgeLabel(provider?: string): string {
       return 'HUGGING FACE';
     case 'openrouter':
       return 'OPENROUTER';
+    case 'groq':
+      return 'GROQ';
     case 'grok':
       return 'GROK';
     case 'agentrouter':

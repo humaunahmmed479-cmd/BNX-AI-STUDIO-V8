@@ -42,6 +42,7 @@ import type {
   VoiceGender,
   VoiceLanguage,
 } from '../types';
+import { PAID_NEXT_LEVEL_MODELS, SUPER_FAST_MODELS } from '../lib/modelCatalog';
 import {
   BAR_ACCENTS,
   BG_THEMES,
@@ -472,13 +473,14 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 {profileGearTab === 'models' && (
                   <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900">
                     <div className="flex items-center justify-between px-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      <span>Active API Keys ({activeProviders.length}/5)</span>
+                      <span>Active API Keys ({activeProviders.length}/6)</span>
                       <span className="font-mono text-cyan-600 dark:text-cyan-400">{selectedModel}</span>
                     </div>
                     <div className="flex flex-wrap gap-1.5 px-1">
                       {(
                         [
                           { id: 'gemini', label: 'Gemini' },
+                          { id: 'groq', label: 'Groq' },
                           { id: 'hf', label: 'Hugging Face' },
                           { id: 'grok', label: 'Grok' },
                           { id: 'openrouter', label: 'OpenRouter' },
@@ -542,6 +544,88 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                         })}
                       </div>
                     )}
+
+                    {/* Paid / Next-Level Models (below existing list) */}
+                    <div className="space-y-1.5 border-t border-slate-200 pt-2 dark:border-slate-800">
+                      <div className="flex items-center justify-between px-1">
+                        <span className="flex items-center gap-1 text-[10px] font-extrabold tracking-wider text-amber-600 uppercase dark:text-amber-400">
+                          <Crown className="h-3 w-3" /> Paid / Next-Level Models
+                        </span>
+                        <span className="font-mono text-[9px] text-slate-400">Groq · Agent Router</span>
+                      </div>
+                      <div className="space-y-1">
+                        {PAID_NEXT_LEVEL_MODELS.map((m) => {
+                          const active = selectedModel === m.id;
+                          return (
+                            <button
+                              key={`gear-paid-${m.id}`}
+                              type="button"
+                              onClick={() => {
+                                onSetSelectedModel(m.id);
+                                setCustomModelInput(m.id);
+                                onToast(`Selected ${m.label} (${m.providerLabel})`);
+                              }}
+                              className={`flex min-h-[38px] w-full items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-left text-xs transition ${
+                                active
+                                  ? 'border-amber-500 bg-amber-500/12 font-bold text-amber-700 dark:text-amber-300'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-amber-400 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate font-semibold">{m.label}</div>
+                                <div className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                                  {m.providerLabel} · {m.tier}
+                                </div>
+                              </div>
+                              <span className="shrink-0 font-mono text-[10px] uppercase">
+                                {active ? 'Active' : 'Use'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Super Fast Models (below Paid / Next-Level) */}
+                    <div className="space-y-1.5 border-t border-slate-200 pt-2 dark:border-slate-800">
+                      <div className="flex items-center justify-between px-1">
+                        <span className="flex items-center gap-1 text-[10px] font-extrabold tracking-wider text-cyan-600 uppercase dark:text-cyan-400">
+                          <Sparkles className="h-3 w-3" /> Super Fast Models
+                        </span>
+                        <span className="font-mono text-[9px] text-slate-400">Free &amp; Pro</span>
+                      </div>
+                      <div className="space-y-1">
+                        {SUPER_FAST_MODELS.map((m) => {
+                          const active = selectedModel === m.id;
+                          return (
+                            <button
+                              key={`gear-fast-${m.id}`}
+                              type="button"
+                              onClick={() => {
+                                onSetSelectedModel(m.id);
+                                setCustomModelInput(m.id);
+                                onToast(`Selected ${m.label} (${m.providerLabel})`);
+                              }}
+                              className={`flex min-h-[38px] w-full items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-left text-xs transition ${
+                                active
+                                  ? 'border-cyan-500 bg-cyan-500/12 font-bold text-cyan-700 dark:text-cyan-300'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-cyan-400 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate font-semibold">{m.label}</div>
+                                <div className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                                  {m.providerLabel} · {m.tier}
+                                </div>
+                              </div>
+                              <span className="shrink-0 font-mono text-[10px] uppercase">
+                                {active ? 'Active' : 'Use'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1911,6 +1995,141 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   </button>
                 );
               })}
+            </div>
+
+            {/* Paid / Next-Level Models Category (Placed below existing model list) */}
+            <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-amber-600 dark:text-amber-400">
+                  <Crown className="h-3.5 w-3.5" />
+                  Paid / Next-Level Models
+                </div>
+                <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                  Groq &amp; Agent Router · Pro Default
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {PAID_NEXT_LEVEL_MODELS.map((m) => {
+                  const active = selectedModel === m.id;
+                  const configured = activeProviders.includes(m.provider);
+                  return (
+                    <button
+                      key={`cat-paid-${m.id}`}
+                      type="button"
+                      onClick={() => {
+                        onSetSelectedModel(m.id);
+                        setCustomModelInput(m.id);
+                        onToast(
+                          configured
+                            ? `Selected ${m.label} (${m.providerLabel})`
+                            : `${m.label} নির্বাচিত — কী না থাকলে অটো-ফলব্যাক চালু থাকবে`
+                        );
+                      }}
+                      className={`flex w-full items-center justify-between gap-3 rounded-xl border p-2.5 text-left transition ${
+                        active
+                          ? 'border-amber-500 bg-amber-500/10'
+                          : 'border-slate-200 bg-slate-50/70 hover:border-amber-400 dark:border-slate-800 dark:bg-slate-950/50'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                          <span>{m.label}</span>
+                          <span className="font-mono text-[10px] text-amber-600 dark:text-amber-400">
+                            {m.providerLabel} · {m.tier}
+                          </span>
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              configured ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                            }`}
+                            title={configured ? 'Connected' : 'Auto-Fallback Ready'}
+                          />
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          {m.bestFor}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                          active
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'border border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {active ? 'Active' : 'Select'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Super Fast Models Category (Placed below Paid / Next-Level) */}
+            <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-cyan-600 dark:text-cyan-400">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Super Fast Models
+                </div>
+                <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                  Groq · Hugging Face · LiteLLM · Free &amp; Pro
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {SUPER_FAST_MODELS.map((m) => {
+                  const active = selectedModel === m.id;
+                  const configured = activeProviders.includes(m.provider);
+                  return (
+                    <button
+                      key={`cat-fast-${m.id}`}
+                      type="button"
+                      onClick={() => {
+                        onSetSelectedModel(m.id);
+                        setCustomModelInput(m.id);
+                        onToast(
+                          configured
+                            ? `Selected ${m.label} (${m.providerLabel})`
+                            : `${m.label} নির্বাচিত — কী না থাকলে অটো-ফলব্যাক চালু থাকবে`
+                        );
+                      }}
+                      className={`flex w-full items-center justify-between gap-3 rounded-xl border p-2.5 text-left transition ${
+                        active
+                          ? 'border-cyan-500 bg-cyan-500/10'
+                          : 'border-slate-200 bg-slate-50/70 hover:border-cyan-400 dark:border-slate-800 dark:bg-slate-950/50'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                          <span>{m.label}</span>
+                          <span className="font-mono text-[10px] text-cyan-600 dark:text-cyan-400">
+                            {m.providerLabel} · {m.tier}
+                          </span>
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              configured ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                            }`}
+                            title={configured ? 'Connected' : 'Auto-Fallback Ready'}
+                          />
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          {m.bestFor}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                          active
+                            ? 'bg-cyan-500 text-white'
+                            : 'border border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {active ? 'Active' : 'Select'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                অটো-রাউটিং: Pro ব্যবহারকারীদের জন্য Paid / Next-Level প্রথমে চলে এবং ব্যস্ত/এরর হলে স্বয়ংক্রিয়ভাবে Normal → Super Fast মডেলে সুইচ করে।
+              </p>
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">

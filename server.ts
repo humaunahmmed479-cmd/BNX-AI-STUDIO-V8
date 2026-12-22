@@ -42,7 +42,7 @@ const FIREBASE_APPLET_CONFIG: FirebaseAppletConfig = (() => {
   }
 })();
 
-type AiProviderId = 'gemini' | 'agentrouter' | 'grok' | 'openrouter' | 'hf' | 'ollama';
+type AiProviderId = 'gemini' | 'agentrouter' | 'groq' | 'grok' | 'openrouter' | 'hf' | 'ollama';
 
 interface DetectedAiModelServer {
   id: string;
@@ -52,6 +52,7 @@ interface DetectedAiModelServer {
   capabilities: Array<'text' | 'code' | 'image' | 'audio' | 'video' | 'multimodal'>;
   bestFor: string;
   tier: 'Free' | 'Pro';
+  category?: 'standard' | 'paid' | 'super_fast';
 }
 
 interface AdminTokensVaultPayload {
@@ -66,6 +67,7 @@ interface AdminTokensVaultPayload {
   hfToken: string;
   agentRouterToken: string;
   agentRouterBaseUrl: string;
+  groqApiKey: string;
   grokApiKey: string;
   openRouterApiKey: string;
   ollamaBaseUrl: string;
@@ -87,6 +89,7 @@ const DEFAULT_TOKENS_VAULT_PAYLOAD: AdminTokensVaultPayload = {
   hfToken: '',
   agentRouterToken: '',
   agentRouterBaseUrl: 'https://agentrouter.org/v1',
+  groqApiKey: '',
   grokApiKey: '',
   openRouterApiKey: '',
   ollamaBaseUrl: '',
@@ -654,6 +657,12 @@ function getAgentRouterConfig(): { token: string; baseUrl: string } {
   };
 }
 
+function getGroqApiKey(): string {
+  if (isProviderDisabled('groq')) return '';
+  const vault = readAdminTokensVault();
+  return pickRotatedApiKey('groq', vault.groqApiKey || process.env.GROQ_API_KEY || '');
+}
+
 function getGrokApiKey(): string {
   if (isProviderDisabled('grok')) return '';
   const vault = readAdminTokensVault();
@@ -739,6 +748,7 @@ function getActiveProviderIds(): AiProviderId[] {
   const active: AiProviderId[] = [];
   if (getGeminiApiKey()) active.push('gemini');
   if (getAgentRouterConfig().token) active.push('agentrouter');
+  if (getGroqApiKey()) active.push('groq');
   if (getGrokApiKey()) active.push('grok');
   if (getOpenRouterApiKey()) active.push('openrouter');
   if (getHfServerToken()) active.push('hf');
@@ -1247,7 +1257,119 @@ async function discoverActiveModelsAndProviders(forceRefresh = false): Promise<{
             }
           );
         }
+        // Always include curated Agent Router Paid/Next-Level & Super Fast frameworks
+        const arCurated: DetectedAiModelServer[] = [
+          {
+            id: 'agentrouter/langchain',
+            label: 'LangChain',
+            provider: 'agentrouter',
+            providerLabel: 'Agent Router',
+            capabilities: ['text', 'code'],
+            bestFor: 'Chained Tool Use, RAG & Autonomous Workflows',
+            tier: 'Pro',
+            category: 'paid',
+          },
+          {
+            id: 'agentrouter/crewai',
+            label: 'CrewAI',
+            provider: 'agentrouter',
+            providerLabel: 'Agent Router',
+            capabilities: ['text', 'code'],
+            bestFor: 'Multi-Agent Collaboration & Complex Task Orchestration',
+            tier: 'Pro',
+            category: 'paid',
+          },
+          {
+            id: 'agentrouter/litellm',
+            label: 'LiteLLM Fast Router',
+            provider: 'agentrouter',
+            providerLabel: 'Agent Router',
+            capabilities: ['text', 'code'],
+            bestFor: 'Lightweight Low-Overhead Multi-Provider Routing',
+            tier: 'Free',
+            category: 'super_fast',
+          },
+        ];
+        const arSeen = new Set(parsed.map((m) => m.id));
+        for (const extra of arCurated) {
+          if (!arSeen.has(extra.id)) parsed.push(extra);
+        }
         models.push(...parsed);
+      })()
+    );
+  }
+
+  const groqKey = getGroqApiKey();
+  if (groqKey) {
+    tasks.push(
+      (async () => {
+        const curatedGroq: DetectedAiModelServer[] = [
+          {
+            id: 'llama-3.3-70b-versatile',
+            label: 'Llama 3.3 70B Versatile',
+            provider: 'groq',
+            providerLabel: 'Groq LPU',
+            capabilities: ['text', 'code'],
+            bestFor: 'Next-Level High-Speed Reasoning & Full-Stack Coding',
+            tier: 'Pro',
+            category: 'paid',
+          },
+          {
+            id: 'openai/gpt-oss-120b',
+            label: 'OpenAI GPT-OSS 120B',
+            provider: 'groq',
+            providerLabel: 'Groq LPU',
+            capabilities: ['text', 'code'],
+            bestFor: 'Frontier Open-Weight 120B Architecture & Deep Logic',
+            tier: 'Pro',
+            category: 'paid',
+          },
+          {
+            id: 'llama-3.1-8b-instant',
+            label: 'Llama 3.1 8B Instruct',
+            provider: 'groq',
+            providerLabel: 'Groq LPU',
+            capabilities: ['text', 'code'],
+            bestFor: 'Ultra-Low Latency Instant Chat & Quick Replies',
+            tier: 'Free',
+            category: 'super_fast',
+          },
+          {
+            id: 'llama-3.2-11b-vision-preview',
+            label: 'Llama 3.2 11B',
+            provider: 'groq',
+            providerLabel: 'Groq LPU',
+            capabilities: ['text', 'code', 'multimodal'],
+            bestFor: 'Fast Vision + Text Reasoning on Groq LPUs',
+            tier: 'Pro',
+            category: 'super_fast',
+          },
+        ];
+        const discovered = (await fetchJsonWithTimeout('https://api.groq.com/openai/v1/models', {
+          Authorization: `Bearer ${groqKey}`,
+          'Content-Type': 'application/json',
+        })) as { data?: Array<{ id?: string }> } | null;
+
+        const seen = new Set(curatedGroq.map((m) => m.id));
+        models.push(...curatedGroq);
+        if (discovered?.data && Array.isArray(discovered.data)) {
+          for (const entry of discovered.data) {
+            const id = String(entry.id || '').trim();
+            if (!id || seen.has(id) || /whisper|guard|tts/i.test(id)) continue;
+            seen.add(id);
+            models.push({
+              id,
+              label: `${id} (Groq)`,
+              provider: 'groq',
+              providerLabel: 'Groq LPU',
+              capabilities: id.includes('vision') ? ['text', 'code', 'multimodal'] : ['text', 'code'],
+              bestFor: 'Detected Live Groq LPU Model',
+              tier: /70b|120b|90b/i.test(id) ? 'Pro' : 'Free',
+              category: /70b|120b/i.test(id) ? 'paid' : /8b|3b|11b|instant/i.test(id) ? 'super_fast' : 'standard',
+            });
+            if (seen.size >= 10) break;
+          }
+        }
       })()
     );
   }
@@ -1433,6 +1555,26 @@ async function discoverActiveModelsAndProviders(forceRefresh = false): Promise<{
             bestFor: 'Multilingual Audio & Voice Processing',
             tier: 'Free',
           },
+          {
+            id: 'meta-llama/Llama-3.2-3B-Instruct',
+            label: 'Llama 3.2 3B Instruct',
+            provider: 'hf',
+            providerLabel: 'Hugging Face',
+            capabilities: ['text', 'code'],
+            bestFor: 'Lightweight Open-Weight Fast Chat (Free)',
+            tier: 'Free',
+            category: 'super_fast',
+          },
+          {
+            id: 'Qwen/Qwen2.5-3B-Instruct',
+            label: 'Qwen 2.5 3B',
+            provider: 'hf',
+            providerLabel: 'Hugging Face',
+            capabilities: ['text', 'code'],
+            bestFor: 'Compact Multilingual & Bangla Fast Responses (Free)',
+            tier: 'Free',
+            category: 'super_fast',
+          },
         ];
         const seen = new Set(curated.map((c) => c.id));
         models.push(...curated);
@@ -1546,6 +1688,7 @@ function buildAdminTokensStatusPayload() {
   const replicate = getReplicateServerToken();
   const hf = getHfServerToken();
   const agentRouter = getAgentRouterConfig();
+  const groq = getGroqApiKey();
   const grok = getGrokApiKey();
   const openRouter = getOpenRouterApiKey();
   const ollama = getOllamaConfig();
@@ -1570,6 +1713,8 @@ function buildAdminTokensStatusPayload() {
     hasAgentRouterToken: Boolean(agentRouter.token),
     agentRouterMasked: maskSecretToken(agentRouter.token),
     agentRouterBaseUrl: agentRouter.baseUrl,
+    hasGroqApiKey: Boolean(groq),
+    groqMasked: maskSecretToken(groq),
     hasGrokApiKey: Boolean(grok),
     grokMasked: maskSecretToken(grok),
     hasOpenRouterApiKey: Boolean(openRouter),
@@ -2101,7 +2246,7 @@ async function startServer() {
   // Lightweight cached parallel provider readiness & circuit status check
   app.get('/api/ai/provider-health', (_req, res) => {
     const active = getActiveProviderIds();
-    const providers = (['gemini', 'hf', 'openrouter', 'grok', 'agentrouter', 'ollama'] as AiProviderId[]).map(
+    const providers = (['gemini', 'hf', 'openrouter', 'groq', 'grok', 'agentrouter', 'ollama'] as AiProviderId[]).map(
       (id) => {
         const configured = active.includes(id);
         const circuitOpen = configured ? isProviderCircuitOpen(id) : false;
@@ -2506,6 +2651,7 @@ async function startServer() {
           if (
             p === 'gemini' ||
             p === 'agentrouter' ||
+            p === 'groq' ||
             p === 'grok' ||
             p === 'openrouter' ||
             p === 'hf' ||
@@ -2531,6 +2677,7 @@ async function startServer() {
       const geminiApiKey = pick('geminiApiKey');
       const hfToken = pick('hfToken');
       const agentRouterToken = pick('agentRouterToken');
+      const groqApiKey = pick('groqApiKey');
       const grokApiKey = pick('grokApiKey');
       const openRouterApiKey = pick('openRouterApiKey');
       const rawOllamaUrl = pick('ollamaBaseUrl').replace(/\/+$/, '');
@@ -2555,6 +2702,9 @@ async function startServer() {
       if (clearSet.has('agentRouterToken')) disabledSet.add('agentrouter');
       else if (typeof body.agentRouterToken === 'string' && body.agentRouterToken.trim()) disabledSet.delete('agentrouter');
 
+      if (clearSet.has('groqApiKey')) disabledSet.add('groq');
+      else if (typeof body.groqApiKey === 'string' && body.groqApiKey.trim()) disabledSet.delete('groq');
+
       if (clearSet.has('grokApiKey')) disabledSet.add('grok');
       else if (typeof body.grokApiKey === 'string' && body.grokApiKey.trim()) disabledSet.delete('grok');
 
@@ -2576,6 +2726,7 @@ async function startServer() {
         hfToken,
         agentRouterToken,
         agentRouterBaseUrl: (pick('agentRouterBaseUrl') || 'https://agentrouter.org/v1').replace(/\/+$/, ''),
+        groqApiKey,
         grokApiKey,
         openRouterApiKey,
         ollamaBaseUrl,
@@ -2991,11 +3142,23 @@ async function startServer() {
     }
   });
 
+  function isGroqModelId(raw: string): boolean {
+    const low = raw.trim().toLowerCase();
+    return (
+      low.startsWith('groq/') ||
+      low === 'llama-3.3-70b-versatile' ||
+      low === 'openai/gpt-oss-120b' ||
+      low === 'llama-3.1-8b-instant' ||
+      low === 'llama-3.2-11b-vision-preview'
+    );
+  }
+
   function inferPreferredProviderForRequest(
     requestedModelRaw: unknown,
     promptText: string,
     hasImages: boolean,
-    filterEnabled = true
+    filterEnabled = true,
+    hasPaidAccess = false
   ): AiProviderId {
     const reqStr = String(requestedModelRaw || '').trim().toLowerCase();
     const active = getActiveProviderIds();
@@ -3007,6 +3170,7 @@ async function startServer() {
     if (reqStr) {
       if (reqStr.startsWith('ollama/') && active.includes('ollama')) return 'ollama';
       if (reqStr.startsWith('openrouter/') && active.includes('openrouter')) return 'openrouter';
+      if (isGroqModelId(reqStr) && active.includes('groq')) return 'groq';
       if (reqStr.startsWith('grok') && active.includes('grok')) return 'grok';
       if ((reqStr.startsWith('agentrouter/') || reqStr.includes('deepseek') || reqStr.includes('claude')) && active.includes('agentrouter')) {
         return 'agentrouter';
@@ -3030,10 +3194,17 @@ async function startServer() {
       }
     }
 
-    // 2. When Uncensored/Filter toggle is OFF, prefer open-weight / non-Gemini providers directly
+    // 2. Paid/Pro users default to Paid/Next-Level engines first when available
+    if (hasPaidAccess && !hasImages) {
+      if (active.includes('groq') && !isProviderCircuitOpen('groq')) return 'groq';
+      if (active.includes('agentrouter') && !isProviderCircuitOpen('agentrouter')) return 'agentrouter';
+    }
+
+    // 3. When Uncensored/Filter toggle is OFF, prefer open-weight / non-Gemini providers directly
     if (!filterEnabled && nonGeminiActive.length > 0) {
       if (nonGeminiActive.includes('ollama')) return 'ollama';
       if (nonGeminiActive.includes('hf')) return 'hf';
+      if (nonGeminiActive.includes('groq')) return 'groq';
       if (nonGeminiActive.includes('openrouter')) return 'openrouter';
       if (nonGeminiActive.includes('grok')) return 'grok';
       return nonGeminiActive[0];
@@ -3041,9 +3212,11 @@ async function startServer() {
 
     if (hasImages && active.includes('gemini')) return 'gemini';
     if (isCodeOrBuild && active.includes('gemini')) return 'gemini';
+    if (isCodeOrBuild && active.includes('groq')) return 'groq';
     if (isCodeOrBuild && active.includes('agentrouter')) return 'agentrouter';
     if (isCodeOrBuild && active.includes('ollama')) return 'ollama';
     if (isCodeOrBuild && active.includes('openrouter')) return 'openrouter';
+    if (isFastOrSearch && active.includes('groq')) return 'groq';
     if (isFastOrSearch && active.includes('grok')) return 'grok';
     if (isFastOrSearch && active.includes('gemini')) return 'gemini';
     return active[0] || 'gemini';
@@ -3080,7 +3253,7 @@ async function startServer() {
   }
 
   async function runOpenAiProviderChat(params: {
-    provider: 'agentrouter' | 'grok' | 'openrouter' | 'hf' | 'ollama';
+    provider: 'agentrouter' | 'groq' | 'grok' | 'openrouter' | 'hf' | 'ollama';
     modelId: string;
     messages: Array<{ role: string; content: unknown }>;
     onChunk?: (text: string) => void;
@@ -3096,6 +3269,10 @@ async function startServer() {
       endpoint = `${cfg.baseUrl}/chat/completions`;
       apiKey = cfg.token;
       resolvedModel = resolvedModel.replace(/^agentrouter\//i, '') || 'deepseek-v3';
+    } else if (params.provider === 'groq') {
+      endpoint = 'https://api.groq.com/openai/v1/chat/completions';
+      apiKey = getGroqApiKey();
+      resolvedModel = resolvedModel.replace(/^groq\//i, '') || 'llama-3.3-70b-versatile';
     } else if (params.provider === 'grok') {
       endpoint = 'https://api.x.ai/v1/chat/completions';
       apiKey = getGrokApiKey();
@@ -3207,23 +3384,69 @@ async function startServer() {
     promptText: string,
     hasImages: boolean,
     casualFast: boolean,
-    filterEnabled = true
+    filterEnabled = true,
+    hasPaidAccess = false
   ): Array<{ provider: AiProviderId; model: string }> {
     const allActive = getActiveProviderIds();
     const nonGemini = allActive.filter((p) => p !== 'gemini');
     // When Uncensored/Filter toggle is OFF, immediately bypass Gemini endpoints whenever another provider is available
     const active = !filterEnabled && nonGemini.length > 0 ? nonGemini : allActive;
-    const preferred = inferPreferredProviderForRequest(requestedModelRaw, promptText, hasImages, filterEnabled);
-    // Always keep user's explicitly selected preferred provider strictly FIRST, then fall back through remaining healthy providers
+    const reqStr = String(requestedModelRaw || '').trim();
+    const preferred = inferPreferredProviderForRequest(
+      requestedModelRaw,
+      promptText,
+      hasImages,
+      filterEnabled,
+      hasPaidAccess
+    );
+
+    const queue: Array<{ provider: AiProviderId; model: string }> = [];
+    const seen = new Set<string>();
+    const pushUnique = (provider: AiProviderId, model: string) => {
+      if (!active.includes(provider)) return;
+      const key = `${provider}::${model}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      queue.push({ provider, model });
+    };
+
+    // Tier 0: Explicit manual selection always tries strictly FIRST
+    if (reqStr) {
+      if (isGroqModelId(reqStr) && active.includes('groq')) {
+        pushUnique('groq', reqStr);
+      } else if (reqStr.startsWith('agentrouter/') && active.includes('agentrouter')) {
+        pushUnique('agentrouter', reqStr);
+      } else if (reqStr.startsWith('ollama/') && active.includes('ollama')) {
+        pushUnique('ollama', reqStr);
+      } else if (reqStr.startsWith('openrouter/') && active.includes('openrouter')) {
+        pushUnique('openrouter', reqStr);
+      } else if (reqStr.toLowerCase().startsWith('grok') && active.includes('grok')) {
+        pushUnique('grok', reqStr);
+      } else if (
+        reqStr.includes('/') &&
+        !reqStr.startsWith('agentrouter/') &&
+        !reqStr.startsWith('openrouter/') &&
+        active.includes('hf')
+      ) {
+        pushUnique('hf', reqStr);
+      }
+    }
+
+    // Tier 1: Paid / Next-Level Models (Groq 70B/120B, Agent Router LangChain/CrewAI)
+    if (hasPaidAccess && !hasImages) {
+      pushUnique('groq', 'llama-3.3-70b-versatile');
+      pushUnique('groq', 'openai/gpt-oss-120b');
+      pushUnique('agentrouter', 'agentrouter/langchain');
+      pushUnique('agentrouter', 'agentrouter/crewai');
+    }
+
+    // Tier 2: Normal / Primary Healthy Providers
     const fallbacks = active
       .filter((p) => p !== preferred)
       .sort((a, b) => Number(isProviderCircuitOpen(a)) - Number(isProviderCircuitOpen(b)));
     const orderedProviders: AiProviderId[] = active.includes(preferred)
       ? [preferred, ...fallbacks]
       : fallbacks;
-
-    const queue: Array<{ provider: AiProviderId; model: string }> = [];
-    const reqStr = String(requestedModelRaw || '').trim();
 
     for (const p of orderedProviders) {
       if (p === 'gemini') {
@@ -3234,40 +3457,37 @@ async function startServer() {
             ? 'gemini-3.5-flash-lite'
             : requestedGemini;
         for (const gm of getTextFallbackChain(effective, casualFast)) {
-          queue.push({ provider: 'gemini', model: gm });
+          pushUnique('gemini', gm);
         }
+      } else if (p === 'groq') {
+        pushUnique('groq', hasImages ? 'llama-3.2-11b-vision-preview' : 'llama-3.3-70b-versatile');
+        pushUnique('groq', 'openai/gpt-oss-120b');
       } else if (p === 'agentrouter') {
         const candidate =
           reqStr.startsWith('agentrouter/') || reqStr.includes('deepseek') || reqStr.includes('claude')
             ? reqStr
             : 'agentrouter/deepseek-v3';
-        queue.push({ provider: 'agentrouter', model: candidate });
-        if (candidate !== 'agentrouter/claude-3.7-sonnet') {
-          queue.push({ provider: 'agentrouter', model: 'agentrouter/claude-3.7-sonnet' });
-        }
+        pushUnique('agentrouter', candidate);
+        pushUnique('agentrouter', 'agentrouter/claude-3.7-sonnet');
       } else if (p === 'grok') {
         const candidate = reqStr.toLowerCase().startsWith('grok')
           ? reqStr
           : hasImages
             ? 'grok-2-vision-1212'
             : 'grok-3-fast';
-        queue.push({ provider: 'grok', model: candidate });
-        if (candidate !== 'grok-3') {
-          queue.push({ provider: 'grok', model: 'grok-3' });
-        }
+        pushUnique('grok', candidate);
+        pushUnique('grok', 'grok-3');
       } else if (p === 'openrouter') {
         const candidate = reqStr.toLowerCase().startsWith('openrouter/')
           ? reqStr
           : !filterEnabled
             ? 'openrouter/nousresearch/hermes-3-llama-3.1-70b'
             : 'openrouter/openai/gpt-4o-mini';
-        queue.push({ provider: 'openrouter', model: candidate });
-        if (filterEnabled && candidate !== 'openrouter/anthropic/claude-3.5-haiku') {
-          queue.push({ provider: 'openrouter', model: 'openrouter/anthropic/claude-3.5-haiku' });
+        pushUnique('openrouter', candidate);
+        if (filterEnabled) {
+          pushUnique('openrouter', 'openrouter/anthropic/claude-3.5-haiku');
         }
-        if (candidate !== 'openrouter/deepseek/deepseek-chat') {
-          queue.push({ provider: 'openrouter', model: 'openrouter/deepseek/deepseek-chat' });
-        }
+        pushUnique('openrouter', 'openrouter/deepseek/deepseek-chat');
       } else if (p === 'hf') {
         const candidate =
           reqStr.includes('/') && !reqStr.startsWith('agentrouter/') && !reqStr.startsWith('openrouter/')
@@ -3279,13 +3499,9 @@ async function startServer() {
                 : /\b(code|html|css|js|ts|apk|python|react)\b/i.test(promptText)
                   ? 'Qwen/Qwen2.5-Coder-32B-Instruct'
                   : 'meta-llama/Llama-3.3-70B-Instruct';
-        queue.push({ provider: 'hf', model: candidate });
-        if (candidate !== 'meta-llama/Llama-3.3-70B-Instruct') {
-          queue.push({ provider: 'hf', model: 'meta-llama/Llama-3.3-70B-Instruct' });
-        }
-        if (candidate !== 'Qwen/Qwen2.5-Coder-32B-Instruct') {
-          queue.push({ provider: 'hf', model: 'Qwen/Qwen2.5-Coder-32B-Instruct' });
-        }
+        pushUnique('hf', candidate);
+        pushUnique('hf', 'meta-llama/Llama-3.3-70B-Instruct');
+        pushUnique('hf', 'Qwen/Qwen2.5-Coder-32B-Instruct');
       } else if (p === 'ollama') {
         const oCfg = getOllamaConfig();
         const defaultOllamaId = `ollama/${oCfg.model || 'llama3.2'}`;
@@ -3294,12 +3510,18 @@ async function startServer() {
           : /\b(code|html|css|js|ts|apk|python|react|android|kotlin)\b/i.test(promptText)
             ? 'ollama/qwen2.5-coder'
             : defaultOllamaId;
-        queue.push({ provider: 'ollama', model: candidate });
-        if (candidate !== 'ollama/qwen2.5-coder') {
-          queue.push({ provider: 'ollama', model: 'ollama/qwen2.5-coder' });
-        }
+        pushUnique('ollama', candidate);
+        pushUnique('ollama', 'ollama/qwen2.5-coder');
       }
     }
+
+    // Tier 3: Super Fast Silent Failover Safety Net (zero "Server Busy" dead ends)
+    pushUnique('groq', 'llama-3.1-8b-instant');
+    pushUnique('groq', 'llama-3.2-11b-vision-preview');
+    pushUnique('hf', 'meta-llama/Llama-3.2-3B-Instruct');
+    pushUnique('hf', 'Qwen/Qwen2.5-3B-Instruct');
+    pushUnique('agentrouter', 'agentrouter/litellm');
+
     return queue;
   }
 
@@ -3544,7 +3766,15 @@ async function startServer() {
     const hasImages = Array.isArray(images) && images.length > 0;
     const casualFast = !hasImages && isCasualShortPrompt(trimmedPrompt);
     const multiAgentRecommended = !hasImages && !casualFast && isComplexMultiAgentTask(trimmedPrompt);
-    const attemptQueue = buildProviderAttemptQueue(model, trimmedPrompt, hasImages, casualFast, filterEnabled);
+    const hasPaidAccess = Boolean((req.body || {}).hasPaidAccess);
+    const attemptQueue = buildProviderAttemptQueue(
+      model,
+      trimmedPrompt,
+      hasImages,
+      casualFast,
+      filterEnabled,
+      hasPaidAccess
+    );
     const firstAttempt = attemptQueue[0] || { provider: activeProviders[0], model: String(model || 'gemini-4-hydrogen') };
 
     const isDeepThink = !casualFast && (thinkingLevel === 'HIGH' || thinkingLevel === 'XHIGH');

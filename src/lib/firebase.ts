@@ -1416,11 +1416,12 @@ export async function saveAdminTokensVault(tokens: AdminTokensConfig): Promise<v
           p === 'gemini' ||
           p === 'ollama' ||
           p === 'agentrouter' ||
+          p === 'groq' ||
           p === 'grok' ||
           p === 'openrouter' ||
           p === 'hf'
         )
-        .slice(0, 8)
+        .slice(0, 10)
     : [];
   try {
     await setDoc(doc(db, 'admin_config', 'tokens'), {
@@ -1436,6 +1437,7 @@ export async function saveAdminTokensVault(tokens: AdminTokensConfig): Promise<v
       agentRouterToken: (tokens.agentRouterToken || '').trim().slice(0, 512),
       agentRouterBaseUrl: (tokens.agentRouterBaseUrl || '').trim().slice(0, 512),
       grokApiKey: (tokens.grokApiKey || '').trim().slice(0, 512),
+      groqApiKey: (tokens.groqApiKey || '').trim().slice(0, 512),
       ollamaBaseUrl: (tokens.ollamaBaseUrl || '').trim().slice(0, 512),
       ollamaModel: (tokens.ollamaModel || '').trim().slice(0, 160),
       disabledProviders,
@@ -1460,6 +1462,7 @@ export async function loadAdminTokensVault(): Promise<AdminTokensConfig | null> 
             p === 'gemini' ||
             p === 'ollama' ||
             p === 'agentrouter' ||
+            p === 'groq' ||
             p === 'grok' ||
             p === 'openrouter' ||
             p === 'hf'
@@ -1478,6 +1481,7 @@ export async function loadAdminTokensVault(): Promise<AdminTokensConfig | null> 
       agentRouterToken: String(d.agentRouterToken || ''),
       agentRouterBaseUrl: String(d.agentRouterBaseUrl || ''),
       grokApiKey: String(d.grokApiKey || ''),
+      groqApiKey: String(d.groqApiKey || ''),
       ollamaBaseUrl: String(d.ollamaBaseUrl || ''),
       ollamaModel: String(d.ollamaModel || ''),
       disabledProviders,

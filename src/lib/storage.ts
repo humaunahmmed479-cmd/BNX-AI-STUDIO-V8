@@ -675,6 +675,15 @@ export function getProviderForModelId(
   const low = String(modelId || '').toLowerCase();
   if (low.startsWith('ollama/')) return 'ollama';
   if (low.startsWith('openrouter/')) return 'openrouter';
+  if (low.startsWith('groq/')) return 'groq';
+  if (
+    low === 'llama-3.3-70b-versatile' ||
+    low === 'openai/gpt-oss-120b' ||
+    low === 'llama-3.1-8b-instant' ||
+    low === 'llama-3.2-11b-vision-preview'
+  ) {
+    return 'groq';
+  }
   if (low.startsWith('grok')) return 'grok';
   if (low.startsWith('agentrouter/') || low.includes('deepseek') || low.includes('claude')) {
     return 'agentrouter';

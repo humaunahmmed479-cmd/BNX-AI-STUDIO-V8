@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Eraser,
+  Flame,
   Loader2,
   Lock,
   Play,
@@ -22,6 +23,7 @@ import {
   type TermuxBridgeStatus,
 } from '../lib/automation';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { TermuxFanModePanel } from './TermuxFanModePanel';
 
 interface LinuxAiViewProps {
   canAccess: boolean;
@@ -70,7 +72,8 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
   filterEnabled = true,
   onBack,
 }) => {
-  const [mobilePane, setMobilePane] = useState<'terminal' | 'assistant'>('terminal');
+  const [mobilePane, setMobilePane] = useState<'terminal' | 'assistant' | 'fan'>('terminal');
+  const [fanModeOpen, setFanModeOpen] = useState(false);
   const [terminalInput, setTerminalInput] = useState('');
   const [terminalLoading, setTerminalLoading] = useState(false);
   const [terminalMessages, setTerminalMessages] = useState<LinuxMessage[]>([]);
@@ -422,9 +425,12 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
           <div className="flex rounded-lg border border-slate-800 bg-slate-900 p-0.5 lg:hidden">
             <button
               type="button"
-              onClick={() => setMobilePane('terminal')}
+              onClick={() => {
+                setFanModeOpen(false);
+                setMobilePane('terminal');
+              }}
               className={`inline-flex min-h-[28px] items-center gap-1 rounded-md px-2 text-[11px] font-bold transition ${
-                mobilePane === 'terminal'
+                !fanModeOpen && mobilePane === 'terminal'
                   ? 'bg-emerald-500 text-slate-950'
                   : 'text-slate-300 hover:text-white'
               }`}
@@ -434,9 +440,12 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setMobilePane('assistant')}
+              onClick={() => {
+                setFanModeOpen(false);
+                setMobilePane('assistant');
+              }}
               className={`inline-flex min-h-[28px] items-center gap-1 rounded-md px-2 text-[11px] font-bold transition ${
-                mobilePane === 'assistant'
+                !fanModeOpen && mobilePane === 'assistant'
                   ? 'bg-cyan-500 text-slate-950'
                   : 'text-slate-300 hover:text-white'
               }`}
@@ -445,6 +454,27 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
               AI Chat
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setFanModeOpen((open) => {
+                const next = !open;
+                if (next) setMobilePane('fan');
+                else setMobilePane('terminal');
+                return next;
+              });
+            }}
+            title="Isolated Local Uncensored Fan Mode (Termux Ollama Only — Zero Cloud API)"
+            className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition ${
+              fanModeOpen
+                ? 'border-rose-500/60 bg-rose-500/20 text-rose-200'
+                : 'border-slate-800 bg-slate-900 text-rose-300/85 hover:border-rose-500/45 hover:text-rose-200'
+            }`}
+          >
+            <Flame className="h-3 w-3" />
+            <span className="hidden sm:inline">Fan Mode</span>
+          </button>
 
           <button
             type="button"
@@ -487,6 +517,15 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
       </header>
 
       {/* Main Responsive Split Workspace */}
+      {fanModeOpen ? (
+        <div className="flex min-h-0 flex-1 overflow-hidden p-2.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] sm:p-4">
+          <TermuxFanModePanel
+            onDispatchTermuxCommand={(cmd) => {
+              void handleDispatchToTermux(cmd);
+            }}
+          />
+        </div>
+      ) : (
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-2.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] sm:p-4 lg:grid-cols-12">
         {/* LEFT / PRIMARY: Terminal Engine Pane */}
         <section
@@ -862,6 +901,7 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
           </form>
         </aside>
       </div>
+      )}
     </div>
   );
 };

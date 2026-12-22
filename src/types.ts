@@ -18,7 +18,9 @@ export type AndroidTemplateStyle = 'compose' | 'webview';
 export type SavedProjectCategory = 'apps' | 'html' | 'photo';
 export type ProjectCategoryFilter = 'all' | SavedProjectCategory;
 
-export type AiProviderId = 'gemini' | 'ollama' | 'agentrouter' | 'grok' | 'openrouter' | 'hf';
+export type AiProviderId = 'gemini' | 'ollama' | 'agentrouter' | 'groq' | 'grok' | 'openrouter' | 'hf';
+
+export type ModelTierCategory = 'standard' | 'paid' | 'super_fast';
 
 export interface DetectedAiModel {
   id: string;
@@ -28,6 +30,7 @@ export interface DetectedAiModel {
   capabilities: Array<'text' | 'code' | 'image' | 'audio' | 'video' | 'multimodal'>;
   bestFor: string;
   tier: 'Free' | 'Pro';
+  category?: ModelTierCategory;
 }
 
 export interface ActiveProvidersSummary {
@@ -211,6 +214,7 @@ export interface AdminTokensConfig {
   agentRouterToken?: string;
   agentRouterBaseUrl?: string;
   grokApiKey?: string;
+  groqApiKey?: string;
   openRouterApiKey?: string;
   ollamaBaseUrl?: string;
   ollamaModel?: string;
@@ -240,6 +244,8 @@ export interface AdminTokensStatus {
   agentRouterBaseUrl?: string;
   hasGrokApiKey?: boolean;
   grokMasked?: string;
+  hasGroqApiKey?: boolean;
+  groqMasked?: string;
   hasOpenRouterApiKey?: boolean;
   openRouterMasked?: string;
   hasOllama?: boolean;

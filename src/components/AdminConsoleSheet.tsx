@@ -417,6 +417,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
     geminiApiKey: '',
     agentRouterToken: '',
     agentRouterBaseUrl: 'https://agentrouter.org/v1',
+    groqApiKey: '',
     grokApiKey: '',
     openRouterApiKey: '',
     replicateToken: '',
@@ -578,6 +579,8 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
             hasAgentRouterToken: Boolean(vault.agentRouterToken),
             agentRouterMasked: vault.agentRouterToken ? 'Cloud Saved' : '',
             agentRouterBaseUrl: vault.agentRouterBaseUrl || 'https://agentrouter.org/v1',
+            hasGroqApiKey: Boolean(vault.groqApiKey),
+            groqMasked: vault.groqApiKey ? 'Cloud Saved' : '',
             hasGrokApiKey: Boolean(vault.grokApiKey),
             grokMasked: vault.grokApiKey ? 'Cloud Saved' : '',
             hasReplicateToken: Boolean(vault.replicateToken),
@@ -601,6 +604,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
             (vault.linuxAiApiKey && !srvStatus.hasLinuxAiApiKey) ||
             (vault.geminiApiKey && !srvStatus.hasGeminiApiKey) ||
             (vault.agentRouterToken && !srvStatus.hasAgentRouterToken) ||
+            (vault.groqApiKey && !srvStatus.hasGroqApiKey) ||
             (vault.grokApiKey && !srvStatus.hasGrokApiKey) ||
             (vault.replicateToken && !srvStatus.hasReplicateToken) ||
             (vault.hfToken && !srvStatus.hasHfToken))
@@ -621,6 +625,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
               geminiApiKey: vault.geminiApiKey || '',
               agentRouterToken: vault.agentRouterToken || '',
               agentRouterBaseUrl: vault.agentRouterBaseUrl || 'https://agentrouter.org/v1',
+              groqApiKey: vault.groqApiKey || '',
               grokApiKey: vault.grokApiKey || '',
               replicateToken: vault.replicateToken || '',
               hfToken: vault.hfToken || '',
@@ -694,6 +699,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
       );
       if (tokensVault.geminiApiKey?.trim()) nextDisabled.delete('gemini');
       if (tokensVault.agentRouterToken?.trim()) nextDisabled.delete('agentrouter');
+      if (tokensVault.groqApiKey?.trim()) nextDisabled.delete('groq');
       if (tokensVault.grokApiKey?.trim()) nextDisabled.delete('grok');
       if (tokensVault.openRouterApiKey?.trim()) nextDisabled.delete('openrouter');
       if (tokensVault.hfToken?.trim()) nextDisabled.delete('hf');
@@ -716,6 +722,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
           geminiApiKey: tokensVault.geminiApiKey?.trim() || '',
           agentRouterToken: tokensVault.agentRouterToken?.trim() || '',
           agentRouterBaseUrl: tokensVault.agentRouterBaseUrl?.trim() || 'https://agentrouter.org/v1',
+          groqApiKey: tokensVault.groqApiKey?.trim() || '',
           grokApiKey: tokensVault.grokApiKey?.trim() || '',
           openRouterApiKey: tokensVault.openRouterApiKey?.trim() || '',
           replicateToken: tokensVault.replicateToken?.trim() || '',
@@ -756,6 +763,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
         linuxAiApiKey: '',
         geminiApiKey: '',
         agentRouterToken: '',
+        groqApiKey: '',
         grokApiKey: '',
         openRouterApiKey: '',
         replicateToken: '',
@@ -848,6 +856,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                   'https://agentrouter.org/v1',
               }
             : {}),
+          ...(provider === 'groq' ? { groqApiKey: cleanToken } : {}),
           ...(provider === 'grok' ? { grokApiKey: cleanToken } : {}),
           ...(provider === 'openrouter' ? { openRouterApiKey: cleanToken } : {}),
           ...(provider === 'hf' ? { hfToken: cleanToken } : {}),
@@ -877,6 +886,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                 extraBaseUrl?.trim() || prev.agentRouterBaseUrl || 'https://agentrouter.org/v1',
             }
           : {}),
+        ...(provider === 'groq' ? { groqApiKey: '' } : {}),
         ...(provider === 'grok' ? { grokApiKey: '' } : {}),
         ...(provider === 'openrouter' ? { openRouterApiKey: '' } : {}),
         ...(provider === 'hf' ? { hfToken: '' } : {}),
@@ -1054,6 +1064,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
       const clearFieldMap: Record<AiProviderId, string> = {
         gemini: 'geminiApiKey',
         agentrouter: 'agentRouterToken',
+        groq: 'groqApiKey',
         grok: 'grokApiKey',
         openrouter: 'openRouterApiKey',
         hf: 'hfToken',
@@ -1082,6 +1093,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
         ...prev,
         ...(provider === 'gemini' ? { geminiApiKey: '' } : {}),
         ...(provider === 'agentrouter' ? { agentRouterToken: '' } : {}),
+        ...(provider === 'groq' ? { groqApiKey: '' } : {}),
         ...(provider === 'grok' ? { grokApiKey: '' } : {}),
         ...(provider === 'openrouter' ? { openRouterApiKey: '' } : {}),
         ...(provider === 'hf' ? { hfToken: '' } : {}),
@@ -1114,6 +1126,7 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
       const allowedPayload: Record<string, unknown> = {};
       const keyMap = [
         'geminiApiKey',
+        'groqApiKey',
         'grokApiKey',
         'openRouterApiKey',
         'agentRouterToken',
@@ -2769,6 +2782,20 @@ export const AdminConsoleSheet: React.FC<AdminConsoleSheetProps> = ({
                         onChange: (val: string) =>
                           setTokensVault((p) => ({ ...p, agentRouterToken: val })),
                         hasBaseUrl: true,
+                      },
+                      {
+                        id: 'groq' as AiProviderId,
+                        title: 'Groq LPU API (Paid & Super Fast)',
+                        subtitle: 'Llama 3.3 70B Versatile, GPT-OSS 120B, Llama 3.1 8B & 3.2 11B',
+                        active:
+                          !serverTokensStatus?.disabledProviders?.includes('groq') &&
+                          (Boolean(activeProviders?.activeProviders?.includes('groq')) ||
+                            Boolean(serverTokensStatus?.hasGroqApiKey)),
+                        masked: serverTokensStatus?.groqMasked || '',
+                        value: tokensVault.groqApiKey || '',
+                        placeholder: 'gsk_...',
+                        onChange: (val: string) =>
+                          setTokensVault((p) => ({ ...p, groqApiKey: val })),
                       },
                       {
                         id: 'grok' as AiProviderId,
