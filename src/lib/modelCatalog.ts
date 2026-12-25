@@ -96,14 +96,32 @@ export const SUPER_FAST_MODELS: DetectedAiModel[] = [
   },
 ];
 
+export const DEDICATED_AGENT_BOT_MODELS: DetectedAiModel[] = [
+  {
+    id: 'agentrouter/agent-bot',
+    label: 'Agent Bot (Master Autonomous)',
+    provider: 'agentrouter',
+    providerLabel: 'BNX Agent Bot',
+    capabilities: ['text', 'code'],
+    bestFor: 'Dedicated Autonomous Planning, Coding, Debugging & Execution (separate from LangChain/CrewAI)',
+    tier: 'Pro',
+    category: 'paid',
+  },
+];
+
 export const ALL_SPECIAL_CATEGORY_MODEL_IDS = new Set(
-  [...PAID_NEXT_LEVEL_MODELS, ...SUPER_FAST_MODELS].map((m) => m.id)
+  [...DEDICATED_AGENT_BOT_MODELS, ...PAID_NEXT_LEVEL_MODELS, ...SUPER_FAST_MODELS].map((m) => m.id)
 );
 
 export function getModelTierCategory(modelId: string): 'paid' | 'super_fast' | 'standard' {
   const low = String(modelId || '').trim().toLowerCase();
   if (!low) return 'standard';
-  if (PAID_NEXT_LEVEL_MODELS.some((m) => m.id.toLowerCase() === low)) return 'paid';
+  if (
+    DEDICATED_AGENT_BOT_MODELS.some((m) => m.id.toLowerCase() === low) ||
+    PAID_NEXT_LEVEL_MODELS.some((m) => m.id.toLowerCase() === low)
+  ) {
+    return 'paid';
+  }
   if (SUPER_FAST_MODELS.some((m) => m.id.toLowerCase() === low)) return 'super_fast';
   return 'standard';
 }

@@ -157,3 +157,56 @@ export function startOllamaAutoMonitor(
     window.removeEventListener('focus', onFocus);
   };
 }
+
+/**
+ * Zero-latency local loopback inference via Ollama (127.0.0.1 / localhost).
+ * Used automatically when the device is offline or when local fallback is needed.
+ */
+export async function queryLocalOllamaChat(
+  prompt: string,
+  systemPrompt?: string,
+  preferredModel?: string
+): Promise<{ ok: boolean; text: string; model: string; error?: string }> {
+  const status = getCachedOllamaStatus().connected
+    ? getCachedOllamaStatus()
+    : await probeLocalOllama();
+  if (!status.connected || !status.baseUrl) {
+    return { ok: false, text: '', model: '', error: 'Local Ollama not running' };
+  }
+  const cleanModel = (preferredModel || status.defaultModel || 'llama3.2').replace(/^ollama\//i, '');
+  const ctl = new AbortController();
+  const timer = window.setTimeout(() => ctl.abort(), 18000);
+  try {
+    const resp = await fetch(`${status.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: ctl.signal,
+      body: JSON.stringify({
+        model: status.models.includes(cleanModel) ? cleanModel : status.defaultModel || cleanModel,
+        stream: false,
+        messages: [
+          ...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []),
+          { role: 'user', content: prompt },
+        ],
+      }),
+    });
+    if (!resp.ok) {
+      return { ok: false, text: '', model: cleanModel, error: `Ollama HTTP ${resp.status}` };
+    }
+    const data = (await resp.json()) as { message?: { content?: string }; response?: string };
+    const text = (data.message?.content || data.response || '').trim();
+    if (!text) {
+      return { ok: false, text: '', model: cleanModel, error: 'Empty local response' };
+    }
+    return { ok: true, text, model: `ollama/${cleanModel}` };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      text: '',
+      model: cleanModel,
+      error: err instanceof Error ? err.message : 'Local Ollama error',
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}

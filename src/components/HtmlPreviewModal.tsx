@@ -409,33 +409,66 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
             }`}
           >
             {deviceView === 'emulator' ? (
-              <div className="mx-auto flex w-full max-w-[410px] flex-col overflow-hidden rounded-[38px] border-[6px] border-slate-900 bg-slate-950 shadow-[0_24px_64px_rgba(0,245,255,0.22)] ring-2 ring-cyan-400/35 will-change-transform transform-gpu">
-                {/* Virtual Android Hardware Top Bezel + Status Bar */}
-                <div className="flex items-center justify-between bg-slate-950 px-5 pt-2.5 pb-1.5 text-[10px] font-semibold text-slate-200">
-                  <span className="font-mono">{emulatorTime}</span>
-                  <div className="flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-full bg-slate-800 ring-1 ring-slate-700" />
-                    <span className="h-1.5 w-8 rounded-full bg-slate-800" />
+              <div
+                className={`mx-auto flex w-full flex-col overflow-hidden bg-slate-950 will-change-transform transform-gpu ${
+                  fullscreen
+                    ? 'h-[calc(100dvh-76px)] max-w-none rounded-2xl border border-cyan-500/35 shadow-[0_0_40px_rgba(0,245,255,0.14)]'
+                    : 'max-w-[440px] rounded-[36px] border-[5px] border-slate-900 shadow-[0_24px_64px_rgba(0,245,255,0.22)] ring-2 ring-cyan-400/35'
+                }`}
+              >
+                {/* Prominent VMOS / Full-Screen Android Top Exit Bar */}
+                <div className="flex items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-900/95 px-3 py-2">
+                  <button
+                    type="button"
+                    onClick={() => setDeviceView('desktop')}
+                    aria-label="Exit Virtual Phone Preview"
+                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-xl bg-cyan-500/20 px-2.5 text-xs font-bold text-cyan-200 ring-1 ring-cyan-400/40 transition hover:bg-cyan-500/30 active:scale-95"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                    <span>Exit VMOS</span>
+                  </button>
+                  <div className="flex items-center gap-2 font-mono text-[10px] font-semibold text-slate-300">
+                    <span>{emulatorTime}</span>
+                    <span className="hidden text-slate-600 sm:inline">·</span>
+                    <span className="hidden truncate sm:inline">Android Native Full-Screen</span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-cyan-300">
-                    <span className="font-mono text-[9px]">5G · GPU</span>
-                    <Wifi className="h-3 w-3" />
-                    <BatteryCharging className="h-3.5 w-3.5 text-emerald-400" />
+                  <div className="flex items-center gap-1.5">
+                    <span className="hidden items-center gap-1 font-mono text-[9px] text-cyan-300 sm:inline-flex">
+                      5G <Wifi className="h-3 w-3" />
+                      <BatteryCharging className="h-3.5 w-3.5 text-emerald-400" />
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setFullscreen((f) => !f)}
+                      title={fullscreen ? 'Compact Phone Frame' : 'Expand Full-Screen Android'}
+                      className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-slate-200 transition hover:bg-white/20"
+                    >
+                      {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      aria-label="Close Preview"
+                      title="Close Preview"
+                      className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-500/15 text-rose-300 ring-1 ring-rose-400/30 transition hover:bg-rose-500/25 active:scale-95"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
                   </div>
                 </div>
-                {/* Hardware-Accelerated Screen Viewport */}
+                {/* Hardware-Accelerated Full-Screen Viewport */}
                 <iframe
                   key={`${frameKey}-${renderMode}-emu`}
-                  title="Android Virtual Phone Emulator"
+                  title="Android Native Full-Screen Preview"
                   src={renderMode === 'blob' && blobUrl ? blobUrl : undefined}
                   srcDoc={renderMode === 'srcdoc' ? safeSrcDoc : undefined}
                   sandbox="allow-scripts allow-forms allow-modals allow-pointer-lock allow-same-origin"
                   allow="accelerometer; gyroscope; fullscreen; autoplay; gamepad"
-                  className={`w-full bg-white will-change-transform transform-gpu ${
-                    fullscreen ? 'h-[76dvh]' : 'h-[50vh]'
+                  className={`w-full flex-1 bg-white will-change-transform transform-gpu ${
+                    fullscreen ? 'min-h-0' : 'h-[58vh]'
                   }`}
                 />
-                {/* Virtual Android System Navigation Bar */}
+                {/* Native Android System Navigation Dock */}
                 <div className="flex items-center justify-around border-t border-slate-800 bg-slate-950 px-6 py-2 text-slate-300">
                   <button
                     type="button"

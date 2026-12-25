@@ -24,6 +24,7 @@ import {
 } from '../lib/automation';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { TermuxFanModePanel } from './TermuxFanModePanel';
+import { queryLocalOllamaChat } from '../lib/ollamaAuto';
 
 interface LinuxAiViewProps {
   canAccess: boolean;
@@ -228,9 +229,68 @@ export const LinuxAiView: React.FC<LinuxAiViewProps> = ({
       setAssistantLoading(true);
     }
 
+    const buildOfflineTermuxGuide = (q: string): string => {
+      const low = q.toLowerCase();
+      if (/pkg\s+update|upgrade/.test(low)) {
+        return `### Offline Termux Quick Fix\n\`\`\`bash\npkg update -y && pkg upgrade -y\n\`\`\``;
+      }
+      if (/eacces|permission denied/.test(low)) {
+        return `### Fix npm EACCES (Offline)\n\`\`\`bash\nmkdir -p ~/.npm-global\nnpm config set prefix '~/.npm-global'\nexport PATH=~/.npm-global/bin:$PATH\n\`\`\``;
+      }
+      if (/ssh/.test(low)) {
+        return `### Termux SSH Server (Offline)\n\`\`\`bash\npkg install openssh -y\npasswd\nsshd\n# Default port: 8022\n\`\`\``;
+      }
+      if (/ollama|tinyllama|gguf|local llm/.test(low)) {
+        return `### Local Model Quick Start (Offline)\n\`\`\`bash\nollama serve\nollama run llama3.2\n\`\`\`\nExternal GGUF path: \`/storage/emulated/0/BNX_AI/models/tinyllama-1.1b-Q4_K_M.gguf\``;
+      }
+      return `### Offline Local Termux/Linux Mode\nইন্টারনেট ছাড়াই আপনার ডিভাইসে Ollama (\`127.0.0.1:11434\`) চালু থাকলে সরাসরি উত্তর পাবেন।\n\`\`\`bash\n# Quick command check\npwd && ls -la\n\`\`\``;
+    };
+
     try {
+      // Zero-latency offline shortcut: route straight to local loopback Ollama before touching cloud
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const localRes = await queryLocalOllamaChat(
+          prompt,
+          'You are an instant offline Termux and Linux automation bot. Return runnable bash commands concisely.'
+        );
+        setTargetMessages((prev) =>
+          prev.map((m) =>
+            m.id === streamMsgId
+              ? {
+                  ...m,
+                  content: localRes.ok ? localRes.text : buildOfflineTermuxGuide(prompt),
+                  model: localRes.ok ? localRes.model : 'OFFLINE-LOCAL',
+                  ms: Math.max(1, Math.round(performance.now() - reqStarted)),
+                  error: false,
+                }
+              : m
+          )
+        );
+        return;
+      }
+
       const idToken = await getCurrentIdToken();
       if (!idToken) {
+        const localRes = await queryLocalOllamaChat(
+          prompt,
+          'You are an instant offline Termux and Linux automation bot. Return runnable bash commands concisely.'
+        );
+        if (localRes.ok) {
+          setTargetMessages((prev) =>
+            prev.map((m) =>
+              m.id === streamMsgId
+                ? {
+                    ...m,
+                    content: localRes.text,
+                    model: localRes.model,
+                    ms: Math.max(1, Math.round(performance.now() - reqStarted)),
+                    error: false,
+                  }
+                : m
+            )
+          );
+          return;
+        }
         throw new Error('ভেরিফায়েড Google সেশন টোকেন পাওয়া যায়নি। পুনরায় লগইন করুন।');
       }
 

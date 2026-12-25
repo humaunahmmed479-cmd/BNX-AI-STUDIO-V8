@@ -37,6 +37,24 @@ object BnxSecurityGuard {
     external fun verifyIntegrityNative(expectedPackage: String): Boolean
     external fun getObfuscatedStudioMarkerNative(): String
 
+    private const val GUARD_XOR_KEY = 0x5A
+
+    private fun decodeToken(encoded: IntArray): String {
+        return String(CharArray(encoded.size) { i -> (encoded[i] xor GUARD_XOR_KEY).toChar() })
+    }
+
+    // XOR-obfuscated "com.bnx.aistudio", "com.bnx.aistudio.debug", "BNX_STUDIO"
+    private val RELEASE_PKG_BYTES = intArrayOf(
+        0x39, 0x35, 0x37, 0x74, 0x38, 0x34, 0x22, 0x74, 0x3b, 0x33, 0x29, 0x2e, 0x2f, 0x3e, 0x33, 0x35
+    )
+    private val DEBUG_PKG_BYTES = intArrayOf(
+        0x39, 0x35, 0x37, 0x74, 0x38, 0x34, 0x22, 0x74, 0x3b, 0x33, 0x29, 0x2e, 0x2f, 0x3e, 0x33, 0x35,
+        0x74, 0x3e, 0x3f, 0x38, 0x2f, 0x3d
+    )
+    private val MARKER_BYTES = intArrayOf(
+        0x18, 0x14, 0x02, 0x05, 0x09, 0x0e, 0x0f, 0x1e, 0x13, 0x15
+    )
+
     fun runRaspAudit(context: Context): SecurityAuditReport {
         val reasons = mutableListOf<String>()
 
@@ -49,16 +67,18 @@ object BnxSecurityGuard {
         val packageValid = if (nativeLoaded) {
             runCatching { verifyIntegrityNative(context.packageName) }.getOrDefault(true)
         } else {
-            context.packageName == "com.bnx.aistudio" || context.packageName == "com.bnx.aistudio.debug"
+            val expectedRelease = decodeToken(RELEASE_PKG_BYTES)
+            val expectedDebug = decodeToken(DEBUG_PKG_BYTES)
+            context.packageName == expectedRelease || context.packageName == expectedDebug
         }
         if (!packageValid) {
             reasons.add("Package identity mismatch detected.")
         }
 
         val marker = if (nativeLoaded) {
-            runCatching { getObfuscatedStudioMarkerNative() }.getOrDefault("BNX_STUDIO")
+            runCatching { getObfuscatedStudioMarkerNative() }.getOrDefault(decodeToken(MARKER_BYTES))
         } else {
-            "BNX_STUDIO"
+            decodeToken(MARKER_BYTES)
         }
 
         val debuggerAttached = Debug.isDebuggerConnected() ||

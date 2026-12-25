@@ -580,4 +580,6 @@ export interface StudioState {
   otaUpdate?: OtaUpdateConfig;
   sycophancyEnabled?: boolean;
   contentFilterEnabled?: boolean;
+  modelLocked?: boolean;
+  masterAgentMode?: boolean;
 }

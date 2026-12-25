@@ -4,11 +4,14 @@ import {
   ArrowLeft,
   Bell,
   Bot,
+  CheckCircle2,
   Copy,
   Cpu,
   Crown,
+  ExternalLink,
   FolderGit2,
   Globe,
+  HardDrive,
   ImagePlus,
   KeyRound,
   Layers,
@@ -20,6 +23,7 @@ import {
   Palette,
   Play,
   Plus,
+  RefreshCw,
   Settings,
   Shield,
   Sparkles,
@@ -42,7 +46,11 @@ import type {
   VoiceGender,
   VoiceLanguage,
 } from '../types';
-import { PAID_NEXT_LEVEL_MODELS, SUPER_FAST_MODELS } from '../lib/modelCatalog';
+import {
+  DEDICATED_AGENT_BOT_MODELS,
+  PAID_NEXT_LEVEL_MODELS,
+  SUPER_FAST_MODELS,
+} from '../lib/modelCatalog';
 import {
   BAR_ACCENTS,
   BG_THEMES,
@@ -78,6 +86,12 @@ import {
 } from '../lib/security';
 import { ProcessingCoreOrb } from './ProcessingCoreOrb';
 import {
+  CORE_MODULE_FOLDERS,
+  CORE_ZIP_FILENAME,
+  downloadAndImportCoreZipFromDrive,
+  type CoreImportResult,
+} from '../lib/googleDriveCore';
+import {
   SupportHeadsetIcon,
   TelegramVectorIcon,
   TikTokVectorIcon,
@@ -90,6 +104,7 @@ interface SettingsSheetProps {
   isPro: boolean;
   isProActive: boolean;
   developerToken: string;
+  onSetDeveloperToken?: (token: string) => void;
   hasSecurityPin: boolean;
   lockOnStart?: boolean;
   visibility?: StudioVisibilityConfig;
@@ -169,6 +184,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   isPro,
   isProActive,
   developerToken,
+  onSetDeveloperToken,
   hasSecurityPin,
   lockOnStart = true,
   visibility = DEFAULT_VISIBILITY_CONFIG,
@@ -264,6 +280,92 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   const [otpCodeInput, setOtpCodeInput] = useState('');
   const [otpDeliveryInfo, setOtpDeliveryInfo] = useState('');
   const [devLockBusy, setDevLockBusy] = useState(false);
+  const [ghTokenDraft, setGhTokenDraft] = useState(developerToken || '');
+  const [driveImporting, setDriveImporting] = useState(false);
+  const [driveProgress, setDriveProgress] = useState('');
+  const [driveResult, setDriveResult] = useState<CoreImportResult | null>(null);
+  const [driveError, setDriveError] = useState('');
+  const [ggufStatus, setGgufStatus] = useState<{
+    found: boolean;
+    modelPath: string;
+    fileName: string;
+    sizeMb: number;
+    allFilesAccess: boolean;
+    candidatePaths: string[];
+  }>({
+    found: false,
+    modelPath: '',
+    fileName: 'tinyllama-1.1b-Q4_K_M.gguf',
+    sizeMb: 0,
+    allFilesAccess: false,
+    candidatePaths: [
+      '/storage/emulated/0/BNX_AI/models/tinyllama-1.1b-Q4_K_M.gguf',
+      '<appExternalFilesDir>/tinyllama-1.1b-Q4_K_M.gguf',
+    ],
+  });
+
+  useEffect(() => {
+    setGhTokenDraft(developerToken || '');
+  }, [developerToken]);
+
+  const refreshGgufStatus = () => {
+    try {
+      const bridge = getNativeAutomationBridge();
+      if (!bridge?.getLocalGgufStatus) return;
+      const parsed = JSON.parse(bridge.getLocalGgufStatus()) as Partial<typeof ggufStatus>;
+      setGgufStatus({
+        found: Boolean(parsed.found),
+        modelPath: typeof parsed.modelPath === 'string' ? parsed.modelPath : '',
+        fileName: typeof parsed.fileName === 'string' ? parsed.fileName : 'tinyllama-1.1b-Q4_K_M.gguf',
+        sizeMb: typeof parsed.sizeMb === 'number' ? parsed.sizeMb : 0,
+        allFilesAccess: Boolean(parsed.allFilesAccess),
+        candidatePaths:
+          Array.isArray(parsed.candidatePaths) && parsed.candidatePaths.length > 0
+            ? parsed.candidatePaths
+            : [
+                '/storage/emulated/0/BNX_AI/models/tinyllama-1.1b-Q4_K_M.gguf',
+                '<appExternalFilesDir>/tinyllama-1.1b-Q4_K_M.gguf',
+              ],
+      });
+    } catch {
+      // ignore invalid bridge payload
+    }
+  };
+
+  useEffect(() => {
+    refreshGgufStatus();
+    const onGgufSelected = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ ok?: boolean; path?: string; error?: string }>).detail;
+      refreshGgufStatus();
+      if (detail?.ok) {
+        onToast(`GGUF model copied to ${detail.path || 'external storage'}`);
+      } else if (detail?.error) {
+        onToast(detail.error);
+      }
+    };
+    window.addEventListener('bnx-gguf-selected', onGgufSelected);
+    return () => window.removeEventListener('bnx-gguf-selected', onGgufSelected);
+  }, []);
+
+  const handleImportCoreFromDrive = async () => {
+    if (driveImporting) return;
+    setDriveImporting(true);
+    setDriveError('');
+    setDriveResult(null);
+    setDriveProgress('Google Drive-এ সংযুক্ত হচ্ছে…');
+    try {
+      const result = await downloadAndImportCoreZipFromDrive((msg) => setDriveProgress(msg));
+      setDriveResult(result);
+      setDriveProgress('');
+      onToast(`${result.totalFilesImported}টি রিয়েল সোর্স ফাইল ইমপোর্ট সম্পন্ন হয়েছে।`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Google Drive ইমপোর্ট ব্যর্থ হয়েছে।';
+      setDriveError(msg);
+      setDriveProgress('');
+    } finally {
+      setDriveImporting(false);
+    }
+  };
 
   useEffect(() => {
     setRecPhoneInput(user.recoveryPhone || '');
@@ -545,6 +647,47 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                       </div>
                     )}
 
+                    {/* Dedicated Agent Bot (Separate from LangChain / CrewAI routers) */}
+                    <div className="space-y-1.5 border-t border-slate-200 pt-2 dark:border-slate-800">
+                      <div className="flex items-center justify-between px-1">
+                        <span className="flex items-center gap-1 text-[10px] font-extrabold tracking-wider text-emerald-600 uppercase dark:text-emerald-400">
+                          <Bot className="h-3 w-3" /> Agent Bot (Autonomous)
+                        </span>
+                        <span className="font-mono text-[9px] text-slate-400">Standalone</span>
+                      </div>
+                      <div className="space-y-1">
+                        {DEDICATED_AGENT_BOT_MODELS.map((m) => {
+                          const active = selectedModel === m.id;
+                          return (
+                            <button
+                              key={`gear-agent-${m.id}`}
+                              type="button"
+                              onClick={() => {
+                                onSetSelectedModel(m.id);
+                                setCustomModelInput(m.id);
+                                onToast(`Locked Agent Bot: ${m.label}`);
+                              }}
+                              className={`flex min-h-[38px] w-full items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-left text-xs transition ${
+                                active
+                                  ? 'border-emerald-500 bg-emerald-500/12 font-bold text-emerald-700 dark:text-emerald-300'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-400 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate font-semibold">{m.label}</div>
+                                <div className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                                  {m.providerLabel} · Dedicated
+                                </div>
+                              </div>
+                              <span className="shrink-0 font-mono text-[10px] uppercase">
+                                {active ? 'Locked' : 'Use'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     {/* Paid / Next-Level Models (below existing list) */}
                     <div className="space-y-1.5 border-t border-slate-200 pt-2 dark:border-slate-800">
                       <div className="flex items-center justify-between px-1">
@@ -762,6 +905,248 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               </div>
             )}
           </div>
+
+          {/* Always-Visible GitHub Token Card (Available for ALL Users, not Admin-locked) */}
+          <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/85">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-cyan-500" />
+                <div>
+                  <h3 className="font-display text-sm font-bold">GitHub Token</h3>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Session memory only — repo, workflow স্কোপ দিয়ে নিজের টোকেন তৈরি ও সংযুক্ত করুন
+                  </p>
+                </div>
+              </div>
+              <a
+                href="https://github.com/settings/tokens/new?description=BNX-AI-STUDIO&scopes=repo,workflow"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-slate-900 px-3 text-xs font-bold text-white transition hover:bg-slate-700 dark:bg-cyan-600 dark:hover:bg-cyan-500"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>Generate GitHub Token</span>
+              </a>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="password"
+                value={ghTokenDraft}
+                onChange={(e) => setGhTokenDraft(e.target.value)}
+                placeholder="ghp_... (paste your personal GitHub token)"
+                autoComplete="off"
+                spellCheck={false}
+                className="min-h-[38px] flex-1 min-w-[200px] rounded-xl border border-slate-200 bg-slate-50 px-3 font-mono text-xs text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const clean = ghTokenDraft.trim();
+                  if (!clean) {
+                    onToast('একটি বৈধ GitHub Token দিন।');
+                    return;
+                  }
+                  onSetDeveloperToken?.(clean);
+                  onToast('GitHub Token বর্তমান সেশনে সংযুক্ত হয়েছে।');
+                }}
+                className="min-h-[38px] rounded-xl bg-cyan-600 px-3.5 text-xs font-bold text-white hover:bg-cyan-500"
+              >
+                Attach
+              </button>
+              {developerToken && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGhTokenDraft('');
+                    onSetDeveloperToken?.('');
+                    onToast('GitHub Token সেশন থেকে মুছে ফেলা হয়েছে।');
+                  }}
+                  className="min-h-[38px] rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-bold text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            {developerToken && (
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>GitHub Token active in this session</span>
+              </div>
+            )}
+          </div>
+
+          {/* Offline Local LLM (.gguf) External Storage Loader — NEVER bundled inside APK assets */}
+          <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/85">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <HardDrive className="h-4 w-4 text-emerald-500" />
+                <div>
+                  <h3 className="font-display text-sm font-bold">
+                    Offline Local LLM (.gguf) Storage Loader
+                  </h3>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                    tinyllama-1.1b-Q4_K_M.gguf (~668 MB) APK assets-এর বাইরে External Storage থেকে লোড হয়
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-bold ${
+                  ggufStatus.found
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                }`}
+              >
+                {ggufStatus.found ? `Detected · ${ggufStatus.sizeMb} MB` : 'Not in APK assets'}
+              </span>
+            </div>
+
+            <div className="space-y-1 rounded-xl border border-slate-200 bg-slate-50 p-2.5 font-mono text-[10px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300">
+              {ggufStatus.found ? (
+                <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{ggufStatus.modelPath}</span>
+                </div>
+              ) : (
+                ggufStatus.candidatePaths.map((p) => (
+                  <div key={p} className="flex items-center justify-between gap-2">
+                    <span className="truncate">{p}</span>
+                    {p.startsWith('/storage/') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(p).catch(() => {});
+                          onToast('Model path copied');
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-300 px-1.5 py-0.5 text-[9px] font-bold hover:border-cyan-500 dark:border-slate-700"
+                      >
+                        <Copy className="h-2.5 w-2.5" />
+                        Copy
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const bridge = getNativeAutomationBridge();
+                  if (bridge?.openGgufFilePicker) {
+                    bridge.openGgufFilePicker();
+                  } else {
+                    onToast('ফাইল পিকার Android APK-তে সক্রিয় হয়।');
+                  }
+                }}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-500"
+              >
+                <HardDrive className="h-3.5 w-3.5" />
+                Pick .gguf File
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const bridge = getNativeAutomationBridge();
+                  if (bridge?.requestAllFilesAccess) {
+                    bridge.requestAllFilesAccess();
+                  } else {
+                    onToast('All Files Access পারমিশন Android 11+ APK-তে পাওয়া যায়।');
+                  }
+                }}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-xs font-bold text-slate-700 hover:border-cyan-500 dark:border-slate-700 dark:text-slate-200"
+              >
+                <Shield className="h-3.5 w-3.5" />
+                {ggufStatus.allFilesAccess ? 'All Files Access Granted' : 'All Files Access'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  refreshGgufStatus();
+                  onToast('External storage model status refreshed');
+                }}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-xs font-semibold text-slate-600 hover:border-cyan-500 dark:border-slate-700 dark:text-slate-300"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Scan
+              </button>
+            </div>
+          </div>
+
+          {/* Real Google Drive Archive Importer (`BNX-AI-STUDIO-core.zip`) */}
+          {isAdmin && (
+            <div className="space-y-2.5 rounded-2xl border border-indigo-500/35 bg-white p-4 shadow-sm dark:bg-slate-900/85">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FolderGit2 className="h-4 w-4 text-indigo-500" />
+                  <div>
+                    <h3 className="font-display text-sm font-bold">
+                      Google Drive Core Importer ({CORE_ZIP_FILENAME})
+                    </h3>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      কোনো ডামি কোড ছাড়া শুধু আপনার Drive-এর ৮টি সোর্স ফোল্ডার ইমপোর্ট করে (README, test ও .gguf বাদ দিয়ে)
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={driveImporting}
+                  onClick={() => void handleImportCoreFromDrive()}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 text-xs font-bold text-white hover:bg-indigo-500 disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${driveImporting ? 'animate-spin' : ''}`} />
+                  {driveImporting ? 'Importing…' : `Connect & Import`}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1">
+                {CORE_MODULE_FOLDERS.map((folder) => (
+                  <span
+                    key={folder}
+                    className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                  >
+                    {folder}
+                    {driveResult?.modules[folder] ? ` (${driveResult.modules[folder]})` : ''}
+                  </span>
+                ))}
+              </div>
+
+              {driveProgress && (
+                <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-xs text-cyan-700 dark:text-cyan-300">
+                  {driveProgress}
+                </div>
+              )}
+
+              {driveError && (
+                <div className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{driveError}</span>
+                </div>
+              )}
+
+              {driveResult && (
+                <div className="space-y-1 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
+                  <div className="flex items-center gap-1.5 font-bold">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>
+                      Imported {driveResult.totalFilesImported} real files · Skipped{' '}
+                      {driveResult.skippedDocsAndTests} docs/tests
+                    </span>
+                  </div>
+                  {driveResult.stagedDir && (
+                    <div className="font-mono text-[10px] opacity-85">
+                      Staged at: {driveResult.stagedDir}
+                    </div>
+                  )}
+                  {driveResult.skippedGgufFiles.length > 0 && (
+                    <div className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                      Safely excluded .gguf from APK: {driveResult.skippedGgufFiles.join(', ')}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Unhidden Pro Workspace: Support Hub, Developer Option, GitHub Sync & Mailbox */}
           {(isAdmin ||

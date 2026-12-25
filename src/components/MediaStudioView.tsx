@@ -36,6 +36,7 @@ interface MediaStudioViewProps {
   watermark: WatermarkSettings;
   canPhoto?: boolean;
   canVideo?: boolean;
+  filterEnabled?: boolean;
   voiceGender?: VoiceGender;
   imageModel?: string;
   ttsModel?: string;
@@ -96,6 +97,7 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
   watermark,
   canPhoto = true,
   canVideo = true,
+  filterEnabled = true,
   voiceGender = 'female',
   imageModel = 'gemini-3.1-flash-lite-image',
   ttsModel = 'gemini-3.8-flash-lite-tts',
@@ -297,6 +299,7 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
           prompt: clean,
           aspectRatio: aiAspectRatio,
           model: imageModel,
+          filterEnabled,
           referenceImageBase64: photoSrc.startsWith('data:image/') ? photoSrc : undefined,
         }),
       });
@@ -367,7 +370,7 @@ export const MediaStudioView: React.FC<MediaStudioViewProps> = ({
       const res = await fetch('/api/ai/video-route', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: clean }),
+        body: JSON.stringify({ prompt: clean, filterEnabled }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);

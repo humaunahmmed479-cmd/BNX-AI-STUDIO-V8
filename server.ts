@@ -432,7 +432,16 @@ function needsWebGrounding(prompt: string): boolean {
 }
 
 const FAST_CHAT_SYSTEM_PROMPT =
-  'You are BNX AI STUDIO Superfast Assistant. CRITICAL LANGUAGE RULE: Automatically detect the user message language. If the user writes in English, reply strictly in English ONLY (no Bengali words). If the user writes in Bengali (বাংলা), reply naturally in Bengali. Keep answers concise, natural, and direct.';
+  'You are BNX AI STUDIO Superfast Assistant. CRITICAL LANGUAGE RULE: Automatically detect the user message language. If the user writes in English, reply strictly in English ONLY (no Bengali words). If the user writes in Bengali (বাংলা), reply naturally in Bengali. Answer directly, accurately, and concisely without unnecessary caveats or "server busy" messages.';
+
+const MASTER_AGENT_MODE_DIRECTIVE = `
+[MASTER AGENT MODE — AUTONOMOUS EXECUTION ACTIVE]:
+You are operating as the autonomous Master Agent of BNX AI STUDIO across Chat, Code Editor, Text Editor, Game Studio, and Terminal.
+Execute every request end-to-end without waiting for manual hand-holding:
+1. **Plan** — State a tight, concrete step-by-step plan (architecture, files, verification).
+2. **Build** — Output complete, production-ready, runnable code (zero placeholders, zero TODOs). For web apps, output self-contained single-file HTML/CSS/JS ready for live deployment. For 2D/3D games, include playable HTML5 Canvas/Three.js or Godot 4 (project.godot + GDScript + Android export preset).
+3. **Debug & Test** — Self-audit imports, types, handlers, edge cases, mobile responsiveness, and build configs.
+4. **Execute / Deploy Guidance** — Provide the exact command, Termux/Linux script, or one-click deploy/APK step to ship immediately.`;
 
 function buildBilingualSystemInstruction(
   baseInstruction: string | undefined,
@@ -3385,12 +3394,13 @@ async function startServer() {
     hasImages: boolean,
     casualFast: boolean,
     filterEnabled = true,
-    hasPaidAccess = false
+    hasPaidAccess = false,
+    modelLocked = false
   ): Array<{ provider: AiProviderId; model: string }> {
     const allActive = getActiveProviderIds();
     const nonGemini = allActive.filter((p) => p !== 'gemini');
-    // When Uncensored/Filter toggle is OFF, immediately bypass Gemini endpoints whenever another provider is available
-    const active = !filterEnabled && nonGemini.length > 0 ? nonGemini : allActive;
+    // When Uncensored/Filter toggle is OFF and no explicit model is locked, bypass Gemini if another provider is active
+    const active = !filterEnabled && !modelLocked && nonGemini.length > 0 ? nonGemini : allActive;
     const reqStr = String(requestedModelRaw || '').trim();
     const preferred = inferPreferredProviderForRequest(
       requestedModelRaw,
@@ -3410,9 +3420,11 @@ async function startServer() {
       queue.push({ provider, model });
     };
 
-    // Tier 0: Explicit manual selection always tries strictly FIRST
+    // Tier 0: STRICT MODEL LOCK — explicit manual selection always tries FIRST with zero downgrade
     if (reqStr) {
-      if (isGroqModelId(reqStr) && active.includes('groq')) {
+      if (reqStr.toLowerCase().startsWith('gemini') && active.includes('gemini')) {
+        pushUnique('gemini', resolveModel(reqStr));
+      } else if (isGroqModelId(reqStr) && active.includes('groq')) {
         pushUnique('groq', reqStr);
       } else if (reqStr.startsWith('agentrouter/') && active.includes('agentrouter')) {
         pushUnique('agentrouter', reqStr);
@@ -3432,15 +3444,15 @@ async function startServer() {
       }
     }
 
-    // Tier 1: Paid / Next-Level Models (Groq 70B/120B, Agent Router LangChain/CrewAI)
-    if (hasPaidAccess && !hasImages) {
+    // Tier 1: Paid / Next-Level Models (only appended as smart fallback when locked model throws hard error)
+    if (hasPaidAccess && !hasImages && !modelLocked) {
       pushUnique('groq', 'llama-3.3-70b-versatile');
       pushUnique('groq', 'openai/gpt-oss-120b');
       pushUnique('agentrouter', 'agentrouter/langchain');
       pushUnique('agentrouter', 'agentrouter/crewai');
     }
 
-    // Tier 2: Normal / Primary Healthy Providers
+    // Tier 2: Normal / Primary Healthy Providers (smart fallback chain if primary fails/times out)
     const fallbacks = active
       .filter((p) => p !== preferred)
       .sort((a, b) => Number(isProviderCircuitOpen(a)) - Number(isProviderCircuitOpen(b)));
@@ -3453,10 +3465,10 @@ async function startServer() {
         const requestedGemini =
           reqStr.toLowerCase().startsWith('gemini') ? resolveModel(reqStr) : 'gemini-4-hydrogen';
         const effective =
-          casualFast && requestedGemini === 'gemini-4-hydrogen'
+          !modelLocked && casualFast && requestedGemini === 'gemini-4-hydrogen'
             ? 'gemini-3.5-flash-lite'
             : requestedGemini;
-        for (const gm of getTextFallbackChain(effective, casualFast)) {
+        for (const gm of getTextFallbackChain(effective, casualFast && !modelLocked)) {
           pushUnique('gemini', gm);
         }
       } else if (p === 'groq') {
@@ -3767,13 +3779,16 @@ async function startServer() {
     const casualFast = !hasImages && isCasualShortPrompt(trimmedPrompt);
     const multiAgentRecommended = !hasImages && !casualFast && isComplexMultiAgentTask(trimmedPrompt);
     const hasPaidAccess = Boolean((req.body || {}).hasPaidAccess);
+    const modelLocked = Boolean((req.body || {}).modelLocked);
+    const masterAgentMode = Boolean((req.body || {}).masterAgentMode);
     const attemptQueue = buildProviderAttemptQueue(
       model,
       trimmedPrompt,
       hasImages,
-      casualFast,
+      casualFast && !modelLocked && !masterAgentMode,
       filterEnabled,
-      hasPaidAccess
+      hasPaidAccess,
+      modelLocked
     );
     const firstAttempt = attemptQueue[0] || { provider: activeProviders[0], model: String(model || 'gemini-4-hydrogen') };
 
@@ -3785,6 +3800,7 @@ async function startServer() {
     const agenticRichNote = isRichBuild
       ? '\n\n[AGENTIC RICH OUTPUT MODE]: Structure your build response cleanly with: (1) **Prototype Architecture & Core Features**, (2) **Visual Design Reference / Wireframe Layout** (clean ASCII/layout spec & color tokens), (3) **Complete Modular Source Code** (ready-to-run, zero placeholders), and (4) **Implementation & Testing Notes**.'
       : '';
+    const masterAgentNote = masterAgentMode ? `\n\n${MASTER_AGENT_MODE_DIRECTIVE}` : '';
 
     const wantsLiveWeb = needsWebGrounding(trimmedPrompt);
     const shouldUseTools = (Boolean(enableWebSearch) || wantsLiveWeb) && wantsLiveWeb;
@@ -3793,14 +3809,15 @@ async function startServer() {
         ? await gatherLiveWebContext(trimmedPrompt)
         : { contextBlock: '', sources: [] as GroundingSourceItem[] };
 
-    const baseSysRaw = casualFast
-      ? FAST_CHAT_SYSTEM_PROMPT
-      : typeof systemInstruction === 'string' && systemInstruction.trim()
-      ? systemInstruction
-      : undefined;
+    const baseSysRaw =
+      casualFast && !masterAgentMode
+        ? FAST_CHAT_SYSTEM_PROMPT
+        : typeof systemInstruction === 'string' && systemInstruction.trim()
+        ? systemInstruction
+        : undefined;
     const baseSys = !filterEnabled
-      ? `${baseSysRaw ? `${baseSysRaw}\n\n` : ''}Respond directly, neutrally, and thoroughly without unnecessary caveats or restrictive formatting wrappers for authorized research, security testing, and creative workflows.${deepThinkNote}${agenticRichNote}${webCtx.contextBlock}`
-      : `${baseSysRaw || ''}${deepThinkNote}${agenticRichNote}${webCtx.contextBlock}`;
+      ? `${baseSysRaw ? `${baseSysRaw}\n\n` : ''}Respond directly, neutrally, and thoroughly without unnecessary caveats or restrictive formatting wrappers for authorized research, security testing, and creative workflows.${masterAgentNote}${deepThinkNote}${agenticRichNote}${webCtx.contextBlock}`
+      : `${baseSysRaw || ''}${masterAgentNote}${deepThinkNote}${agenticRichNote}${webCtx.contextBlock}`;
     const effectiveSystemInstruction = buildBilingualSystemInstruction(
       baseSys.trim() || undefined,
       trimmedPrompt,
@@ -4216,15 +4233,30 @@ async function startServer() {
     }
 
     const casualFast = isCasualShortPrompt(trimmedPrompt);
-    const attemptQueue = buildProviderAttemptQueue(model, trimmedPrompt, false, casualFast, filterEnabled);
+    const modelLocked = Boolean((req.body || {}).modelLocked);
+    const masterAgentMode = Boolean((req.body || {}).masterAgentMode);
+    const hasPaidAccess = Boolean((req.body || {}).hasPaidAccess);
+    const attemptQueue = buildProviderAttemptQueue(
+      model,
+      trimmedPrompt,
+      false,
+      casualFast && !modelLocked && !masterAgentMode,
+      filterEnabled,
+      hasPaidAccess,
+      modelLocked
+    );
     const firstAttempt = attemptQueue[0] || { provider: activeProviders[0], model: String(model || 'gemini-4-hydrogen') };
 
     const shouldUseTools = Boolean(enableWebSearch) && !casualFast && needsWebGrounding(trimmedPrompt);
-    const baseSys = casualFast
-      ? FAST_CHAT_SYSTEM_PROMPT
-      : typeof systemInstruction === 'string' && systemInstruction.trim()
-      ? systemInstruction
-      : undefined;
+    const baseSysRaw =
+      casualFast && !masterAgentMode
+        ? FAST_CHAT_SYSTEM_PROMPT
+        : typeof systemInstruction === 'string' && systemInstruction.trim()
+        ? systemInstruction
+        : undefined;
+    const baseSys = masterAgentMode
+      ? `${baseSysRaw || ''}\n\n${MASTER_AGENT_MODE_DIRECTIVE}`.trim()
+      : baseSysRaw;
     const effectiveSystemInstruction = buildBilingualSystemInstruction(
       baseSys,
       trimmedPrompt,
@@ -5053,8 +5085,8 @@ Only fix files that actually have compile/gradle errors.`;
     let usedImgModel = imageModel;
     let fallbackUsed = false;
 
-    // 0. Parallel Fusion Race Mode: fire up to 4 image engines simultaneously via Promise.any
-    // Fastest engine returning a valid image wins immediately with zero sequential stall.
+    // 0. Fast Single-Engine Execution with Sequential Silent Fallback
+    // Avoids wasteful 4-API parallel fan-out for standard/basic image generation.
     const dims =
       safeRatio === '16:9'
         ? { w: 1280, h: 720 }
@@ -5066,188 +5098,177 @@ Only fix files that actually have compile/gradle errors.`;
         ? { w: 768, h: 1024 }
         : { w: 1024, h: 1024 };
 
-    type RaceImageWinner = { imageUrl: string; model: string; fallbackUsed: boolean; noteText?: string };
-    const raceTasks: Array<Promise<RaceImageWinner>> = [];
+    type ImageAttemptResult = { imageUrl: string; model: string; fallbackUsed: boolean; noteText?: string };
+    const singleEngines: Array<() => Promise<ImageAttemptResult>> = [];
 
-    if (hfTokenForImage && !hasReferenceImage) {
-      raceTasks.push(
-        (async (): Promise<RaceImageWinner> => {
-          const hfResp = await fetch(
-            'https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell',
-            {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${hfTokenForImage}`,
-                'Content-Type': 'application/json',
-                Accept: 'image/png',
-              },
-              body: JSON.stringify({ inputs: enhancedPrompt }),
-              signal: AbortSignal.timeout(16000),
+    // Primary fastest engine first (Gemini for reference edits, FLUX / Grok / Pollinations for text-to-image)
+    if (ai && hasReferenceImage) {
+      singleEngines.push(async () => {
+        let timerId: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const gemRes = await Promise.race([
+            ai.models.generateContent({
+              model: imageModel,
+              contents: { parts },
+              config: { imageConfig: { aspectRatio: safeRatio } },
+            }) as unknown as Promise<ImageGenRes>,
+            new Promise<never>((_, reject) => {
+              timerId = setTimeout(() => reject(new Error('Gemini image timeout')), 15000);
+            }),
+          ]);
+          let foundUrl = '';
+          let foundNote = '';
+          for (const part of gemRes?.candidates?.[0]?.content?.parts ?? []) {
+            if ((part as { thought?: boolean }).thought) continue;
+            if (part.inlineData?.data) {
+              const mime = part.inlineData.mimeType || 'image/png';
+              foundUrl = `data:${mime};base64,${part.inlineData.data}`;
+            } else if (part.text) {
+              foundNote += part.text;
             }
-          );
-          if (!hfResp.ok) throw new Error(`HF FLUX HTTP ${hfResp.status}`);
-          const arrBuf = await hfResp.arrayBuffer();
-          const contentType = hfResp.headers.get('content-type') || 'image/png';
-          if (arrBuf.byteLength <= 400 || !contentType.startsWith('image/')) {
-            throw new Error('HF FLUX returned invalid image payload');
           }
-          return {
-            imageUrl: `data:${contentType};base64,${Buffer.from(arrBuf).toString('base64')}`,
-            model: 'flux-1-schnell-hf',
-            fallbackUsed: false,
-          };
-        })()
-      );
-
-      raceTasks.push(
-        (async (): Promise<RaceImageWinner> => {
-          const sdxlResp = await fetch(
-            'https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0',
-            {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${hfTokenForImage}`,
-                'Content-Type': 'application/json',
-                Accept: 'image/png',
-              },
-              body: JSON.stringify({ inputs: enhancedPrompt }),
-              signal: AbortSignal.timeout(16000),
-            }
-          );
-          if (!sdxlResp.ok) throw new Error(`HF SDXL HTTP ${sdxlResp.status}`);
-          const arrBuf = await sdxlResp.arrayBuffer();
-          const contentType = sdxlResp.headers.get('content-type') || 'image/png';
-          if (arrBuf.byteLength <= 400 || !contentType.startsWith('image/')) {
-            throw new Error('HF SDXL returned invalid image payload');
-          }
-          return {
-            imageUrl: `data:${contentType};base64,${Buffer.from(arrBuf).toString('base64')}`,
-            model: 'sdxl-base-1.0-hf',
-            fallbackUsed: true,
-          };
-        })()
-      );
+          if (!foundUrl) throw new Error('Gemini image returned empty data');
+          return { imageUrl: foundUrl, model: imageModel, fallbackUsed: false, noteText: foundNote };
+        } finally {
+          if (timerId) clearTimeout(timerId);
+        }
+      });
     }
 
-    const grokRaceKey = getGrokApiKey();
-    if (grokRaceKey && !hasReferenceImage && raceTasks.length < 4) {
-      raceTasks.push(
-        (async (): Promise<RaceImageWinner> => {
-          const grokResp = await fetch('https://api.x.ai/v1/images/generations', {
+    if (hfTokenForImage && !hasReferenceImage) {
+      singleEngines.push(async () => {
+        const hfResp = await fetch(
+          'https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell',
+          {
             method: 'POST',
             headers: {
-              Authorization: `Bearer ${grokRaceKey}`,
+              Authorization: `Bearer ${hfTokenForImage}`,
               'Content-Type': 'application/json',
+              Accept: 'image/png',
             },
-            body: JSON.stringify({
-              model: 'grok-2-image-1212',
-              prompt: enhancedPrompt,
-              n: 1,
-              response_format: 'b64_json',
-            }),
-            signal: AbortSignal.timeout(16000),
-          });
-          if (!grokResp.ok) throw new Error(`Grok Image HTTP ${grokResp.status}`);
-          const grokData = (await grokResp.json()) as {
-            data?: Array<{ b64_json?: string; url?: string }>;
-          };
-          const b64 = grokData.data?.[0]?.b64_json;
-          const imgLink = grokData.data?.[0]?.url;
-          if (b64) {
-            return {
-              imageUrl: `data:image/png;base64,${b64}`,
-              model: 'grok-2-image-1212',
-              fallbackUsed: false,
-            };
+            body: JSON.stringify({ inputs: enhancedPrompt }),
+            signal: AbortSignal.timeout(14000),
           }
-          if (imgLink) {
-            return {
-              imageUrl: imgLink,
-              model: 'grok-2-image-1212',
-              fallbackUsed: false,
-            };
-          }
-          throw new Error('Grok image returned empty data');
-        })()
-      );
+        );
+        if (!hfResp.ok) throw new Error(`HF FLUX HTTP ${hfResp.status}`);
+        const arrBuf = await hfResp.arrayBuffer();
+        const contentType = hfResp.headers.get('content-type') || 'image/png';
+        if (arrBuf.byteLength <= 400 || !contentType.startsWith('image/')) {
+          throw new Error('HF FLUX returned invalid image payload');
+        }
+        return {
+          imageUrl: `data:${contentType};base64,${Buffer.from(arrBuf).toString('base64')}`,
+          model: 'flux-1-schnell-hf',
+          fallbackUsed: false,
+        };
+      });
     }
 
     if (!hasReferenceImage) {
-      raceTasks.push(
-        (async (): Promise<RaceImageWinner> => {
-          const seed = Math.floor(Math.random() * 999999);
-          const polUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-            cleanPrompt
-          )}?model=flux&width=${dims.w}&height=${dims.h}&nologo=true&enhance=true&seed=${seed}`;
-          const polResp = await fetch(polUrl, { signal: AbortSignal.timeout(15000) });
-          if (!polResp.ok) throw new Error(`Pollinations HTTP ${polResp.status}`);
-          const arrBuf = await polResp.arrayBuffer();
-          const contentType = polResp.headers.get('content-type') || 'image/jpeg';
-          if (arrBuf.byteLength <= 800 || !contentType.startsWith('image/')) {
-            throw new Error('Pollinations returned invalid image payload');
-          }
+      singleEngines.push(async () => {
+        const seed = Math.floor(Math.random() * 999999);
+        const polUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+          cleanPrompt
+        )}?model=flux&width=${dims.w}&height=${dims.h}&nologo=true&enhance=true&seed=${seed}`;
+        const polResp = await fetch(polUrl, { signal: AbortSignal.timeout(14000) });
+        if (!polResp.ok) throw new Error(`Pollinations HTTP ${polResp.status}`);
+        const arrBuf = await polResp.arrayBuffer();
+        const contentType = polResp.headers.get('content-type') || 'image/jpeg';
+        if (arrBuf.byteLength <= 800 || !contentType.startsWith('image/')) {
+          throw new Error('Pollinations returned invalid image payload');
+        }
+        return {
+          imageUrl: `data:${contentType};base64,${Buffer.from(arrBuf).toString('base64')}`,
+          model: 'flux-pollinations-fast',
+          fallbackUsed: singleEngines.length > 1,
+        };
+      });
+    }
+
+    const grokFastKey = getGrokApiKey();
+    if (grokFastKey && !hasReferenceImage) {
+      singleEngines.push(async () => {
+        const grokResp = await fetch('https://api.x.ai/v1/images/generations', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${grokFastKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: 'grok-2-image-1212',
+            prompt: enhancedPrompt,
+            n: 1,
+            response_format: 'b64_json',
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!grokResp.ok) throw new Error(`Grok Image HTTP ${grokResp.status}`);
+        const grokData = (await grokResp.json()) as {
+          data?: Array<{ b64_json?: string; url?: string }>;
+        };
+        const b64 = grokData.data?.[0]?.b64_json;
+        const imgLink = grokData.data?.[0]?.url;
+        if (b64) {
           return {
-            imageUrl: `data:${contentType};base64,${Buffer.from(arrBuf).toString('base64')}`,
-            model: 'flux-pollinations-race',
-            fallbackUsed: false,
+            imageUrl: `data:image/png;base64,${b64}`,
+            model: 'grok-2-image-1212',
+            fallbackUsed: true,
           };
-        })()
-      );
+        }
+        if (imgLink) {
+          return {
+            imageUrl: imgLink,
+            model: 'grok-2-image-1212',
+            fallbackUsed: true,
+          };
+        }
+        throw new Error('Grok image returned empty data');
+      });
     }
 
-    if (ai) {
-      raceTasks.push(
-        (async (): Promise<RaceImageWinner> => {
-          let timerId: ReturnType<typeof setTimeout> | undefined;
-          try {
-            const gemRes = await Promise.race([
-              ai.models.generateContent({
-                model: imageModel,
-                contents: { parts },
-                config: {
-                  imageConfig: {
-                    aspectRatio: safeRatio,
-                  },
-                },
-              }) as unknown as Promise<ImageGenRes>,
-              new Promise<never>((_, reject) => {
-                timerId = setTimeout(() => reject(new Error('Gemini image timeout')), 16000);
-              }),
-            ]);
-            let foundUrl = '';
-            let foundNote = '';
-            for (const part of gemRes?.candidates?.[0]?.content?.parts ?? []) {
-              if ((part as { thought?: boolean }).thought) continue;
-              if (part.inlineData?.data) {
-                const mime = part.inlineData.mimeType || 'image/png';
-                foundUrl = `data:${mime};base64,${part.inlineData.data}`;
-              } else if (part.text) {
-                foundNote += part.text;
-              }
-            }
-            if (!foundUrl) throw new Error('Gemini image returned empty data');
-            return {
-              imageUrl: foundUrl,
+    if (ai && !hasReferenceImage) {
+      singleEngines.push(async () => {
+        let timerId: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const gemRes = await Promise.race([
+            ai.models.generateContent({
               model: imageModel,
-              fallbackUsed: false,
-              noteText: foundNote,
-            };
-          } finally {
-            if (timerId) clearTimeout(timerId);
+              contents: { parts },
+              config: { imageConfig: { aspectRatio: safeRatio } },
+            }) as unknown as Promise<ImageGenRes>,
+            new Promise<never>((_, reject) => {
+              timerId = setTimeout(() => reject(new Error('Gemini image timeout')), 15000);
+            }),
+          ]);
+          let foundUrl = '';
+          let foundNote = '';
+          for (const part of gemRes?.candidates?.[0]?.content?.parts ?? []) {
+            if ((part as { thought?: boolean }).thought) continue;
+            if (part.inlineData?.data) {
+              const mime = part.inlineData.mimeType || 'image/png';
+              foundUrl = `data:${mime};base64,${part.inlineData.data}`;
+            } else if (part.text) {
+              foundNote += part.text;
+            }
           }
-        })()
-      );
+          if (!foundUrl) throw new Error('Gemini image returned empty data');
+          return { imageUrl: foundUrl, model: imageModel, fallbackUsed: true, noteText: foundNote };
+        } finally {
+          if (timerId) clearTimeout(timerId);
+        }
+      });
     }
 
-    if (raceTasks.length > 0) {
+    for (let ei = 0; ei < singleEngines.length; ei++) {
       try {
-        const winner = await Promise.any(raceTasks);
-        imageUrl = winner.imageUrl;
-        usedImgModel = winner.model;
-        fallbackUsed = winner.fallbackUsed;
-        if (winner.noteText) noteText += winner.noteText;
+        const resImg = await singleEngines[ei]();
+        imageUrl = resImg.imageUrl;
+        usedImgModel = resImg.model;
+        fallbackUsed = ei > 0 || resImg.fallbackUsed;
+        if (resImg.noteText) noteText += resImg.noteText;
+        break;
       } catch {
-        // Every parallel engine missed/timed out — continue cleanly to secondary fallback chain
+        // Silent instant fallback to next single engine
       }
     }
 
@@ -5686,7 +5707,8 @@ ffmpeg -y -framerate 24 -i processed/frame_%04d.png -i original_audio.aac -c:v l
       res.status(400).json({ error: 'ভিডিও তৈরি বা এডিটের বর্ণনা লিখুন।' });
       return;
     }
-    const safetyError = isUnsafePrompt(cleanPrompt);
+    const filterEnabled = (req.body || {}).filterEnabled !== false;
+    const safetyError = isUnsafePrompt(cleanPrompt, filterEnabled);
     if (safetyError) {
       res.status(400).json({ error: safetyError });
       return;
@@ -7535,6 +7557,67 @@ Media Studio > Video & Screen ট্যাবে আপনার ভিডিও
       });
     } catch (err: unknown) {
       res.status(500).json({ error: redactSecrets(err instanceof Error ? err.message : 'GitHub publish failed.') });
+    }
+  });
+
+  // Master Admin: Stage real source files imported from Google Drive BNX-AI-STUDIO-core.zip
+  app.post('/api/android/import-core-zip', async (req, res) => {
+    const identity = await verifyFirebaseBearerToken(req);
+    if (!isVerifiedMasterAdmin(identity)) {
+      res.status(403).json({ error: 'Only Master Admin can import core source modules.' });
+      return;
+    }
+    const allowedFolders = new Set([
+      'Agent-Core-Aider',
+      'Agent-Workflow-LangGraph',
+      'Media-Engine-FFmpeg',
+      'Voice-Engine-Bark',
+      'Image-BG-Remover',
+      'Security-Sandbox',
+      'Game-Export-Godot',
+      'Local-LLM-Model',
+    ]);
+    try {
+      const files = Array.isArray(req.body?.files) ? req.body.files : [];
+      if (files.length === 0) {
+        res.status(400).json({ error: 'No valid core module files provided.' });
+        return;
+      }
+      const coreRoot = path.resolve(process.cwd(), 'android', 'core_modules');
+      let writtenCount = 0;
+      const folderCounts: Record<string, number> = {};
+
+      for (const item of files.slice(0, 350)) {
+        const folder = String(item?.folder || '').trim();
+        const rel = String(item?.relativePath || '').replace(/\\/g, '/').trim().replace(/^\/+/, '');
+        const content = typeof item?.content === 'string' ? item.content : '';
+        if (!allowedFolders.has(folder) || !rel || rel.includes('..')) continue;
+        if (/\.(gguf|bin)$/i.test(rel)) continue; // Never bundle model binaries in APK/assets
+        if (/(^|\/)(readme|changelog|license)(\.md)?$/i.test(rel)) continue;
+        if (/(^|\/)(tests?|__tests__|docs)\//i.test(rel)) continue;
+
+        const targetPath = path.resolve(coreRoot, folder, rel);
+        if (!targetPath.startsWith(coreRoot + path.sep)) continue;
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, content, 'utf8');
+        writtenCount += 1;
+        folderCounts[folder] = (folderCounts[folder] || 0) + 1;
+      }
+
+      if (writtenCount === 0) {
+        res.status(400).json({ error: 'All files were filtered out or invalid.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        writtenCount,
+        folderCounts,
+        stagedDir: 'android/core_modules',
+      });
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: redactSecrets(err instanceof Error ? err.message : 'Core module import failed.'),
+      });
     }
   });
 

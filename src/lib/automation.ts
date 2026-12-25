@@ -47,6 +47,9 @@ export interface BnxNativeBridge {
   startNativeSpeech?: (lang: string) => boolean;
   stopNativeSpeech?: () => boolean;
   executeAppAction?: (payloadJson: string) => string;
+  getLocalGgufStatus?: () => string;
+  openGgufFilePicker?: () => boolean;
+  requestAllFilesAccess?: () => boolean;
 }
 
 declare global {

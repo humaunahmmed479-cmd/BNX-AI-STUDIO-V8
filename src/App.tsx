@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
+  Bot,
   Camera,
   ChevronUp,
   Download,
@@ -27,6 +28,7 @@ import {
   Sparkles,
   Square,
   Terminal,
+  Unlock,
   UploadCloud,
   Volume2,
   VolumeX,
@@ -161,7 +163,7 @@ import {
 } from './lib/cacheAndQueue';
 import { SplashScreen } from './components/SplashScreen';
 import { LoginScreen } from './components/LoginScreen';
-import { startOllamaAutoMonitor } from './lib/ollamaAuto';
+import { queryLocalOllamaChat, startOllamaAutoMonitor } from './lib/ollamaAuto';
 import { ChatView } from './components/ChatView';
 import { ProjectsView } from './components/ProjectsView';
 import { CodeView } from './components/CodeView';
@@ -974,6 +976,10 @@ export default function App() {
       }
       if (modelsList.length > 0) {
         setState((prev) => {
+          // STRICT MODEL LOCK: never reset or downgrade a user-locked or explicitly chosen model on refresh/tab switch
+          if (prev.modelLocked && prev.selectedModel && prev.selectedModel.trim().length > 0) {
+            return prev;
+          }
           const curProvider = getProviderForModelId(prev.selectedModel, modelsList);
           const providerActive =
             !Array.isArray(d.activeProviders) || d.activeProviders.includes(curProvider);
@@ -2808,6 +2814,7 @@ export default function App() {
             model: videoModel,
             durationSec: 8,
             aspectRatio: '16:9',
+            filterEnabled: state.contentFilterEnabled !== false,
           }),
         });
         const data = await res.json();
@@ -3123,6 +3130,38 @@ export default function App() {
         }
       }
 
+      // Zero-latency offline routing directly to local loopback Ollama / local model
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const localRes = await queryLocalOllamaChat(
+          text,
+          state.masterAgentMode
+            ? 'You are BNX AI STUDIO Master Agent running offline. Give direct, step-by-step runnable solutions.'
+            : casualSys,
+          activeModel
+        );
+        const offlineReply = localRes.ok
+          ? localRes.text
+          : `**অফলাইন লোকাল মোড সক্রিয়** — ইন্টারনেট ছাড়াই আপনার ডিভাইসে Ollama (\`127.0.0.1:11434\`) অথবা External Storage-এ \`tinyllama-1.1b-Q4_K_M.gguf\` চালু থাকলে সরাসরি উত্তর পাবেন।\n\nTermux-এ লোকাল মডেল চালু করতে:\n\`\`\`bash\nollama serve\nollama run llama3.2\n\`\`\``;
+        setState((prev) => ({
+          ...prev,
+          turns: prev.turns.map((t) =>
+            t.id === turnId
+              ? {
+                  ...t,
+                  response: offlineReply,
+                  model: localRes.ok ? localRes.model : 'offline-local',
+                  profileName: localRes.ok ? 'Offline Local LLM' : 'Offline Mode',
+                  ms: Math.max(1, Math.round(performance.now() - t0)),
+                  streaming: false,
+                  failed: false,
+                }
+              : t
+          ),
+        }));
+        setBusy(false);
+        return;
+      }
+
       const response = await fetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3133,10 +3172,12 @@ export default function App() {
           responseLanguage: state.voiceLanguage,
           filterEnabled,
           hasPaidAccess: isPro,
-          systemInstruction: isShortCasual
+          modelLocked: Boolean(state.modelLocked),
+          masterAgentMode: Boolean(state.masterAgentMode),
+          systemInstruction: isShortCasual && !state.masterAgentMode
             ? casualSys
             : `${activeProfile.sys || UNIFIED_STUDIO_SYSTEM_PROMPT}\n\n[User PROJECT_NOTES.md context]:\n${state.projectNotes.slice(0, 1200)}${activeProjectPromptContext}${sycophancySuffix}`,
-          thinkingLevel: isShortCasual ? 'LOW' : resolvedThinking,
+          thinkingLevel: isShortCasual && !state.masterAgentMode ? 'LOW' : resolvedThinking,
           speed: state.speed,
           model: activeModel,
           enableWebSearch: isShortCasual || hasCustomImages ? false : state.enableWebSearch,
@@ -4839,12 +4880,64 @@ export default function App() {
               <span className="truncate font-mono text-[10px] text-slate-700 dark:text-slate-200">
                 {busy
                   ? isGeneratingActiveImage
-                    ? '4-API Parallel Image'
+                    ? 'Fast Image Engine'
+                    : state.masterAgentMode
+                    ? 'Master Agent Running'
                     : 'Smart Routing'
                   : effectiveModelId}
               </span>
             </button>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setState((prev) => {
+                    const next = !prev.modelLocked;
+                    showToast(
+                      next
+                        ? `Model Locked: ${effectiveModelId} (Chat, Code & Editor)`
+                        : 'Model Lock released (Smart Auto-Routing)'
+                    );
+                    return { ...prev, modelLocked: next };
+                  })
+                }
+                title={
+                  state.modelLocked
+                    ? `Model Locked to ${effectiveModelId} across all tabs`
+                    : 'Lock active model across Chat, Code & Editor'
+                }
+                className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 font-mono text-[10px] font-bold transition ${
+                  state.modelLocked
+                    ? 'border-amber-400/70 bg-amber-500/20 text-amber-600 dark:text-amber-300'
+                    : 'border-slate-300/70 text-slate-500 hover:border-amber-400/60 dark:border-slate-700 dark:text-slate-400'
+                }`}
+              >
+                {state.modelLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                <span className="hidden sm:inline">{state.modelLocked ? 'Locked' : 'Lock'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setState((prev) => {
+                    const next = !prev.masterAgentMode;
+                    showToast(
+                      next
+                        ? 'Master Agent Mode ON — Autonomous Plan → Code → Debug → Test active'
+                        : 'Master Agent Mode OFF'
+                    );
+                    return { ...prev, masterAgentMode: next };
+                  })
+                }
+                title="Toggle Autonomous Master Agent Mode"
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-mono text-[10px] font-bold transition ${
+                  state.masterAgentMode
+                    ? 'border-cyan-400/80 bg-cyan-500/20 text-cyan-600 shadow-[0_0_10px_rgba(34,211,238,0.28)] dark:text-cyan-300'
+                    : 'border-slate-300/70 text-slate-600 hover:border-cyan-400/60 dark:border-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <Bot className="h-3 w-3" />
+                <span className="hidden sm:inline">Agent</span>
+              </button>
               {canAccessLinuxAi && (
                 <button
                   type="button"
@@ -4859,7 +4952,7 @@ export default function App() {
                   Termux
                 </button>
               )}
-              <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+              <span className="hidden font-mono text-[10px] text-slate-500 dark:text-slate-400 sm:inline">
                 {activeModels.length > 0 ? `${activeModels.length} live` : 'Auto Failover'}
               </span>
             </div>
@@ -5125,6 +5218,7 @@ export default function App() {
               watermark={state.watermark}
               canPhoto={userFeatures.photo}
               canVideo={userFeatures.video}
+              filterEnabled={state.contentFilterEnabled !== false}
               voiceGender={state.voiceGender}
               imageModel={state.taskModels.image}
               ttsModel={state.taskModels.videoAudio}
@@ -6145,6 +6239,7 @@ export default function App() {
           socialLinks={state.socialLinks}
           activeModels={activeModels}
           activeProviders={activeProviders?.activeProviders}
+          onSetDeveloperToken={setDeveloperGithubToken}
           onRenameProfile={handleRenameProfile}
           notificationPermission={notifPerm}
           micPermission={micPerm}
@@ -6166,6 +6261,7 @@ export default function App() {
             setState((prev) => ({
               ...prev,
               selectedModel,
+              modelLocked: true,
               taskModels: {
                 ...prev.taskModels,
                 chat: selectedModel,

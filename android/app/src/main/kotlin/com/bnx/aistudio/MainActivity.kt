@@ -5,11 +5,14 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
 import android.util.Base64
 import android.view.View
 import android.webkit.DownloadListener
@@ -145,6 +148,54 @@ class MainActivity : ComponentActivity() {
         } else {
             callback.onReceiveValue(null)
         }
+    }
+
+    private val ggufPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            Thread {
+                val res = ExternalModelManager.copyPickedGgufIntoAppStorage(this, uri)
+                runOnUiThread {
+                    val payload = JSONObject().apply {
+                        put("ok", res.isSuccess)
+                        put("path", res.getOrNull()?.absolutePath ?: "")
+                        put("error", res.exceptionOrNull()?.message ?: "")
+                    }.toString()
+                    AutomationBridge.dispatchJsEvent("bnx-gguf-selected", payload)
+                }
+            }.start()
+        }
+    }
+
+    private fun openGgufModelPicker() {
+        runCatching {
+            ggufPickerLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+        }
+    }
+
+    private fun openAllFilesAccessSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                )
+            }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val orientationName =
+            if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) "landscape" else "portrait"
+        AutomationBridge.dispatchJsEvent(
+            "bnx-orientation-change",
+            JSONObject().apply { put("orientation", orientationName) }.toString()
+        )
+        webViewInstance?.requestLayout()
     }
 
     private fun readUriAsCompressedDataUrl(uri: Uri): String? {
@@ -359,7 +410,9 @@ class MainActivity : ComponentActivity() {
                         notifier = notifier,
                         appIntegrityDigest = raspReport.signingCertSha256,
                         onRequestNotifications = { requestRuntimeNotificationPermission() },
-                        onOpenFolderPicker = { folderPickerLauncher.launch(null) }
+                        onOpenFolderPicker = { folderPickerLauncher.launch(null) },
+                        onOpenGgufPicker = { openGgufModelPicker() },
+                        onRequestAllFilesAccess = { openAllFilesAccessSettings() }
                     ).also { automationBridge = it }
                 }
 

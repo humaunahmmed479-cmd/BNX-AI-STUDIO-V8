@@ -21,6 +21,7 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 -keep class com.bnx.aistudio.AutomationBridge { *; }
+-keep class com.bnx.aistudio.ExternalModelManager { *; }
 -keep class com.bnx.aistudio.FloatingAiOverlayService { *; }
 -keep class com.bnx.aistudio.BnxQuickSettingsTileService { *; }
 -keep class com.bnx.aistudio.BnxAccessibilityService { *; }

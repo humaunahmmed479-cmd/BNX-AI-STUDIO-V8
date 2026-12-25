@@ -31,7 +31,9 @@ class AutomationBridge(
     private val notifier: BnxNotificationHelper,
     private val appIntegrityDigest: String = "",
     private val onRequestNotifications: (() -> Unit)? = null,
-    private val onOpenFolderPicker: (() -> Unit)? = null
+    private val onOpenFolderPicker: (() -> Unit)? = null,
+    private val onOpenGgufPicker: (() -> Unit)? = null,
+    private val onRequestAllFilesAccess: (() -> Unit)? = null
 ) {
 
     companion object {
@@ -43,7 +45,9 @@ class AutomationBridge(
             "bnx-native-voice-command",
             "bnx-native-speech-result",
             "bnx-native-speech-error",
-            "bnx-folder-granted"
+            "bnx-folder-granted",
+            "bnx-gguf-selected",
+            "bnx-orientation-change"
         )
 
         @Volatile
@@ -291,6 +295,31 @@ class AutomationBridge(
         val out = pendingShareJson ?: ""
         pendingShareJson = null
         return out
+    }
+
+    @JavascriptInterface
+    fun getLocalGgufStatus(): String {
+        return ExternalModelManager.buildStatusJson(context)
+    }
+
+    @JavascriptInterface
+    fun openGgufFilePicker(): Boolean {
+        return try {
+            onOpenGgufPicker?.invoke()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun requestAllFilesAccess(): Boolean {
+        return try {
+            onRequestAllFilesAccess?.invoke()
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     @JavascriptInterface
