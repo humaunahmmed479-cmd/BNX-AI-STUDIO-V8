@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["./MediaStudioView-CcKSmZB2.js","./rolldown-runtime-DmbVjlHr.js","./react_vendor-bryvzHt-.js","./ui_icons-BiBKu8x9.js","./AdminConsoleSheet-CmgOYX2G.js","./HtmlPreviewModal-DdUwvstn.js","./LinuxAiView-Duq-dVR3.js","./TopTermuxConsole-Das3ptCj.js","./ApkVaultModal-_z9NBmaO.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["./MediaStudioView-CeRtEDBV.js","./rolldown-runtime-DmbVjlHr.js","./react_vendor-bryvzHt-.js","./ui_icons-BiBKu8x9.js","./AdminConsoleSheet-Dpc2EF_E.js","./HtmlPreviewModal-BOhQvmfQ.js","./LinuxAiView-DK6u3D5Z.js","./TopTermuxConsole-B6Skl92H.js","./ApkVaultModal-CijSAAdY.js"])))=>i.map(i=>d[i]);
 import { n as __require, r as __toESM, t as __commonJSMin } from "./rolldown-runtime-DmbVjlHr.js";
 import { n as require_client, r as require_react, t as require_jsx_runtime } from "./react_vendor-bryvzHt-.js";
 import { $ as MessageSquare, $t as Bot, At as EyeOff, B as Pin, Bt as CodeXml, C as ShieldCheck, Ct as FolderArchive, D as Server, Dt as FileText, E as Settings, Et as FileUp, G as Package, Gt as CircleCheck, H as PhoneOff, Ht as CloudUpload, I as Radio, It as Crown, J as Monitor, Jt as ChevronRight, K as Music, Kt as CircleAlert, Lt as Cpu, M as RotateCcw, N as Rocket, Nt as EllipsisVertical, O as Send, Ot as FileCode2, P as RefreshCw, Pt as Download, Q as MicOff, R as Plus, Rt as Copy, St as FolderDown, T as Share2, Tt as Film, U as PenLine, Ut as Clock, V as Phone, Vt as Cloud, W as Palette, X as Minimize2, Xt as Check, Y as MonitorOff, Yt as ChevronDown, Z as Mic, Zt as Camera, _ as Square, _t as GitBranch, at as LoaderCircle, bt as FolderKanban, c as VolumeX, dt as Image$1, en as Bookmark, et as Maximize2, ft as ImagePlus, gt as Github, h as Terminal, ht as Globe, in as ArrowDown, it as LockOpen, j as RotateCw, jt as ExternalLink, k as Search, kt as Eye, l as Volume2, lt as KeyRound, m as Trash2, mt as HardDrive, n as X, nt as LogOut, on as Accessibility, ot as Link2, p as TriangleAlert, pt as History, qt as ChevronUp, r as Wrench, rn as ArrowLeft, rt as Lock, s as Wallet, st as Layers, t as Zap, tn as Bell, tt as Mail, u as Video, ut as Inbox, v as Sparkles, vt as Gauge, w as ShieldAlert, x as Shield, xt as FolderGit2, y as Smartphone, yt as Gamepad2, z as Play } from "./ui_icons-BiBKu8x9.js";
@@ -1117,6 +1117,70 @@ function readNativePermissionStatus(fallback) {
 	} catch {}
 	return fallback;
 }
+function readDeviceTelemetry() {
+	const bridge = getNativeAutomationBridge();
+	if (bridge?.getDeviceTelemetry) try {
+		const parsed = JSON.parse(bridge.getDeviceTelemetry());
+		const status = parsed.thermalStatus === "Hot" || parsed.thermalStatus === "Warm" ? parsed.thermalStatus : "Normal";
+		return {
+			safeToLoad: parsed.safeToLoad !== false,
+			safetyWarning: typeof parsed.safetyWarning === "string" ? parsed.safetyWarning : "",
+			ramTotalMb: Number(parsed.ramTotalMb) || 0,
+			ramAvailMb: Number(parsed.ramAvailMb) || 0,
+			ramUsedMb: Number(parsed.ramUsedMb) || 0,
+			ramPercent: Math.min(100, Math.max(0, Number(parsed.ramPercent) || 0)),
+			lowMemory: Boolean(parsed.lowMemory),
+			cpuCores: Number(parsed.cpuCores) || 1,
+			thermalStatus: status,
+			thermalTempC: Number(parsed.thermalTempC) || 0,
+			modelFound: Boolean(parsed.modelFound),
+			modelFileName: typeof parsed.modelFileName === "string" ? parsed.modelFileName : "tinyllama-1.1b-Q4_K_M.gguf",
+			modelPath: typeof parsed.modelPath === "string" ? parsed.modelPath : "",
+			modelSizeMb: Number(parsed.modelSizeMb) || 0,
+			modelLoaded: Boolean(parsed.modelLoaded),
+			isNative: true
+		};
+	} catch {}
+	const nav = typeof navigator !== "undefined" ? navigator : void 0;
+	const approxTotalMb = nav?.deviceMemory ? Math.round(nav.deviceMemory * 1024) : 0;
+	const perfMem = typeof performance !== "undefined" ? performance.memory : void 0;
+	const usedMb = perfMem?.usedJSHeapSize ? Math.round(perfMem.usedJSHeapSize / 1048576) : 0;
+	const ramPercent = approxTotalMb > 0 ? Math.min(100, Math.max(0, Math.round(usedMb / approxTotalMb * 100))) : 0;
+	return {
+		safeToLoad: approxTotalMb === 0 || approxTotalMb >= 2200,
+		safetyWarning: approxTotalMb > 0 && approxTotalMb < 2200 ? `Low device RAM detected (~${approxTotalMb} MB). Avoid loading large .gguf models.` : "",
+		ramTotalMb: approxTotalMb,
+		ramAvailMb: approxTotalMb > 0 ? Math.max(0, approxTotalMb - usedMb) : 0,
+		ramUsedMb: usedMb,
+		ramPercent,
+		lowMemory: false,
+		cpuCores: nav?.hardwareConcurrency || 4,
+		thermalStatus: "Normal",
+		thermalTempC: 0,
+		modelFound: false,
+		modelFileName: "tinyllama-1.1b-Q4_K_M.gguf",
+		modelPath: "",
+		modelSizeMb: 0,
+		modelLoaded: false,
+		isNative: false
+	};
+}
+function unloadLocalModelMemory() {
+	const bridge = getNativeAutomationBridge();
+	if (bridge?.unloadLocalModel) try {
+		const parsed = JSON.parse(bridge.unloadLocalModel());
+		return {
+			ok: parsed.ok !== false,
+			clearedTempFiles: parsed.clearedTempFiles
+		};
+	} catch {
+		return { ok: false };
+	}
+	return {
+		ok: true,
+		clearedTempFiles: 0
+	};
+}
 function detectDualModeRequest(rawPrompt) {
 	const text = (rawPrompt || "").trim();
 	if (!text) return {
@@ -1755,38 +1819,53 @@ function subscribeIntegrityStatus(cb) {
 var import_jsx_runtime = require_jsx_runtime();
 var PERMISSIONS_ONBOARDED_KEY = "bnx_permissions_onboarded_v1";
 var PermissionSetupGate = ({ initialPermissions, notificationPermission, micPermission, onUpdatePermissions, onRequestNotifications, onRequestMic, onContinue }) => {
-	const [perms, setPerms] = (0, import_react.useState)(() => readNativePermissionStatus(initialPermissions));
-	const [overlayRequested, setOverlayRequested] = (0, import_react.useState)(Boolean(initialPermissions.overlay));
-	const [accessRequested, setAccessRequested] = (0, import_react.useState)(Boolean(initialPermissions.accessibility));
 	const hasNativeBridge = Boolean(getNativeAutomationBridge());
+	const [perms, setPerms] = (0, import_react.useState)(() => readNativePermissionStatus(initialPermissions));
+	const [webOverlayAllowed, setWebOverlayAllowed] = (0, import_react.useState)(!hasNativeBridge && Boolean(initialPermissions.overlay));
+	const [webAccessAllowed, setWebAccessAllowed] = (0, import_react.useState)(!hasNativeBridge && Boolean(initialPermissions.accessibility));
 	(0, import_react.useEffect)(() => {
 		const syncStatus = () => {
-			const latest = readNativePermissionStatus({
-				accessibility: accessRequested || initialPermissions.accessibility,
-				overlay: overlayRequested || initialPermissions.overlay,
+			const latest = readNativePermissionStatus(hasNativeBridge ? {
+				accessibility: false,
+				overlay: false,
+				intentLauncher: true
+			} : {
+				accessibility: webAccessAllowed || initialPermissions.accessibility,
+				overlay: webOverlayAllowed || initialPermissions.overlay,
 				intentLauncher: true
 			});
 			setPerms(latest);
-			if (latest.overlay) setOverlayRequested(true);
-			if (latest.accessibility) setAccessRequested(true);
 		};
 		syncStatus();
+		const timer = hasNativeBridge ? window.setInterval(syncStatus, 1800) : null;
 		window.addEventListener("focus", syncStatus);
 		document.addEventListener("visibilitychange", syncStatus);
 		return () => {
+			if (timer !== null) window.clearInterval(timer);
 			window.removeEventListener("focus", syncStatus);
 			document.removeEventListener("visibilitychange", syncStatus);
 		};
 	}, [
-		accessRequested,
+		hasNativeBridge,
 		initialPermissions.accessibility,
 		initialPermissions.overlay,
-		overlayRequested
+		webAccessAllowed,
+		webOverlayAllowed
 	]);
 	const handleRequestOverlay = () => {
 		const bridge = getNativeAutomationBridge();
-		if (bridge?.requestOverlaySettings) bridge.requestOverlaySettings();
-		setOverlayRequested(true);
+		if (bridge?.requestOverlaySettings) {
+			bridge.requestOverlaySettings();
+			const latest = readNativePermissionStatus({
+				...perms,
+				overlay: false,
+				intentLauncher: true
+			});
+			setPerms(latest);
+			onUpdatePermissions(latest);
+			return;
+		}
+		setWebOverlayAllowed(true);
 		const next = {
 			...perms,
 			overlay: true,
@@ -1797,8 +1876,18 @@ var PermissionSetupGate = ({ initialPermissions, notificationPermission, micPerm
 	};
 	const handleRequestAccessibility = () => {
 		const bridge = getNativeAutomationBridge();
-		if (bridge?.openAccessibilitySettings) bridge.openAccessibilitySettings();
-		setAccessRequested(true);
+		if (bridge?.openAccessibilitySettings) {
+			bridge.openAccessibilitySettings();
+			const latest = readNativePermissionStatus({
+				...perms,
+				accessibility: false,
+				intentLauncher: true
+			});
+			setPerms(latest);
+			onUpdatePermissions(latest);
+			return;
+		}
+		setWebAccessAllowed(true);
 		const next = {
 			...perms,
 			accessibility: true,
@@ -1807,41 +1896,55 @@ var PermissionSetupGate = ({ initialPermissions, notificationPermission, micPerm
 		setPerms(next);
 		onUpdatePermissions(next);
 	};
+	const overlayReady = hasNativeBridge ? Boolean(perms.overlay) : Boolean(perms.overlay || webOverlayAllowed);
+	const accessReady = hasNativeBridge ? Boolean(perms.accessibility) : Boolean(perms.accessibility || webAccessAllowed);
+	const micReady = micPermission === "granted";
+	const notifReady = notificationPermission === "granted";
+	const grantedCount = [
+		overlayReady,
+		accessReady,
+		micReady,
+		notifReady
+	].filter(Boolean).length;
+	const allGranted = grantedCount === 4;
 	const handleFinish = () => {
+		if (!allGranted) return;
 		try {
 			localStorage.setItem(PERMISSIONS_ONBOARDED_KEY, "1");
 		} catch {}
 		onUpdatePermissions({
 			...perms,
-			overlay: perms.overlay || overlayRequested,
-			accessibility: perms.accessibility || accessRequested,
+			overlay: overlayReady,
+			accessibility: accessReady,
 			intentLauncher: true
 		});
 		onContinue();
 	};
-	const overlayReady = perms.overlay || overlayRequested;
-	const accessReady = perms.accessibility || accessRequested;
-	const micReady = micPermission === "granted";
-	const notifReady = notificationPermission === "granted";
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "fixed inset-0 z-[9990] flex items-center justify-center bg-[#060A14] p-4 text-slate-100",
+		className: "fixed inset-0 z-[9990] flex h-[100dvh] items-center justify-center bg-[#060A14] p-4 text-slate-100 bnx-safe-top bnx-safe-bottom",
 		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_20%_15%,rgba(34,211,238,0.18),transparent_48%),radial-gradient(circle_at_80%_80%,rgba(99,102,241,0.18),transparent_50%)]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "relative flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-cyan-500/35 bg-slate-950/95 shadow-[0_0_60px_rgba(6,182,212,0.16)] backdrop-blur-xl",
 			children: [
 				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 					className: "border-b border-slate-800/90 px-5 py-4",
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex items-center gap-3",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300",
-							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShieldCheck, { className: "h-6 w-6" })
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
-							className: "font-display text-lg font-extrabold tracking-tight text-white",
-							children: "Pre-Launch Permissions Setup"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "text-xs text-slate-400",
-							children: "BNX AI STUDIO শুরু করার আগে প্রয়োজনীয় অ্যান্ড্রয়েড পারমিশনগুলো চেক ও অনুমোদন করুন"
-						})] })]
+						className: "flex items-center justify-between gap-3",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-3",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShieldCheck, { className: "h-6 w-6" })
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
+								className: "font-display text-lg font-extrabold tracking-tight text-white",
+								children: "Pre-Launch Permissions Setup"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-xs text-slate-400",
+								children: "অ্যাপে প্রবেশ করার আগে নিচের ৪টি পারমিশন অবশ্যই অনুমোদন করুন"
+							})] })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: `shrink-0 rounded-lg border px-2 py-1 font-mono text-[11px] font-bold ${allGranted ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300" : "border-amber-500/40 bg-amber-500/15 text-amber-300"}`,
+							children: [grantedCount, "/4"]
+						})]
 					})
 				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -1927,7 +2030,10 @@ var PermissionSetupGate = ({ initialPermissions, notificationPermission, micPerm
 								type: "button",
 								onClick: onRequestMic,
 								className: `min-h-[36px] shrink-0 rounded-xl px-3 text-xs font-bold transition ${micReady ? "border border-emerald-500/40 bg-emerald-500/15 text-emerald-300" : "border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"}`,
-								children: micReady ? "Granted" : "Request"
+								children: micReady ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "inline-flex items-center gap-1",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "h-3.5 w-3.5" }), " Granted"]
+								}) : "Request"
 							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -1948,21 +2054,30 @@ var PermissionSetupGate = ({ initialPermissions, notificationPermission, micPerm
 								type: "button",
 								onClick: onRequestNotifications,
 								className: `min-h-[36px] shrink-0 rounded-xl px-3 text-xs font-bold transition ${notifReady ? "border border-emerald-500/40 bg-emerald-500/15 text-emerald-300" : "border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"}`,
-								children: notifReady ? "Granted" : "Request"
+								children: notifReady ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "inline-flex items-center gap-1",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "h-3.5 w-3.5" }), " Granted"]
+								}) : "Request"
 							})]
 						})
 					]
 				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "border-t border-slate-800/90 bg-slate-950/90 px-5 py-4",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 						type: "button",
+						disabled: !allGranted,
 						onClick: handleFinish,
-						className: "inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-500 via-indigo-500 to-violet-600 px-4 text-sm font-extrabold text-white shadow-lg shadow-cyan-500/20 transition hover:brightness-110",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sparkles, { className: "h-4 w-4" }), "Enter BNX AI STUDIO (Overlay Hidden)"]
+						className: `inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl px-4 text-sm font-extrabold transition ${allGranted ? "bg-gradient-to-r from-cyan-500 via-indigo-500 to-violet-600 text-white shadow-lg shadow-cyan-500/20 hover:brightness-110" : "cursor-not-allowed border border-slate-700 bg-slate-800/90 text-slate-400"}`,
+						children: allGranted ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sparkles, { className: "h-4 w-4" }), "Enter BNX AI STUDIO (Overlay Hidden)"] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "h-4 w-4" }),
+							"Grant all 4 required permissions (",
+							grantedCount,
+							"/4)"
+						] })
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 						className: "mt-2 text-center text-[10px] text-slate-500",
-						children: "ফ্লোটিং ওভারলে ব্যাকগ্রাউন্ডে হাইড থাকবে — চ্যাট মেনু থেকে ১ ট্যাপে চালু করা যাবে।"
+						children: allGranted ? "সব পারমিশন প্রস্তুত! ফ্লোটিং ওভারলে ব্যাকগ্রাউন্ডে হাইড থাকবে — চ্যাট মেনু থেকে চালু করা যাবে।" : "চালিয়ে যেতে উপরের প্রতিটি পারমিশন Granted / Ready অবস্থায় সেট করুন।"
 					})]
 				})
 			]
@@ -2194,7 +2309,17 @@ function subscribeFirebaseAuth(cb) {
 	return onAuthStateChanged(auth, cb);
 }
 async function signInWithGooglePopup() {
-	return (await signInWithPopup(auth, googleProvider)).user;
+	try {
+		return (await signInWithPopup(auth, googleProvider)).user;
+	} catch (err) {
+		const code = err?.code || "";
+		const host = typeof window !== "undefined" ? window.location.hostname : "appassets.androidplatform.net";
+		if (code === "auth/unauthorized-domain") throw new Error(`এই ডোমেইনটি (${host}) Firebase Authorized Domains-এ যুক্ত নেই। Firebase Console → Authentication → Settings → Authorized domains-এ "${host}" (এবং Android SHA-1 ফিঙ্গারপ্রিন্ট Project Settings-এ) যোগ করুন, অথবা আপাতত নিচে Email & Password দিয়ে লগইন করুন।`);
+		if (code === "auth/popup-blocked") throw new Error("ব্রাউজার/WebView পপআপ ব্লক করেছে। পপআপ অনুমতি দিন অথবা Email & Password দিয়ে লগইন করুন।");
+		if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") throw new Error("Google সাইন-ইন বাতিল করা হয়েছে। আবার চেষ্টা করুন।");
+		if (code === "auth/network-request-failed") throw new Error("ইন্টারনেট সংযোগ পাওয়া যায়নি। নেটওয়ার্ক চেক করে আবার চেষ্টা করুন।");
+		throw new Error(err instanceof Error ? err.message : "Google সাইন-ইন সম্পন্ন করা যায়নি।");
+	}
 }
 async function signOutFirebase() {
 	await signOut(auth);
@@ -4416,8 +4541,9 @@ var LoginScreen = ({ remember, onToggleRemember, onGoogleLogin, onSubmit, onForg
 						className: "mt-4 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-400 via-purple-500 to-pink-500 px-5 py-3 text-sm font-extrabold tracking-wider text-white shadow-[0_0_26px_rgba(34,211,238,0.38)] transition hover:brightness-110 active:scale-[0.98] disabled:opacity-60",
 						children: busy ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: mode === "login" ? "LOGIN" : "CREATE ACCOUNT" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronRight, { className: "h-4 w-4" })] })
 					}),
-					msg.text && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-						className: `mt-3 text-center text-xs font-medium ${msg.type === "err" ? "text-rose-400" : "text-emerald-400"}`,
+					msg.text && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						role: "alert",
+						className: `mt-3 rounded-xl border px-3 py-2 text-center text-xs leading-relaxed font-medium ${msg.type === "err" ? "border-rose-500/40 bg-rose-500/10 text-rose-300" : "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"}`,
 						children: msg.text
 					})
 				]
@@ -11202,15 +11328,34 @@ var SettingsSheet = ({ user, isAdmin, isPro, isProActive, developerToken, onSetD
 		fileName: "tinyllama-1.1b-Q4_K_M.gguf",
 		sizeMb: 0,
 		allFilesAccess: false,
-		candidatePaths: ["/storage/emulated/0/BNX_AI/models/tinyllama-1.1b-Q4_K_M.gguf", "<appExternalFilesDir>/tinyllama-1.1b-Q4_K_M.gguf"]
+		candidatePaths: ["/storage/emulated/0/BNX_AI/models/tinyllama-1.1b-Q4_K_M.gguf", "<appExternalFilesDir>/tinyllama-1.1b-Q4_K_M.gguf"],
+		safeToLoad: true,
+		safetyWarning: "",
+		ramAvailMb: 0,
+		ramTotalMb: 0,
+		cpuCores: 0,
+		thermalStatus: "Normal",
+		modelLoaded: false
 	});
 	(0, import_react.useEffect)(() => {
 		setGhTokenDraft(developerToken || "");
 	}, [developerToken]);
 	const refreshGgufStatus = () => {
+		const telemetry = readDeviceTelemetry();
 		try {
 			const bridge = getNativeAutomationBridge();
-			if (!bridge?.getLocalGgufStatus) return;
+			if (!bridge?.getLocalGgufStatus) {
+				setGgufStatus((prev) => ({
+					...prev,
+					safeToLoad: telemetry.safeToLoad,
+					safetyWarning: telemetry.safetyWarning,
+					ramAvailMb: telemetry.ramAvailMb,
+					ramTotalMb: telemetry.ramTotalMb,
+					cpuCores: telemetry.cpuCores,
+					thermalStatus: telemetry.thermalStatus
+				}));
+				return;
+			}
 			const parsed = JSON.parse(bridge.getLocalGgufStatus());
 			setGgufStatus({
 				found: Boolean(parsed.found),
@@ -11218,7 +11363,14 @@ var SettingsSheet = ({ user, isAdmin, isPro, isProActive, developerToken, onSetD
 				fileName: typeof parsed.fileName === "string" ? parsed.fileName : "tinyllama-1.1b-Q4_K_M.gguf",
 				sizeMb: typeof parsed.sizeMb === "number" ? parsed.sizeMb : 0,
 				allFilesAccess: Boolean(parsed.allFilesAccess),
-				candidatePaths: Array.isArray(parsed.candidatePaths) && parsed.candidatePaths.length > 0 ? parsed.candidatePaths : ["/storage/emulated/0/BNX_AI/models/tinyllama-1.1b-Q4_K_M.gguf", "<appExternalFilesDir>/tinyllama-1.1b-Q4_K_M.gguf"]
+				candidatePaths: Array.isArray(parsed.candidatePaths) && parsed.candidatePaths.length > 0 ? parsed.candidatePaths : ["/storage/emulated/0/BNX_AI/models/tinyllama-1.1b-Q4_K_M.gguf", "<appExternalFilesDir>/tinyllama-1.1b-Q4_K_M.gguf"],
+				safeToLoad: parsed.safeToLoad !== false,
+				safetyWarning: typeof parsed.safetyWarning === "string" ? parsed.safetyWarning : "",
+				ramAvailMb: Number(parsed.ramAvailMb) || telemetry.ramAvailMb,
+				ramTotalMb: Number(parsed.ramTotalMb) || telemetry.ramTotalMb,
+				cpuCores: Number(parsed.cpuCores) || telemetry.cpuCores,
+				thermalStatus: parsed.thermalStatus === "Hot" || parsed.thermalStatus === "Warm" ? parsed.thermalStatus : telemetry.thermalStatus,
+				modelLoaded: Boolean(parsed.modelLoaded)
 			});
 		} catch {}
 	};
@@ -11833,23 +11985,56 @@ var SettingsSheet = ({ user, isAdmin, isPro, isProActive, developerToken, onSetD
 						]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/85",
+						className: "space-y-3 rounded-2xl border border-emerald-500/35 bg-white p-4 shadow-sm dark:border-emerald-500/30 dark:bg-slate-900/85",
 						children: [
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "flex flex-wrap items-center justify-between gap-2",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex items-center gap-2",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HardDrive, { className: "h-4 w-4 text-emerald-500" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+									className: "flex items-center gap-2.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-500",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HardDrive, { className: "h-4.5 w-4.5" })
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
 										className: "font-display text-sm font-bold",
-										children: "Offline Local LLM (.gguf) Storage Loader"
+										children: "Import Local Model (.gguf)"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 										className: "text-[10px] text-slate-500 dark:text-slate-400",
-										children: "tinyllama-1.1b-Q4_K_M.gguf (~668 MB) APK assets-এর বাইরে External Storage থেকে লোড হয়"
+										children: "ইন্টারনেট ছাড়াই চালাতে Quantized .gguf ফাইল (যেমন Q4_K_M) ফোন স্টোরেজ থেকে যুক্ত করুন"
 									})] })]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									className: `rounded-md px-2 py-0.5 font-mono text-[10px] font-bold ${ggufStatus.found ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "bg-amber-500/15 text-amber-700 dark:text-amber-300"}`,
-									children: ggufStatus.found ? `Detected · ${ggufStatus.sizeMb} MB` : "Not in APK assets"
+									children: ggufStatus.found ? `Ready · ${ggufStatus.sizeMb} MB` : "No model loaded"
 								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-center font-mono text-[10px] dark:border-slate-800 dark:bg-slate-950/70",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "text-[9px] text-slate-500 uppercase",
+										children: "Free RAM"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "font-bold text-slate-800 dark:text-slate-100",
+										children: ggufStatus.ramTotalMb > 0 ? `${ggufStatus.ramAvailMb}/${ggufStatus.ramTotalMb} MB` : "Auto"
+									})] }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "text-[9px] text-slate-500 uppercase",
+										children: "CPU"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "font-bold text-slate-800 dark:text-slate-100",
+										children: ggufStatus.cpuCores > 0 ? `${ggufStatus.cpuCores} Cores` : "Auto"
+									})] }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "text-[9px] text-slate-500 uppercase",
+										children: "Thermal"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: `font-bold ${ggufStatus.thermalStatus === "Hot" ? "text-rose-500" : ggufStatus.thermalStatus === "Warm" ? "text-amber-500" : "text-emerald-500"}`,
+										children: ggufStatus.thermalStatus
+									})] })
+								]
+							}),
+							ggufStatus.safetyWarning && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-200",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(TriangleAlert, { className: "mt-0.5 h-3.5 w-3.5 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: ggufStatus.safetyWarning })]
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 								className: "space-y-1 rounded-xl border border-slate-200 bg-slate-50 p-2.5 font-mono text-[10px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300",
@@ -11883,10 +12068,10 @@ var SettingsSheet = ({ user, isAdmin, isPro, isProActive, developerToken, onSetD
 										onClick: () => {
 											const bridge = getNativeAutomationBridge();
 											if (bridge?.openGgufFilePicker) bridge.openGgufFilePicker();
-											else onToast("ফাইল পিকার Android APK-তে সক্রিয় হয়।");
+											else onToast("ফাইল পিকার Android APK বিল্ডে সক্রিয় হয়।");
 										},
-										className: "inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-500",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HardDrive, { className: "h-3.5 w-3.5" }), "Pick .gguf File"]
+										className: "inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-500",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CloudUpload, { className: "h-3.5 w-3.5" }), "Upload .gguf Model"]
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 										type: "button",
@@ -11895,17 +12080,27 @@ var SettingsSheet = ({ user, isAdmin, isPro, isProActive, developerToken, onSetD
 											if (bridge?.requestAllFilesAccess) bridge.requestAllFilesAccess();
 											else onToast("All Files Access পারমিশন Android 11+ APK-তে পাওয়া যায়।");
 										},
-										className: "inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-xs font-bold text-slate-700 hover:border-cyan-500 dark:border-slate-700 dark:text-slate-200",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Shield, { className: "h-3.5 w-3.5" }), ggufStatus.allFilesAccess ? "All Files Access Granted" : "All Files Access"]
+										className: "inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-xs font-bold text-slate-700 hover:border-cyan-500 dark:border-slate-700 dark:text-slate-200",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Shield, { className: "h-3.5 w-3.5" }), ggufStatus.allFilesAccess ? "Storage Granted" : "Allow Storage"]
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 										type: "button",
 										onClick: () => {
 											refreshGgufStatus();
-											onToast("External storage model status refreshed");
+											onToast("ডিভাইস মেমোরি ও স্টোরেজ স্ট্যাটাস রিফ্রেশ হয়েছে");
 										},
-										className: "inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-xs font-semibold text-slate-600 hover:border-cyan-500 dark:border-slate-700 dark:text-slate-300",
+										className: "inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-xs font-semibold text-slate-600 hover:border-cyan-500 dark:border-slate-700 dark:text-slate-300",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: "h-3.5 w-3.5" }), "Scan"]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => {
+											unloadLocalModelMemory();
+											refreshGgufStatus();
+											onToast("RAM ক্লিন ও লোকাল মডেল আনলোড করা হয়েছে");
+										},
+										className: "inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 text-xs font-bold text-rose-600 hover:bg-rose-500/20 dark:text-rose-300",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, { className: "h-3.5 w-3.5" }), "Unload & Free RAM"]
 									})
 								]
 							})
@@ -16688,12 +16883,12 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var MediaStudioView = import_react.lazy(() => __vitePreload(() => import("./MediaStudioView-CcKSmZB2.js").then((m) => ({ default: m.MediaStudioView })), __vite__mapDeps([0,1,2,3]), import.meta.url));
-var AdminConsoleSheet = import_react.lazy(() => __vitePreload(() => import("./AdminConsoleSheet-CmgOYX2G.js").then((m) => ({ default: m.AdminConsoleSheet })), __vite__mapDeps([4,1,2,3]), import.meta.url));
-var HtmlPreviewModal = import_react.lazy(() => __vitePreload(() => import("./HtmlPreviewModal-DdUwvstn.js").then((m) => ({ default: m.HtmlPreviewModal })), __vite__mapDeps([5,1,2,3]), import.meta.url));
-var LinuxAiView = import_react.lazy(() => __vitePreload(() => import("./LinuxAiView-Duq-dVR3.js").then((m) => ({ default: m.LinuxAiView })), __vite__mapDeps([6,1,2,3]), import.meta.url));
-var TopTermuxConsole = import_react.lazy(() => __vitePreload(() => import("./TopTermuxConsole-Das3ptCj.js").then((m) => ({ default: m.TopTermuxConsole })), __vite__mapDeps([7,1,2,3]), import.meta.url));
-var ApkVaultModal = import_react.lazy(() => __vitePreload(() => import("./ApkVaultModal-_z9NBmaO.js").then((m) => ({ default: m.ApkVaultModal })), __vite__mapDeps([8,1,2,3]), import.meta.url));
+var MediaStudioView = import_react.lazy(() => __vitePreload(() => import("./MediaStudioView-CeRtEDBV.js").then((m) => ({ default: m.MediaStudioView })), __vite__mapDeps([0,1,2,3]), import.meta.url));
+var AdminConsoleSheet = import_react.lazy(() => __vitePreload(() => import("./AdminConsoleSheet-Dpc2EF_E.js").then((m) => ({ default: m.AdminConsoleSheet })), __vite__mapDeps([4,1,2,3]), import.meta.url));
+var HtmlPreviewModal = import_react.lazy(() => __vitePreload(() => import("./HtmlPreviewModal-BOhQvmfQ.js").then((m) => ({ default: m.HtmlPreviewModal })), __vite__mapDeps([5,1,2,3]), import.meta.url));
+var LinuxAiView = import_react.lazy(() => __vitePreload(() => import("./LinuxAiView-DK6u3D5Z.js").then((m) => ({ default: m.LinuxAiView })), __vite__mapDeps([6,1,2,3]), import.meta.url));
+var TopTermuxConsole = import_react.lazy(() => __vitePreload(() => import("./TopTermuxConsole-B6Skl92H.js").then((m) => ({ default: m.TopTermuxConsole })), __vite__mapDeps([7,1,2,3]), import.meta.url));
+var ApkVaultModal = import_react.lazy(() => __vitePreload(() => import("./ApkVaultModal-CijSAAdY.js").then((m) => ({ default: m.ApkVaultModal })), __vite__mapDeps([8,1,2,3]), import.meta.url));
 var GEMINI_AURORA_PALETTES = [
 	{
 		name: "Cyan Blue",
@@ -16865,6 +17060,8 @@ function App() {
 	}, [busy]);
 	const [activeProviders, setActiveProviders] = (0, import_react.useState)(null);
 	const [termuxBarOpen, setTermuxBarOpen] = (0, import_react.useState)(false);
+	const [offlineChatMode, setOfflineChatMode] = (0, import_react.useState)(false);
+	const [deviceTelemetry, setDeviceTelemetry] = (0, import_react.useState)(null);
 	const [apkVaultOpen, setApkVaultOpen] = (0, import_react.useState)(false);
 	const [chatHistoryOpen, setChatHistoryOpen] = (0, import_react.useState)(false);
 	const [activeSessionId, setActiveSessionId] = (0, import_react.useState)(null);
@@ -17363,7 +17560,15 @@ function App() {
 			const detail = ev.detail;
 			applySharePayload(detail);
 		};
-		const onNativeVoiceCmd = () => {
+		const onNativeVoiceCmd = (ev) => {
+			let autoListen = true;
+			try {
+				const raw = ev.detail;
+				if (typeof raw === "string" && raw.trim()) {
+					const parsed = JSON.parse(raw);
+					if (typeof parsed.autoListen === "boolean") autoListen = parsed.autoListen;
+				} else if (raw && typeof raw === "object" && typeof raw.autoListen === "boolean") autoListen = raw.autoListen;
+			} catch {}
 			setState((prev) => ({
 				...prev,
 				view: "chat",
@@ -17371,10 +17576,10 @@ function App() {
 			}));
 			setSpeakerMuted(false);
 			setLiveVoiceChat(true);
-			if (!micWantedRef.current) window.setTimeout(() => {
+			if (autoListen && !micWantedRef.current) window.setTimeout(() => {
 				restartMicRef.current();
 			}, 120);
-			showToast("Floating Voice Command চালু হয়েছে — কথা বলুন…");
+			showToast(autoListen ? "Double-Tap Voice Command চালু হয়েছে — কথা বলুন…" : "Floating Voice Command চালু হয়েছে");
 		};
 		checkPendingNativeShare();
 		window.addEventListener("focus", checkPendingNativeShare);
@@ -17386,6 +17591,34 @@ function App() {
 			window.removeEventListener("bnx-native-voice-command", onNativeVoiceCmd);
 		};
 	}, [showToast]);
+	(0, import_react.useEffect)(() => {
+		if (!offlineChatMode) {
+			setDeviceTelemetry(null);
+			unloadLocalModelMemory();
+			return;
+		}
+		const syncTelemetry = () => {
+			const snap = readDeviceTelemetry();
+			setDeviceTelemetry(snap);
+			if (snap.modelLoaded && (snap.thermalStatus === "Hot" || snap.ramPercent >= 92 || snap.lowMemory)) {
+				unloadLocalModelMemory();
+				showToast(snap.thermalStatus === "Hot" ? "Device Hot detected — Offline model auto-paused & RAM freed for safety." : "Critical RAM detected — Offline model auto-unloaded to prevent crash.");
+			}
+		};
+		syncTelemetry();
+		const pollId = window.setInterval(syncTelemetry, 2500);
+		const onUnload = () => {
+			unloadLocalModelMemory();
+		};
+		window.addEventListener("pagehide", onUnload);
+		window.addEventListener("beforeunload", onUnload);
+		return () => {
+			window.clearInterval(pollId);
+			window.removeEventListener("pagehide", onUnload);
+			window.removeEventListener("beforeunload", onUnload);
+			unloadLocalModelMemory();
+		};
+	}, [offlineChatMode, showToast]);
 	(0, import_react.useEffect)(() => {
 		const applyTheme = () => {
 			const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
@@ -18958,7 +19191,25 @@ function App() {
 					return;
 				}
 			}
-			if (typeof navigator !== "undefined" && navigator.onLine === false) {
+			if (offlineChatMode || typeof navigator !== "undefined" && navigator.onLine === false) {
+				const snap = readDeviceTelemetry();
+				if (offlineChatMode) setDeviceTelemetry(snap);
+				if (!snap.safeToLoad && snap.safetyWarning) {
+					setState((prev) => ({
+						...prev,
+						turns: prev.turns.map((t) => t.id === turnId ? {
+							...t,
+							response: `**Safety Guard Paused Offline Model:** ${snap.safetyWarning}\n\nআপনার ফোন ঠান্ডা হওয়া বা RAM খালি না হওয়া পর্যন্ত ভারী লোকাল মডেল লোড স্থগিত রাখা হয়েছে।`,
+							model: "offline-safety-guard",
+							profileName: "Safety Guard",
+							ms: Math.max(1, Math.round(performance.now() - t0)),
+							streaming: false,
+							failed: false
+						} : t)
+					}));
+					setBusy(false);
+					return;
+				}
 				const localRes = await queryLocalOllamaChat(text, state.masterAgentMode ? "You are BNX AI STUDIO Master Agent running offline. Give direct, step-by-step runnable solutions." : casualSys, activeModel);
 				const offlineReply = localRes.ok ? localRes.text : `**অফলাইন লোকাল মোড সক্রিয়** — ইন্টারনেট ছাড়াই আপনার ডিভাইসে Ollama (\`127.0.0.1:11434\`) অথবা External Storage-এ \`tinyllama-1.1b-Q4_K_M.gguf\` চালু থাকলে সরাসরি উত্তর পাবেন।\n\nTermux-এ লোকাল মডেল চালু করতে:\n\`\`\`bash\nollama serve\nollama run llama3.2\n\`\`\``;
 				setState((prev) => ({
@@ -18976,7 +19227,7 @@ function App() {
 				setBusy(false);
 				return;
 			}
-			const response = await fetch("/api/chat/stream", {
+			const chatReqInit = {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				signal: reqAbort.signal,
@@ -18998,7 +19249,15 @@ function App() {
 						base64: img.base64
 					})) : void 0
 				})
-			});
+			};
+			let response;
+			try {
+				response = await fetch("/api/chat/stream", chatReqInit);
+			} catch (firstFetchErr) {
+				if (firstFetchErr instanceof Error && firstFetchErr.name === "AbortError") throw firstFetchErr;
+				await new Promise((r) => window.setTimeout(r, 450));
+				response = await fetch("/api/chat/stream", chatReqInit);
+			}
 			if (!response.ok) {
 				const errJson = await response.json().catch(() => ({}));
 				throw new Error(errJson.error || "সক্রিয় API প্রোভাইডার থেকে উত্তর পাওয়া যায়নি।");
@@ -19132,13 +19391,14 @@ function App() {
 				}));
 			} else {
 				failed = true;
-				const errMsg = err instanceof Error ? err.message : "Request failed.";
+				const rawErr = err instanceof Error ? err.message : "Request failed.";
+				const friendlyMsg = /failed to fetch|networkerror|load failed|fetch/i.test(rawErr) ? "API সার্ভারে সংযোগ করা যায়নি। আপনার ইন্টারনেট সংযোগ, ব্যাকএন্ড URL, অথবা CORS সেটিংস চেক করুন — অথবা Quick Actions মেনু থেকে \"Offline Chat Mode\" চালু করুন।" : rawErr;
 				setState((prev) => ({
 					...prev,
 					turns: prev.turns.map((t) => t.id === turnId ? {
 						...t,
 						failed: true,
-						response: `অনুরোধ সম্পন্ন করা যায়নি: ${errMsg}`
+						response: `সংযোগ সমস্যা: ${friendlyMsg}`
 					} : t)
 				}));
 			}
@@ -20107,7 +20367,7 @@ function App() {
 		showToast(`Macro সেভ হয়েছে: ${newMacro.name}`);
 	};
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "fixed inset-0 flex flex-col overflow-x-hidden bg-slate-50 text-slate-900 transition-colors dark:bg-[#070B14] dark:text-slate-100",
+		className: "fixed inset-0 flex h-[100dvh] flex-col overflow-hidden bg-slate-50 text-slate-900 transition-colors dark:bg-[#070B14] dark:text-slate-100",
 		children: [
 			customBgImage && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 				className: "pointer-events-none fixed inset-0 z-0 bg-cover bg-center transition-opacity duration-700",
@@ -20126,7 +20386,7 @@ function App() {
 				style: { background: `radial-gradient(circle at 18% 10%, ${activePalette.primary}, transparent 48%), radial-gradient(circle at 84% 26%, ${activePalette.secondary}, transparent 48%), radial-gradient(circle at 50% 92%, ${activePalette.primary}, transparent 52%)` }
 			}),
 			state.view !== "linux" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
-				className: "relative z-20 flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200/80 bg-white/85 px-2.5 py-2 backdrop-blur-xl transition-colors duration-[1800ms] dark:border-slate-800/80 dark:text-white sm:flex-nowrap sm:gap-2 sm:px-4",
+				className: "relative z-20 shrink-0 bnx-safe-top flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200/80 bg-white/85 px-2.5 pb-2 backdrop-blur-xl transition-colors duration-[1800ms] dark:border-slate-800/80 dark:text-white sm:flex-nowrap sm:gap-2 sm:px-4",
 				style: document.documentElement.classList.contains("dark") ? { backgroundColor: headerAccent } : void 0,
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "flex min-w-0 items-center gap-1.5",
@@ -20344,6 +20604,57 @@ function App() {
 					})]
 				});
 			})(),
+			state.view !== "linux" && offlineChatMode && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-emerald-500/35 bg-emerald-950/75 px-3 py-1.5 font-mono text-[10px] text-emerald-100 backdrop-blur-md sm:px-4",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-wrap items-center gap-3",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "inline-flex items-center gap-1 font-bold text-emerald-300",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" }), "OFFLINE"]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: deviceTelemetry?.thermalStatus === "Hot" ? "font-bold text-rose-300" : deviceTelemetry?.thermalStatus === "Warm" ? "font-bold text-amber-300" : "text-emerald-200",
+							children: [
+								"Thermal: ",
+								deviceTelemetry?.thermalStatus || "Normal",
+								deviceTelemetry?.thermalTempC ? ` (${deviceTelemetry.thermalTempC}°C)` : ""
+							]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: (deviceTelemetry?.ramPercent || 0) >= 85 ? "font-bold text-rose-300" : "text-cyan-200",
+							children: [
+								"RAM:",
+								" ",
+								deviceTelemetry?.ramTotalMb ? `${deviceTelemetry.ramUsedMb}/${deviceTelemetry.ramTotalMb} MB (${deviceTelemetry.ramPercent}%)` : "Monitoring…"
+							]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "text-slate-200",
+							children: [
+								"Model:",
+								" ",
+								deviceTelemetry?.modelFound ? `${deviceTelemetry.modelSizeMb} MB` : "External / Ollama"
+							]
+						})
+					]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center gap-2",
+					children: [deviceTelemetry?.safetyWarning && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-200",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShieldAlert, { className: "h-3 w-3" }), deviceTelemetry.safeToLoad ? "Caution" : "Paused"]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => {
+							setOfflineChatMode(false);
+							unloadLocalModelMemory();
+							showToast("Offline Mode বন্ধ — RAM ক্লিন করা হয়েছে");
+						},
+						className: "rounded-md border border-emerald-400/40 bg-emerald-500/20 px-2 py-0.5 text-[9px] font-bold text-emerald-100 hover:bg-emerald-500/35",
+						children: "Exit Offline"
+					})]
+				})]
+			}),
 			state.view === "chat" && termuxBarOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_react.Suspense, {
 				fallback: null,
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TopTermuxConsole, {
@@ -20418,7 +20729,7 @@ function App() {
 						setShowScrollToBottom(true);
 					}
 				},
-				className: `relative z-10 flex-1 overflow-y-auto px-3 pt-3 sm:px-4 ${state.view === "chat" ? "pb-48" : "pb-32"}`,
+				className: `relative z-10 min-h-0 flex-1 overflow-y-auto px-3 pt-3 sm:px-4 ${state.view === "chat" ? "pb-48" : "pb-32"}`,
 				children: [
 					state.view === "chat" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChatView, {
 						turns: state.turns,
@@ -20646,7 +20957,7 @@ function App() {
 			}),
 			state.view === "chat" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				"aria-hidden": busy && !isListening,
-				className: `pointer-events-none fixed inset-x-0 bottom-[96px] z-20 mx-auto w-full max-w-4xl px-3 pb-[env(safe-area-inset-bottom)] transition-all duration-300 ease-out sm:px-4 ${busy && !isListening ? "invisible translate-y-24 opacity-0" : "visible translate-y-0 opacity-100"}`,
+				className: `pointer-events-none fixed inset-x-0 bottom-[96px] z-20 mx-auto w-full max-w-4xl px-3 bnx-safe-bottom transition-all duration-300 ease-out sm:px-4 ${busy && !isListening ? "invisible translate-y-24 opacity-0" : "visible translate-y-0 opacity-100"}`,
 				children: [
 					activeResumedProject && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "pointer-events-auto mb-2 flex items-center justify-between gap-2 rounded-2xl border border-cyan-500/40 bg-slate-950/90 px-3 py-1.5 text-[11px] text-cyan-200 shadow-lg backdrop-blur-md",
@@ -20806,6 +21117,32 @@ function App() {
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									className: "rounded-md bg-slate-200/80 px-1.5 py-0.5 text-[10px] dark:bg-slate-800",
 									children: liveVoiceChat ? "ON" : "OFF"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => {
+									const next = !offlineChatMode;
+									setActionMenuOpen(false);
+									if (next) {
+										const snap = readDeviceTelemetry();
+										setDeviceTelemetry(snap);
+										if (!snap.safeToLoad && snap.safetyWarning) showToast(snap.safetyWarning);
+										else showToast("Offline Chat Mode ON — Local Ollama / .gguf (RAM Guard active)");
+										setOfflineChatMode(true);
+									} else {
+										setOfflineChatMode(false);
+										unloadLocalModelMemory();
+										showToast("Offline Chat Mode OFF — RAM cleared");
+									}
+								},
+								className: `mt-1 flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-bold transition ${offlineChatMode ? "bg-emerald-500/20 text-emerald-600 dark:text-emerald-300" : "text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "flex items-center gap-2",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Terminal, { className: "h-4 w-4 text-emerald-500" }), "Offline Chat (Local LLM)"]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "rounded-md bg-slate-200/80 px-1.5 py-0.5 text-[10px] dark:bg-slate-800",
+									children: offlineChatMode ? "ON" : "OFF"
 								})]
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -22048,21 +22385,27 @@ var ErrorBoundary = class extends import_react.Component {
 };
 // src/main.tsx
 if (typeof window !== "undefined") {
-	const nativeBridge = window.BnxNative;
-	if ((nativeBridge || window.__BNX_BACKEND_URL__) && !window.__BNX_FETCH_PATCHED__) {
-		window.__BNX_FETCH_PATCHED__ = true;
+	const win = window;
+	if (!win.__BNX_FETCH_PATCHED__) {
+		win.__BNX_FETCH_PATCHED__ = true;
 		const origFetch = window.fetch.bind(window);
 		window.fetch = (input, init) => {
 			try {
-				const base = (nativeBridge?.getBackendUrl?.() || window.__BNX_BACKEND_URL__ || "").trim().replace(/\/+$/, "");
-				if (base && /^https?:\/\//i.test(base)) {
-					if (typeof input === "string" && (input.startsWith("/api/") || input.startsWith("/preview/"))) return origFetch(`${base}${input}`, init);
-					if (input instanceof URL && input.origin === window.location.origin && (input.pathname.startsWith("/api/") || input.pathname.startsWith("/preview/"))) return origFetch(`${base}${input.pathname}${input.search}${input.hash}`, init);
+				const base = (win.BnxNative?.getBackendUrl?.() || win.__BNX_BACKEND_URL__ || "").trim().replace(/\/+$/, "");
+				const isNativeOrigin = window.location.hostname === "appassets.androidplatform.net" || window.location.protocol === "file:";
+				if (base && /^https?:\/\//i.test(base) && (isNativeOrigin || Boolean(win.BnxNative))) {
+					const nextInit = {
+						...init,
+						mode: init?.mode ?? "cors",
+						credentials: init?.credentials ?? "omit"
+					};
+					if (typeof input === "string" && (input.startsWith("/api/") || input.startsWith("/preview/"))) return origFetch(`${base}${input}`, nextInit);
+					if (input instanceof URL && input.origin === window.location.origin && (input.pathname.startsWith("/api/") || input.pathname.startsWith("/preview/"))) return origFetch(`${base}${input.pathname}${input.search}${input.hash}`, nextInit);
 					if (input instanceof Request) {
 						const parsed = new URL(input.url, window.location.origin);
 						if (parsed.origin === window.location.origin && (parsed.pathname.startsWith("/api/") || parsed.pathname.startsWith("/preview/"))) {
 							const targetUrl = `${base}${parsed.pathname}${parsed.search}${parsed.hash}`;
-							return origFetch(new Request(targetUrl, input), init);
+							return origFetch(new Request(targetUrl, input), nextInit);
 						}
 					}
 				}

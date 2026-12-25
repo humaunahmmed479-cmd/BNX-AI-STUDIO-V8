@@ -144,8 +144,32 @@ export function subscribeFirebaseAuth(cb: (user: User | null) => void): Unsubscr
 }
 
 export async function signInWithGooglePopup(): Promise<User> {
-  const cred = await signInWithPopup(auth, googleProvider);
-  return cred.user;
+  try {
+    const cred = await signInWithPopup(auth, googleProvider);
+    return cred.user;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'appassets.androidplatform.net';
+    if (code === 'auth/unauthorized-domain') {
+      throw new Error(
+        `এই ডোমেইনটি (${host}) Firebase Authorized Domains-এ যুক্ত নেই। Firebase Console → Authentication → Settings → Authorized domains-এ "${host}" (এবং Android SHA-1 ফিঙ্গারপ্রিন্ট Project Settings-এ) যোগ করুন, অথবা আপাতত নিচে Email & Password দিয়ে লগইন করুন।`
+      );
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error(
+        'ব্রাউজার/WebView পপআপ ব্লক করেছে। পপআপ অনুমতি দিন অথবা Email & Password দিয়ে লগইন করুন।'
+      );
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Google সাইন-ইন বাতিল করা হয়েছে। আবার চেষ্টা করুন।');
+    }
+    if (code === 'auth/network-request-failed') {
+      throw new Error('ইন্টারনেট সংযোগ পাওয়া যায়নি। নেটওয়ার্ক চেক করে আবার চেষ্টা করুন।');
+    }
+    throw new Error(
+      err instanceof Error ? err.message : 'Google সাইন-ইন সম্পন্ন করা যায়নি।'
+    );
+  }
 }
 
 export async function signOutFirebase(): Promise<void> {

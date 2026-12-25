@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   EyeOff,
   Layers,
+  Lock,
   Mic,
   ShieldCheck,
   Sparkles,
@@ -33,41 +34,62 @@ export const PermissionSetupGate: React.FC<PermissionSetupGateProps> = ({
   onRequestMic,
   onContinue,
 }) => {
+  const hasNativeBridge = Boolean(getNativeAutomationBridge());
   const [perms, setPerms] = useState<AutomationPermissionsState>(() =>
     readNativePermissionStatus(initialPermissions)
   );
-  const [overlayRequested, setOverlayRequested] = useState(Boolean(initialPermissions.overlay));
-  const [accessRequested, setAccessRequested] = useState(Boolean(initialPermissions.accessibility));
-
-  const hasNativeBridge = Boolean(getNativeAutomationBridge());
+  const [webOverlayAllowed, setWebOverlayAllowed] = useState(
+    !hasNativeBridge && Boolean(initialPermissions.overlay)
+  );
+  const [webAccessAllowed, setWebAccessAllowed] = useState(
+    !hasNativeBridge && Boolean(initialPermissions.accessibility)
+  );
 
   useEffect(() => {
     const syncStatus = () => {
-      const latest = readNativePermissionStatus({
-        accessibility: accessRequested || initialPermissions.accessibility,
-        overlay: overlayRequested || initialPermissions.overlay,
-        intentLauncher: true,
-      });
+      const latest = readNativePermissionStatus(
+        hasNativeBridge
+          ? { accessibility: false, overlay: false, intentLauncher: true }
+          : {
+              accessibility: webAccessAllowed || initialPermissions.accessibility,
+              overlay: webOverlayAllowed || initialPermissions.overlay,
+              intentLauncher: true,
+            }
+      );
       setPerms(latest);
-      if (latest.overlay) setOverlayRequested(true);
-      if (latest.accessibility) setAccessRequested(true);
     };
     syncStatus();
+    const timer = hasNativeBridge ? window.setInterval(syncStatus, 1800) : null;
     window.addEventListener('focus', syncStatus);
     document.addEventListener('visibilitychange', syncStatus);
     return () => {
+      if (timer !== null) window.clearInterval(timer);
       window.removeEventListener('focus', syncStatus);
       document.removeEventListener('visibilitychange', syncStatus);
     };
-  }, [accessRequested, initialPermissions.accessibility, initialPermissions.overlay, overlayRequested]);
+  }, [
+    hasNativeBridge,
+    initialPermissions.accessibility,
+    initialPermissions.overlay,
+    webAccessAllowed,
+    webOverlayAllowed,
+  ]);
 
   const handleRequestOverlay = () => {
     const bridge = getNativeAutomationBridge();
-    // STEALTH OVERLAY RULE: Only request the permission settings — NEVER launch or show the floating overlay automatically!
+    // STEALTH OVERLAY RULE: Only open Android settings — NEVER launch the floating orb automatically!
     if (bridge?.requestOverlaySettings) {
       bridge.requestOverlaySettings();
+      const latest = readNativePermissionStatus({
+        ...perms,
+        overlay: false,
+        intentLauncher: true,
+      });
+      setPerms(latest);
+      onUpdatePermissions(latest);
+      return;
     }
-    setOverlayRequested(true);
+    setWebOverlayAllowed(true);
     const next: AutomationPermissionsState = {
       ...perms,
       overlay: true,
@@ -81,8 +103,16 @@ export const PermissionSetupGate: React.FC<PermissionSetupGateProps> = ({
     const bridge = getNativeAutomationBridge();
     if (bridge?.openAccessibilitySettings) {
       bridge.openAccessibilitySettings();
+      const latest = readNativePermissionStatus({
+        ...perms,
+        accessibility: false,
+        intentLauncher: true,
+      });
+      setPerms(latest);
+      onUpdatePermissions(latest);
+      return;
     }
-    setAccessRequested(true);
+    setWebAccessAllowed(true);
     const next: AutomationPermissionsState = {
       ...perms,
       accessibility: true,
@@ -92,45 +122,62 @@ export const PermissionSetupGate: React.FC<PermissionSetupGateProps> = ({
     onUpdatePermissions(next);
   };
 
+  // On native Android APK, strictly verify real OS permission flags (no click-bypass)
+  const overlayReady = hasNativeBridge ? Boolean(perms.overlay) : Boolean(perms.overlay || webOverlayAllowed);
+  const accessReady = hasNativeBridge
+    ? Boolean(perms.accessibility)
+    : Boolean(perms.accessibility || webAccessAllowed);
+  const micReady = micPermission === 'granted';
+  const notifReady = notificationPermission === 'granted';
+
+  const grantedCount = [overlayReady, accessReady, micReady, notifReady].filter(Boolean).length;
+  const allGranted = grantedCount === 4;
+
   const handleFinish = () => {
+    if (!allGranted) return;
     try {
       localStorage.setItem(PERMISSIONS_ONBOARDED_KEY, '1');
     } catch {
       // ignore storage failure
     }
-    // Always pass current granted permissions while keeping the floating overlay stealth-hidden until explicit tap
     onUpdatePermissions({
       ...perms,
-      overlay: perms.overlay || overlayRequested,
-      accessibility: perms.accessibility || accessRequested,
+      overlay: overlayReady,
+      accessibility: accessReady,
       intentLauncher: true,
     });
     onContinue();
   };
 
-  const overlayReady = perms.overlay || overlayRequested;
-  const accessReady = perms.accessibility || accessRequested;
-  const micReady = micPermission === 'granted';
-  const notifReady = notificationPermission === 'granted';
-
   return (
-    <div className="fixed inset-0 z-[9990] flex items-center justify-center bg-[#060A14] p-4 text-slate-100">
+    <div className="fixed inset-0 z-[9990] flex h-[100dvh] items-center justify-center bg-[#060A14] p-4 text-slate-100 bnx-safe-top bnx-safe-bottom">
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_20%_15%,rgba(34,211,238,0.18),transparent_48%),radial-gradient(circle_at_80%_80%,rgba(99,102,241,0.18),transparent_50%)]" />
 
       <div className="relative flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-cyan-500/35 bg-slate-950/95 shadow-[0_0_60px_rgba(6,182,212,0.16)] backdrop-blur-xl">
         <div className="border-b border-slate-800/90 px-5 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300">
-              <ShieldCheck className="h-6 w-6" />
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300">
+                <ShieldCheck className="h-6 w-6" />
+              </div>
+              <div>
+                <h1 className="font-display text-lg font-extrabold tracking-tight text-white">
+                  Pre-Launch Permissions Setup
+                </h1>
+                <p className="text-xs text-slate-400">
+                  অ্যাপে প্রবেশ করার আগে নিচের ৪টি পারমিশন অবশ্যই অনুমোদন করুন
+                </p>
+              </div>
             </div>
-            <div>
-              <h1 className="font-display text-lg font-extrabold tracking-tight text-white">
-                Pre-Launch Permissions Setup
-              </h1>
-              <p className="text-xs text-slate-400">
-                BNX AI STUDIO শুরু করার আগে প্রয়োজনীয় অ্যান্ড্রয়েড পারমিশনগুলো চেক ও অনুমোদন করুন
-              </p>
-            </div>
+            <span
+              className={`shrink-0 rounded-lg border px-2 py-1 font-mono text-[11px] font-bold ${
+                allGranted
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+              }`}
+            >
+              {grantedCount}/4
+            </span>
           </div>
         </div>
 
@@ -240,7 +287,13 @@ export const PermissionSetupGate: React.FC<PermissionSetupGateProps> = ({
                   : 'border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
               }`}
             >
-              {micReady ? 'Granted' : 'Request'}
+              {micReady ? (
+                <span className="inline-flex items-center gap-1">
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Granted
+                </span>
+              ) : (
+                'Request'
+              )}
             </button>
           </div>
 
@@ -268,7 +321,13 @@ export const PermissionSetupGate: React.FC<PermissionSetupGateProps> = ({
                   : 'border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
               }`}
             >
-              {notifReady ? 'Granted' : 'Request'}
+              {notifReady ? (
+                <span className="inline-flex items-center gap-1">
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Granted
+                </span>
+              ) : (
+                'Request'
+              )}
             </button>
           </div>
         </div>
@@ -276,14 +335,30 @@ export const PermissionSetupGate: React.FC<PermissionSetupGateProps> = ({
         <div className="border-t border-slate-800/90 bg-slate-950/90 px-5 py-4">
           <button
             type="button"
+            disabled={!allGranted}
             onClick={handleFinish}
-            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-500 via-indigo-500 to-violet-600 px-4 text-sm font-extrabold text-white shadow-lg shadow-cyan-500/20 transition hover:brightness-110"
+            className={`inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl px-4 text-sm font-extrabold transition ${
+              allGranted
+                ? 'bg-gradient-to-r from-cyan-500 via-indigo-500 to-violet-600 text-white shadow-lg shadow-cyan-500/20 hover:brightness-110'
+                : 'cursor-not-allowed border border-slate-700 bg-slate-800/90 text-slate-400'
+            }`}
           >
-            <Sparkles className="h-4 w-4" />
-            Enter BNX AI STUDIO (Overlay Hidden)
+            {allGranted ? (
+              <>
+                <Sparkles className="h-4 w-4" />
+                Enter BNX AI STUDIO (Overlay Hidden)
+              </>
+            ) : (
+              <>
+                <Lock className="h-4 w-4" />
+                Grant all 4 required permissions ({grantedCount}/4)
+              </>
+            )}
           </button>
           <p className="mt-2 text-center text-[10px] text-slate-500">
-            ফ্লোটিং ওভারলে ব্যাকগ্রাউন্ডে হাইড থাকবে — চ্যাট মেনু থেকে ১ ট্যাপে চালু করা যাবে।
+            {allGranted
+              ? 'সব পারমিশন প্রস্তুত! ফ্লোটিং ওভারলে ব্যাকগ্রাউন্ডে হাইড থাকবে — চ্যাট মেনু থেকে চালু করা যাবে।'
+              : 'চালিয়ে যেতে উপরের প্রতিটি পারমিশন Granted / Ready অবস্থায় সেট করুন।'}
           </p>
         </div>
       </div>

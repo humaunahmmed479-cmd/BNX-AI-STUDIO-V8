@@ -28,6 +28,25 @@ export interface PendingSharePayload {
   images?: Array<{ name?: string; mimeType?: string; dataUrl?: string }>;
 }
 
+export interface DeviceTelemetrySnapshot {
+  safeToLoad: boolean;
+  safetyWarning: string;
+  ramTotalMb: number;
+  ramAvailMb: number;
+  ramUsedMb: number;
+  ramPercent: number;
+  lowMemory: boolean;
+  cpuCores: number;
+  thermalStatus: 'Normal' | 'Warm' | 'Hot';
+  thermalTempC: number;
+  modelFound: boolean;
+  modelFileName: string;
+  modelPath: string;
+  modelSizeMb: number;
+  modelLoaded: boolean;
+  isNative: boolean;
+}
+
 export interface BnxNativeBridge {
   requestNotifications?: () => void;
   notify?: (title: string, message: string) => void;
@@ -48,6 +67,12 @@ export interface BnxNativeBridge {
   stopNativeSpeech?: () => boolean;
   executeAppAction?: (payloadJson: string) => string;
   getLocalGgufStatus?: () => string;
+  getDeviceTelemetry?: () => string;
+  checkGgufSafety?: (sizeBytes: number) => string;
+  markLocalModelLoaded?: (loaded: boolean) => string;
+  unloadLocalModel?: () => string;
+  performAccessibilityClick?: (targetText: string) => boolean;
+  performAccessibilityScroll?: (forward: boolean) => boolean;
   openGgufFilePicker?: () => boolean;
   requestAllFilesAccess?: () => boolean;
 }
@@ -110,6 +135,95 @@ export function readNativePermissionStatus(
     // ignore parse error
   }
   return fallback;
+}
+
+export function readDeviceTelemetry(): DeviceTelemetrySnapshot {
+  const bridge = getNativeAutomationBridge();
+  if (bridge?.getDeviceTelemetry) {
+    try {
+      const parsed = JSON.parse(bridge.getDeviceTelemetry()) as Partial<DeviceTelemetrySnapshot>;
+      const status =
+        parsed.thermalStatus === 'Hot' || parsed.thermalStatus === 'Warm'
+          ? parsed.thermalStatus
+          : 'Normal';
+      return {
+        safeToLoad: parsed.safeToLoad !== false,
+        safetyWarning: typeof parsed.safetyWarning === 'string' ? parsed.safetyWarning : '',
+        ramTotalMb: Number(parsed.ramTotalMb) || 0,
+        ramAvailMb: Number(parsed.ramAvailMb) || 0,
+        ramUsedMb: Number(parsed.ramUsedMb) || 0,
+        ramPercent: Math.min(100, Math.max(0, Number(parsed.ramPercent) || 0)),
+        lowMemory: Boolean(parsed.lowMemory),
+        cpuCores: Number(parsed.cpuCores) || 1,
+        thermalStatus: status,
+        thermalTempC: Number(parsed.thermalTempC) || 0,
+        modelFound: Boolean(parsed.modelFound),
+        modelFileName:
+          typeof parsed.modelFileName === 'string'
+            ? parsed.modelFileName
+            : 'tinyllama-1.1b-Q4_K_M.gguf',
+        modelPath: typeof parsed.modelPath === 'string' ? parsed.modelPath : '',
+        modelSizeMb: Number(parsed.modelSizeMb) || 0,
+        modelLoaded: Boolean(parsed.modelLoaded),
+        isNative: true,
+      };
+    } catch {
+      // fall through to browser fallback
+    }
+  }
+
+  // Honest browser-only telemetry fallback when running outside Android APK
+  const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & { deviceMemory?: number }) : undefined;
+  const approxTotalMb = nav?.deviceMemory ? Math.round(nav.deviceMemory * 1024) : 0;
+  const perfMem =
+    typeof performance !== 'undefined'
+      ? (performance as Performance & {
+          memory?: { usedJSHeapSize?: number; totalJSHeapSize?: number };
+        }).memory
+      : undefined;
+  const usedMb = perfMem?.usedJSHeapSize
+    ? Math.round(perfMem.usedJSHeapSize / (1024 * 1024))
+    : 0;
+  const ramPercent =
+    approxTotalMb > 0 ? Math.min(100, Math.max(0, Math.round((usedMb / approxTotalMb) * 100))) : 0;
+
+  return {
+    safeToLoad: approxTotalMb === 0 || approxTotalMb >= 2200,
+    safetyWarning:
+      approxTotalMb > 0 && approxTotalMb < 2200
+        ? `Low device RAM detected (~${approxTotalMb} MB). Avoid loading large .gguf models.`
+        : '',
+    ramTotalMb: approxTotalMb,
+    ramAvailMb: approxTotalMb > 0 ? Math.max(0, approxTotalMb - usedMb) : 0,
+    ramUsedMb: usedMb,
+    ramPercent,
+    lowMemory: false,
+    cpuCores: nav?.hardwareConcurrency || 4,
+    thermalStatus: 'Normal',
+    thermalTempC: 0,
+    modelFound: false,
+    modelFileName: 'tinyllama-1.1b-Q4_K_M.gguf',
+    modelPath: '',
+    modelSizeMb: 0,
+    modelLoaded: false,
+    isNative: false,
+  };
+}
+
+export function unloadLocalModelMemory(): { ok: boolean; clearedTempFiles?: number } {
+  const bridge = getNativeAutomationBridge();
+  if (bridge?.unloadLocalModel) {
+    try {
+      const parsed = JSON.parse(bridge.unloadLocalModel()) as {
+        ok?: boolean;
+        clearedTempFiles?: number;
+      };
+      return { ok: parsed.ok !== false, clearedTempFiles: parsed.clearedTempFiles };
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: true, clearedTempFiles: 0 };
 }
 
 export function detectDualModeRequest(rawPrompt: string): DualModeDetection {

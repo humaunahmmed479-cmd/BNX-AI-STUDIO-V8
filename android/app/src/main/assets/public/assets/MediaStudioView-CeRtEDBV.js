@@ -1,7 +1,7 @@
 import { r as __toESM } from "./rolldown-runtime-DmbVjlHr.js";
 import { r as require_react, t as require_jsx_runtime } from "./react_vendor-bryvzHt-.js";
 import { A as Scissors, Gt as CircleCheck, J as Monitor, Mt as Eraser, Pt as Download, Rt as Copy, T as Share2, Tt as Film, Zt as Camera, _ as Square, at as LoaderCircle, b as SlidersVertical, d as UserCheck, dt as Image$1, en as Bookmark, f as Upload, l as Volume2, o as WandSparkles, q as Music2, v as Sparkles, w as ShieldAlert, z as Play } from "./ui_icons-BiBKu8x9.js";
-import { S as bakeWatermarkOnImageDataUrl, n as ImageGenShimmerGrid, x as bakeWatermarkOnCanvas } from "./index-C59_jt4s.js";
+import { S as bakeWatermarkOnImageDataUrl, n as ImageGenShimmerGrid, x as bakeWatermarkOnCanvas } from "./index-d7DRuO5j.js";
 // src/components/MediaStudioView.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();

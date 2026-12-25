@@ -1,7 +1,7 @@
 import { r as __toESM } from "./rolldown-runtime-DmbVjlHr.js";
 import { r as require_react, t as require_jsx_runtime } from "./react_vendor-bryvzHt-.js";
 import { C as ShieldCheck, J as Monitor, N as Rocket, P as RefreshCw, Pt as Download, Wt as Circle, X as Minimize2, _ as Square, at as LoaderCircle, en as Bookmark, et as Maximize2, g as TabletSmartphone, ht as Globe, i as Wifi, jt as ExternalLink, n as X, nn as BatteryCharging, p as TriangleAlert, rn as ArrowLeft, y as Smartphone, zt as Columns2 } from "./ui_icons-BiBKu8x9.js";
-import { C as embedWatermarkInHtml } from "./index-C59_jt4s.js";
+import { C as embedWatermarkInHtml } from "./index-d7DRuO5j.js";
 // src/components/HtmlPreviewModal.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();

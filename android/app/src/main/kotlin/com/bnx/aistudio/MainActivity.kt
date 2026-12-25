@@ -283,8 +283,12 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (intent.getStringExtra("bnx_action") == "voice_command") {
+            val autoListen = intent.getBooleanExtra("auto_listen", true)
             AutomationBridge.pendingVoiceCommand = true
-            AutomationBridge.dispatchJsEvent("bnx-native-voice-command", "{}")
+            AutomationBridge.dispatchJsEvent(
+                "bnx-native-voice-command",
+                JSONObject().apply { put("autoListen", autoListen) }.toString()
+            )
         }
     }
 
@@ -551,7 +555,10 @@ class MainActivity : ComponentActivity() {
                                         }
                                         if (AutomationBridge.pendingVoiceCommand) {
                                             AutomationBridge.pendingVoiceCommand = false
-                                            AutomationBridge.dispatchJsEvent("bnx-native-voice-command", "{}")
+                                            AutomationBridge.dispatchJsEvent(
+                                                "bnx-native-voice-command",
+                                                JSONObject().apply { put("autoListen", true) }.toString()
+                                            )
                                         }
                                     }
                                 }
@@ -630,6 +637,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        ExternalModelManager.unloadModelAndFreeRam(this)
         AutomationBridge.attachWebView(null)
         automationBridge?.cleanup()
         webViewInstance?.destroy()

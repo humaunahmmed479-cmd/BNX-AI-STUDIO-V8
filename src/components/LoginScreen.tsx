@@ -357,13 +357,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         </button>
 
         {msg.text && (
-          <p
-            className={`mt-3 text-center text-xs font-medium ${
-              msg.type === 'err' ? 'text-rose-400' : 'text-emerald-400'
+          <div
+            role="alert"
+            className={`mt-3 rounded-xl border px-3 py-2 text-center text-xs leading-relaxed font-medium ${
+              msg.type === 'err'
+                ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
             }`}
           >
             {msg.text}
-          </p>
+          </div>
         )}
       </form>
 

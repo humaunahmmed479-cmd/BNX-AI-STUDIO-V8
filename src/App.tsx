@@ -92,10 +92,13 @@ import {
 } from './lib/storage';
 import {
   type BnxNativeBridge,
+  type DeviceTelemetrySnapshot,
   type PendingSharePayload,
   detectDualModeRequest,
   executeAppAutomation,
+  readDeviceTelemetry,
   readNativePermissionStatus,
+  unloadLocalModelMemory,
   validateSafeAutomationCommand,
 } from './lib/automation';
 import {
@@ -453,6 +456,8 @@ export default function App() {
   }, [busy]);
   const [activeProviders, setActiveProviders] = useState<ActiveProvidersSummary | null>(null);
   const [termuxBarOpen, setTermuxBarOpen] = useState(false);
+  const [offlineChatMode, setOfflineChatMode] = useState(false);
+  const [deviceTelemetry, setDeviceTelemetry] = useState<DeviceTelemetrySnapshot | null>(null);
   const [apkVaultOpen, setApkVaultOpen] = useState(false);
   const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -1138,16 +1143,32 @@ export default function App() {
       applySharePayload(detail);
     };
 
-    const onNativeVoiceCmd = () => {
+    const onNativeVoiceCmd = (ev: Event) => {
+      let autoListen = true;
+      try {
+        const raw = (ev as CustomEvent<string | { autoListen?: boolean }>).detail;
+        if (typeof raw === 'string' && raw.trim()) {
+          const parsed = JSON.parse(raw) as { autoListen?: boolean };
+          if (typeof parsed.autoListen === 'boolean') autoListen = parsed.autoListen;
+        } else if (raw && typeof raw === 'object' && typeof raw.autoListen === 'boolean') {
+          autoListen = raw.autoListen;
+        }
+      } catch {
+        // default autoListen true
+      }
       setState((prev) => ({ ...prev, view: 'chat', ttsEnabled: true }));
       setSpeakerMuted(false);
       setLiveVoiceChat(true);
-      if (!micWantedRef.current) {
+      if (autoListen && !micWantedRef.current) {
         window.setTimeout(() => {
           void restartMicRef.current();
         }, 120);
       }
-      showToast('Floating Voice Command চালু হয়েছে — কথা বলুন…');
+      showToast(
+        autoListen
+          ? 'Double-Tap Voice Command চালু হয়েছে — কথা বলুন…'
+          : 'Floating Voice Command চালু হয়েছে'
+      );
     };
 
     checkPendingNativeShare();
@@ -1160,6 +1181,42 @@ export default function App() {
       window.removeEventListener('bnx-native-voice-command', onNativeVoiceCmd);
     };
   }, [showToast]);
+
+  // Live RAM / Thermal / Model telemetry ONLY when Offline Chat Mode is ON + instant cleanup on exit
+  useEffect(() => {
+    if (!offlineChatMode) {
+      setDeviceTelemetry(null);
+      unloadLocalModelMemory();
+      return;
+    }
+
+    const syncTelemetry = () => {
+      const snap = readDeviceTelemetry();
+      setDeviceTelemetry(snap);
+      if (snap.modelLoaded && (snap.thermalStatus === 'Hot' || snap.ramPercent >= 92 || snap.lowMemory)) {
+        unloadLocalModelMemory();
+        showToast(
+          snap.thermalStatus === 'Hot'
+            ? 'Device Hot detected — Offline model auto-paused & RAM freed for safety.'
+            : 'Critical RAM detected — Offline model auto-unloaded to prevent crash.'
+        );
+      }
+    };
+
+    syncTelemetry();
+    const pollId = window.setInterval(syncTelemetry, 2500);
+    const onUnload = () => {
+      unloadLocalModelMemory();
+    };
+    window.addEventListener('pagehide', onUnload);
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.clearInterval(pollId);
+      window.removeEventListener('pagehide', onUnload);
+      window.removeEventListener('beforeunload', onUnload);
+      unloadLocalModelMemory();
+    };
+  }, [offlineChatMode, showToast]);
 
   useEffect(() => {
     const applyTheme = () => {
@@ -3131,7 +3188,29 @@ export default function App() {
       }
 
       // Zero-latency offline routing directly to local loopback Ollama / local model
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (offlineChatMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        const snap = readDeviceTelemetry();
+        if (offlineChatMode) setDeviceTelemetry(snap);
+        if (!snap.safeToLoad && snap.safetyWarning) {
+          setState((prev) => ({
+            ...prev,
+            turns: prev.turns.map((t) =>
+              t.id === turnId
+                ? {
+                    ...t,
+                    response: `**Safety Guard Paused Offline Model:** ${snap.safetyWarning}\n\nআপনার ফোন ঠান্ডা হওয়া বা RAM খালি না হওয়া পর্যন্ত ভারী লোকাল মডেল লোড স্থগিত রাখা হয়েছে।`,
+                    model: 'offline-safety-guard',
+                    profileName: 'Safety Guard',
+                    ms: Math.max(1, Math.round(performance.now() - t0)),
+                    streaming: false,
+                    failed: false,
+                  }
+                : t
+            ),
+          }));
+          setBusy(false);
+          return;
+        }
         const localRes = await queryLocalOllamaChat(
           text,
           state.masterAgentMode
@@ -3162,7 +3241,7 @@ export default function App() {
         return;
       }
 
-      const response = await fetch('/api/chat/stream', {
+      const chatReqInit: RequestInit = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: reqAbort.signal,
@@ -3185,7 +3264,19 @@ export default function App() {
             ? effectiveImages.map((img) => ({ mimeType: img.mimeType, base64: img.base64 }))
             : undefined,
         }),
-      });
+      };
+
+      let response: Response;
+      try {
+        response = await fetch('/api/chat/stream', chatReqInit);
+      } catch (firstFetchErr) {
+        if (firstFetchErr instanceof Error && firstFetchErr.name === 'AbortError') {
+          throw firstFetchErr;
+        }
+        // Single fast retry for transient WebView/mobile network drops
+        await new Promise((r) => window.setTimeout(r, 450));
+        response = await fetch('/api/chat/stream', chatReqInit);
+      }
 
       if (!response.ok) {
         const errJson = await response.json().catch(() => ({}));
@@ -3386,12 +3477,16 @@ export default function App() {
         }));
       } else {
         failed = true;
-        const errMsg = err instanceof Error ? err.message : 'Request failed.';
+        const rawErr = err instanceof Error ? err.message : 'Request failed.';
+        const isFetchNetworkErr = /failed to fetch|networkerror|load failed|fetch/i.test(rawErr);
+        const friendlyMsg = isFetchNetworkErr
+          ? 'API সার্ভারে সংযোগ করা যায়নি। আপনার ইন্টারনেট সংযোগ, ব্যাকএন্ড URL, অথবা CORS সেটিংস চেক করুন — অথবা Quick Actions মেনু থেকে "Offline Chat Mode" চালু করুন।'
+          : rawErr;
         setState((prev) => ({
           ...prev,
           turns: prev.turns.map((t) =>
             t.id === turnId
-              ? { ...t, failed: true, response: `অনুরোধ সম্পন্ন করা যায়নি: ${errMsg}` }
+              ? { ...t, failed: true, response: `সংযোগ সমস্যা: ${friendlyMsg}` }
               : t
           ),
         }));
@@ -4589,7 +4684,7 @@ export default function App() {
   };
 
   return (
-    <div className="fixed inset-0 flex flex-col overflow-x-hidden bg-slate-50 text-slate-900 transition-colors dark:bg-[#070B14] dark:text-slate-100">
+    <div className="fixed inset-0 flex h-[100dvh] flex-col overflow-hidden bg-slate-50 text-slate-900 transition-colors dark:bg-[#070B14] dark:text-slate-100">
       {customBgImage && (
         <div
           className="pointer-events-none fixed inset-0 z-0 bg-cover bg-center transition-opacity duration-700"
@@ -4624,7 +4719,7 @@ export default function App() {
       {/* Top App Bar — Hidden completely in Linux AI mode so terminal sits unobstructed */}
       {state.view !== 'linux' && (
       <header
-        className="relative z-20 flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200/80 bg-white/85 px-2.5 py-2 backdrop-blur-xl transition-colors duration-[1800ms] dark:border-slate-800/80 dark:text-white sm:flex-nowrap sm:gap-2 sm:px-4"
+        className="relative z-20 shrink-0 bnx-safe-top flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200/80 bg-white/85 px-2.5 pb-2 backdrop-blur-xl transition-colors duration-[1800ms] dark:border-slate-800/80 dark:text-white sm:flex-nowrap sm:gap-2 sm:px-4"
         style={
           document.documentElement.classList.contains('dark')
             ? { backgroundColor: headerAccent }
@@ -4960,6 +5055,67 @@ export default function App() {
         );
       })()}
 
+      {/* Real-Time Top Telemetry Bar — Visible ONLY when Offline Chat Mode is ON */}
+      {state.view !== 'linux' && offlineChatMode && (
+        <div className="relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-emerald-500/35 bg-emerald-950/75 px-3 py-1.5 font-mono text-[10px] text-emerald-100 backdrop-blur-md sm:px-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1 font-bold text-emerald-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              OFFLINE
+            </span>
+            <span
+              className={
+                deviceTelemetry?.thermalStatus === 'Hot'
+                  ? 'font-bold text-rose-300'
+                  : deviceTelemetry?.thermalStatus === 'Warm'
+                  ? 'font-bold text-amber-300'
+                  : 'text-emerald-200'
+              }
+            >
+              Thermal: {deviceTelemetry?.thermalStatus || 'Normal'}
+              {deviceTelemetry?.thermalTempC ? ` (${deviceTelemetry.thermalTempC}°C)` : ''}
+            </span>
+            <span
+              className={
+                (deviceTelemetry?.ramPercent || 0) >= 85
+                  ? 'font-bold text-rose-300'
+                  : 'text-cyan-200'
+              }
+            >
+              RAM:{' '}
+              {deviceTelemetry?.ramTotalMb
+                ? `${deviceTelemetry.ramUsedMb}/${deviceTelemetry.ramTotalMb} MB (${deviceTelemetry.ramPercent}%)`
+                : 'Monitoring…'}
+            </span>
+            <span className="text-slate-200">
+              Model:{' '}
+              {deviceTelemetry?.modelFound
+                ? `${deviceTelemetry.modelSizeMb} MB`
+                : 'External / Ollama'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {deviceTelemetry?.safetyWarning && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
+                <ShieldAlert className="h-3 w-3" />
+                {deviceTelemetry.safeToLoad ? 'Caution' : 'Paused'}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setOfflineChatMode(false);
+                unloadLocalModelMemory();
+                showToast('Offline Mode বন্ধ — RAM ক্লিন করা হয়েছে');
+              }}
+              className="rounded-md border border-emerald-400/40 bg-emerald-500/20 px-2 py-0.5 text-[9px] font-bold text-emerald-100 hover:bg-emerald-500/35"
+            >
+              Exit Offline
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* [NEW PUBLISHED] Collapsible Interactive Termux Console Positioned Above Chat Box */}
       {state.view === 'chat' && termuxBarOpen && (
         <React.Suspense fallback={null}>
@@ -5042,7 +5198,7 @@ export default function App() {
             setShowScrollToBottom(true);
           }
         }}
-        className={`relative z-10 flex-1 overflow-y-auto px-3 pt-3 sm:px-4 ${
+        className={`relative z-10 min-h-0 flex-1 overflow-y-auto px-3 pt-3 sm:px-4 ${
           state.view === 'chat' ? 'pb-48' : 'pb-32'
         }`}
       >
@@ -5284,7 +5440,7 @@ export default function App() {
       {state.view === 'chat' && (
         <div
           aria-hidden={busy && !isListening}
-          className={`pointer-events-none fixed inset-x-0 bottom-[96px] z-20 mx-auto w-full max-w-4xl px-3 pb-[env(safe-area-inset-bottom)] transition-all duration-300 ease-out sm:px-4 ${
+          className={`pointer-events-none fixed inset-x-0 bottom-[96px] z-20 mx-auto w-full max-w-4xl px-3 bnx-safe-bottom transition-all duration-300 ease-out sm:px-4 ${
             busy && !isListening
               ? 'invisible translate-y-24 opacity-0'
               : 'visible translate-y-0 opacity-100'
@@ -5467,6 +5623,42 @@ export default function App() {
                   </span>
                 </button>
               )}
+
+              {/* Offline Local LLM Chat Toggle */}
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !offlineChatMode;
+                  setActionMenuOpen(false);
+                  if (next) {
+                    const snap = readDeviceTelemetry();
+                    setDeviceTelemetry(snap);
+                    if (!snap.safeToLoad && snap.safetyWarning) {
+                      showToast(snap.safetyWarning);
+                    } else {
+                      showToast('Offline Chat Mode ON — Local Ollama / .gguf (RAM Guard active)');
+                    }
+                    setOfflineChatMode(true);
+                  } else {
+                    setOfflineChatMode(false);
+                    unloadLocalModelMemory();
+                    showToast('Offline Chat Mode OFF — RAM cleared');
+                  }
+                }}
+                className={`mt-1 flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-bold transition ${
+                  offlineChatMode
+                    ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'
+                    : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Terminal className="h-4 w-4 text-emerald-500" />
+                  Offline Chat (Local LLM)
+                </span>
+                <span className="rounded-md bg-slate-200/80 px-1.5 py-0.5 text-[10px] dark:bg-slate-800">
+                  {offlineChatMode ? 'ON' : 'OFF'}
+                </span>
+              </button>
 
               <button
                 type="button"

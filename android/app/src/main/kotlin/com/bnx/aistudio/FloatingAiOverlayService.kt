@@ -12,10 +12,13 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.service.quicksettings.TileService
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -24,9 +27,10 @@ import androidx.core.app.NotificationCompat
 
 /**
  * Full-app API Floating AI Overlay Orb.
- * Tapping the orb from over any open app (game, browser, messenger) launches
- * MainActivity directly into voice/text command mode using the full app APIs
- * (strictly separate from isolated local Termux Fan Mode).
+ * - Drag anywhere over any open app (games, browser, messenger).
+ * - Single tap launches MainActivity in quick voice/chat command mode.
+ * - Double tap (< 320 ms) triggers immediate live voice listening over any app.
+ * - Remains active in the background (START_STICKY) and syncs with the Quick Settings tile.
  */
 class FloatingAiOverlayService : Service() {
 
@@ -36,6 +40,7 @@ class FloatingAiOverlayService : Service() {
         private const val PREFS_NAME = "bnx_overlay_state"
         private const val KEY_RUNNING = "overlay_running"
         private const val NOTIF_ID = 1042
+        private const val DOUBLE_TAP_WINDOW_MS = 320L
 
         @Volatile
         var isRunning: Boolean = false
@@ -71,6 +76,9 @@ class FloatingAiOverlayService : Service() {
 
     private var windowManager: WindowManager? = null
     private var bubbleView: View? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingSingleTap: Runnable? = null
+    private var lastTapMs: Long = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -114,6 +122,7 @@ class FloatingAiOverlayService : Service() {
         val openVoiceIntent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra("bnx_action", "voice_command")
+            putExtra("auto_listen", true)
         }
         val openPending = PendingIntent.getActivity(
             this,
@@ -132,7 +141,7 @@ class FloatingAiOverlayService : Service() {
         )
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("BNX AI STUDIO")
-            .setContentText("Floating AI orb active — tap orb for voice & full AI")
+            .setContentText("Floating orb active — double-tap orb for instant voice listening")
             .setSmallIcon(R.drawable.ic_bnx_qs_tile)
             .setContentIntent(openPending)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Turn Off", stopPending)
@@ -146,6 +155,19 @@ class FloatingAiOverlayService : Service() {
         }
     }
 
+    private fun launchVoiceCommand(autoListen: Boolean) {
+        val launch = Intent(this@FloatingAiOverlayService, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
+            putExtra("bnx_action", "voice_command")
+            putExtra("auto_listen", autoListen)
+        }
+        startActivity(launch)
+    }
+
     private fun attachFloatingBubble() {
         if (bubbleView != null) return
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -157,7 +179,7 @@ class FloatingAiOverlayService : Service() {
             textSize = 15f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            contentDescription = "Open BNX AI Voice Command"
+            contentDescription = "BNX AI Overlay Orb — Double tap to start voice listening"
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(0xFF00F5FF.toInt(), 0xFF818CF8.toInt(), 0xFFFF0055.toInt())
@@ -192,7 +214,7 @@ class FloatingAiOverlayService : Service() {
         var touchX = 0f
         var touchY = 0f
 
-        badge.setOnTouchListener { _, event ->
+        badge.setOnTouchListener { view, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
@@ -210,15 +232,27 @@ class FloatingAiOverlayService : Service() {
                 MotionEvent.ACTION_UP -> {
                     val moved = Math.abs(event.rawX - touchX) + Math.abs(event.rawY - touchY)
                     if (moved < 12f) {
-                        val launch = Intent(this@FloatingAiOverlayService, MainActivity::class.java).apply {
-                            addFlags(
-                                Intent.FLAG_ACTIVITY_NEW_TASK or
-                                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                                    Intent.FLAG_ACTIVITY_CLEAR_TOP
-                            )
-                            putExtra("bnx_action", "voice_command")
+                        val now = System.currentTimeMillis()
+                        if (now - lastTapMs <= DOUBLE_TAP_WINDOW_MS) {
+                            // Double-tap detected — immediate voice listening over any app!
+                            lastTapMs = 0L
+                            pendingSingleTap?.let { mainHandler.removeCallbacks(it) }
+                            pendingSingleTap = null
+                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            view.animate().scaleX(1.18f).scaleY(1.18f).setDuration(90).withEndAction {
+                                view.animate().scaleX(1.0f).scaleY(1.0f).setDuration(120).start()
+                            }.start()
+                            launchVoiceCommand(autoListen = true)
+                        } else {
+                            lastTapMs = now
+                            pendingSingleTap?.let { mainHandler.removeCallbacks(it) }
+                            val singleTapRunnable = Runnable {
+                                pendingSingleTap = null
+                                launchVoiceCommand(autoListen = false)
+                            }
+                            pendingSingleTap = singleTapRunnable
+                            mainHandler.postDelayed(singleTapRunnable, DOUBLE_TAP_WINDOW_MS)
                         }
-                        startActivity(launch)
                     }
                     true
                 }
@@ -231,6 +265,8 @@ class FloatingAiOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        pendingSingleTap?.let { mainHandler.removeCallbacks(it) }
+        pendingSingleTap = null
         bubbleView?.let {
             try {
                 windowManager?.removeView(it)

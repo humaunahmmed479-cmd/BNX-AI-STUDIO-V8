@@ -303,6 +303,36 @@ class AutomationBridge(
     }
 
     @JavascriptInterface
+    fun getDeviceTelemetry(): String {
+        return ExternalModelManager.getDeviceTelemetryJson(context)
+    }
+
+    @JavascriptInterface
+    fun checkGgufSafety(sizeBytes: Long): String {
+        return ExternalModelManager.evaluateModelSafety(context, sizeBytes).toString()
+    }
+
+    @JavascriptInterface
+    fun markLocalModelLoaded(loaded: Boolean): String {
+        return ExternalModelManager.setModelLoadedState(context, loaded)
+    }
+
+    @JavascriptInterface
+    fun unloadLocalModel(): String {
+        return ExternalModelManager.unloadModelAndFreeRam(context)
+    }
+
+    @JavascriptInterface
+    fun performAccessibilityClick(targetText: String): Boolean {
+        return BnxAccessibilityService.instance?.clickNodeByText(targetText) ?: false
+    }
+
+    @JavascriptInterface
+    fun performAccessibilityScroll(forward: Boolean): Boolean {
+        return BnxAccessibilityService.instance?.performScroll(forward) ?: false
+    }
+
+    @JavascriptInterface
     fun openGgufFilePicker(): Boolean {
         return try {
             onOpenGgufPicker?.invoke()
@@ -379,38 +409,82 @@ class AutomationBridge(
     @JavascriptInterface
     fun startNativeSpeech(lang: String): Boolean {
         if (!SpeechRecognizer.isRecognitionAvailable(context)) return false
+        val resolvedLang = if (lang.isBlank() || lang.equals("auto", ignoreCase = true)) {
+            "bn-BD"
+        } else {
+            lang.trim()
+        }
         Handler(Looper.getMainLooper()).post {
             try {
                 speechRecognizer?.destroy()
                 val rec = SpeechRecognizer.createSpeechRecognizer(context)
                 speechRecognizer = rec
                 rec.setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        dispatchJsEvent("bnx-native-speech-ready", JSONObject().apply {
+                            put("lang", resolvedLang)
+                        }.toString())
+                    }
                     override fun onBeginningOfSpeech() {}
                     override fun onRmsChanged(rmsdB: Float) {}
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {}
                     override fun onError(error: Int) {
-                        dispatchJsEvent("bnx-native-speech-error", JSONObject().apply { put("code", error) }.toString())
+                        val (msg, recoverable) = when (error) {
+                            SpeechRecognizer.ERROR_NO_MATCH -> "No clear speech detected" to true
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Listening timed out" to true
+                            SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error" to true
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required" to false
+                            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network speech service unavailable" to true
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer busy, retrying" to true
+                            else -> "Speech recognition error ($error)" to true
+                        }
+                        dispatchJsEvent("bnx-native-speech-error", JSONObject().apply {
+                            put("code", error)
+                            put("message", msg)
+                            put("recoverable", recoverable)
+                        }.toString())
                     }
                     override fun onResults(results: Bundle?) {
                         val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val text = list?.firstOrNull().orEmpty()
+                        val text = list?.firstOrNull().orEmpty().trim()
                         if (text.isNotBlank()) {
-                            dispatchJsEvent("bnx-native-speech-result", JSONObject().apply { put("text", text) }.toString())
+                            dispatchJsEvent("bnx-native-speech-result", JSONObject().apply {
+                                put("text", text)
+                                put("lang", resolvedLang)
+                            }.toString())
                         }
                     }
-                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val list = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val text = list?.firstOrNull().orEmpty().trim()
+                        if (text.isNotBlank()) {
+                            dispatchJsEvent("bnx-native-speech-partial", JSONObject().apply {
+                                put("text", text)
+                                put("lang", resolvedLang)
+                            }.toString())
+                        }
+                    }
                     override fun onEvent(eventType: Int, params: Bundle?) {}
                 })
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.ifBlank { "bn-BD" })
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, resolvedLang)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, resolvedLang)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
                 }
                 rec.startListening(intent)
             } catch (_: Exception) {
-                // ignore recognizer init failures
+                dispatchJsEvent("bnx-native-speech-error", JSONObject().apply {
+                    put("code", -1)
+                    put("message", "Could not start native microphone recognizer")
+                    put("recoverable", false)
+                }.toString())
             }
         }
         return true
@@ -504,6 +578,9 @@ class AutomationBridge(
             val obj = JSONObject(payloadJson)
             val targetApp = obj.optString("targetApp", "Browser")
             val command = obj.optString("command", "")
+            val clickText = obj.optString("clickText", "").takeIf { it.isNotBlank() }
+            val scrollDirection = obj.optString("scrollDirection", "").takeIf { it.isNotBlank() }
+            val fillText = obj.optString("fillText", "").takeIf { it.isNotBlank() }
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("BNX Automation", command))
 
@@ -541,6 +618,14 @@ class AutomationBridge(
                     })
                     true
                 }
+            }
+
+            if (launched && isAccessibilityEnabled() && (clickText != null || scrollDirection != null || fillText != null)) {
+                BnxAccessibilityService.instance?.runUiActionSequence(
+                    fillText = fillText,
+                    scrollDirection = scrollDirection,
+                    clickText = clickText
+                )
             }
 
             JSONObject().apply {

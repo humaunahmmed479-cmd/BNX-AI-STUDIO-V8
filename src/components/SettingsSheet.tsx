@@ -66,7 +66,9 @@ import {
 import {
   executeAppAutomation,
   getNativeAutomationBridge,
+  readDeviceTelemetry,
   readNativePermissionStatus,
+  unloadLocalModelMemory,
   validateSafeAutomationCommand,
 } from '../lib/automation';
 import {
@@ -292,6 +294,13 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     sizeMb: number;
     allFilesAccess: boolean;
     candidatePaths: string[];
+    safeToLoad: boolean;
+    safetyWarning: string;
+    ramAvailMb: number;
+    ramTotalMb: number;
+    cpuCores: number;
+    thermalStatus: 'Normal' | 'Warm' | 'Hot';
+    modelLoaded: boolean;
   }>({
     found: false,
     modelPath: '',
@@ -302,6 +311,13 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       '/storage/emulated/0/BNX_AI/models/tinyllama-1.1b-Q4_K_M.gguf',
       '<appExternalFilesDir>/tinyllama-1.1b-Q4_K_M.gguf',
     ],
+    safeToLoad: true,
+    safetyWarning: '',
+    ramAvailMb: 0,
+    ramTotalMb: 0,
+    cpuCores: 0,
+    thermalStatus: 'Normal',
+    modelLoaded: false,
   });
 
   useEffect(() => {
@@ -309,9 +325,21 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   }, [developerToken]);
 
   const refreshGgufStatus = () => {
+    const telemetry = readDeviceTelemetry();
     try {
       const bridge = getNativeAutomationBridge();
-      if (!bridge?.getLocalGgufStatus) return;
+      if (!bridge?.getLocalGgufStatus) {
+        setGgufStatus((prev) => ({
+          ...prev,
+          safeToLoad: telemetry.safeToLoad,
+          safetyWarning: telemetry.safetyWarning,
+          ramAvailMb: telemetry.ramAvailMb,
+          ramTotalMb: telemetry.ramTotalMb,
+          cpuCores: telemetry.cpuCores,
+          thermalStatus: telemetry.thermalStatus,
+        }));
+        return;
+      }
       const parsed = JSON.parse(bridge.getLocalGgufStatus()) as Partial<typeof ggufStatus>;
       setGgufStatus({
         found: Boolean(parsed.found),
@@ -326,6 +354,16 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 '/storage/emulated/0/BNX_AI/models/tinyllama-1.1b-Q4_K_M.gguf',
                 '<appExternalFilesDir>/tinyllama-1.1b-Q4_K_M.gguf',
               ],
+        safeToLoad: parsed.safeToLoad !== false,
+        safetyWarning: typeof parsed.safetyWarning === 'string' ? parsed.safetyWarning : '',
+        ramAvailMb: Number(parsed.ramAvailMb) || telemetry.ramAvailMb,
+        ramTotalMb: Number(parsed.ramTotalMb) || telemetry.ramTotalMb,
+        cpuCores: Number(parsed.cpuCores) || telemetry.cpuCores,
+        thermalStatus:
+          parsed.thermalStatus === 'Hot' || parsed.thermalStatus === 'Warm'
+            ? parsed.thermalStatus
+            : telemetry.thermalStatus,
+        modelLoaded: Boolean(parsed.modelLoaded),
       });
     } catch {
       // ignore invalid bridge payload
@@ -975,17 +1013,19 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             )}
           </div>
 
-          {/* Offline Local LLM (.gguf) External Storage Loader — NEVER bundled inside APK assets */}
-          <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/85">
+          {/* Import Local Model (.gguf) — Offline External Storage Card (NEVER bundled inside APK assets) */}
+          <div className="space-y-3 rounded-2xl border border-emerald-500/35 bg-white p-4 shadow-sm dark:border-emerald-500/30 dark:bg-slate-900/85">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <HardDrive className="h-4 w-4 text-emerald-500" />
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-500">
+                  <HardDrive className="h-4.5 w-4.5" />
+                </div>
                 <div>
                   <h3 className="font-display text-sm font-bold">
-                    Offline Local LLM (.gguf) Storage Loader
+                    Import Local Model (.gguf)
                   </h3>
                   <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                    tinyllama-1.1b-Q4_K_M.gguf (~668 MB) APK assets-এর বাইরে External Storage থেকে লোড হয়
+                    ইন্টারনেট ছাড়াই চালাতে Quantized .gguf ফাইল (যেমন Q4_K_M) ফোন স্টোরেজ থেকে যুক্ত করুন
                   </p>
                 </div>
               </div>
@@ -996,9 +1036,48 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                     : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                 }`}
               >
-                {ggufStatus.found ? `Detected · ${ggufStatus.sizeMb} MB` : 'Not in APK assets'}
+                {ggufStatus.found ? `Ready · ${ggufStatus.sizeMb} MB` : 'No model loaded'}
               </span>
             </div>
+
+            {/* Live Device Safety Guard Summary */}
+            <div className="grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-center font-mono text-[10px] dark:border-slate-800 dark:bg-slate-950/70">
+              <div>
+                <div className="text-[9px] text-slate-500 uppercase">Free RAM</div>
+                <div className="font-bold text-slate-800 dark:text-slate-100">
+                  {ggufStatus.ramTotalMb > 0
+                    ? `${ggufStatus.ramAvailMb}/${ggufStatus.ramTotalMb} MB`
+                    : 'Auto'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[9px] text-slate-500 uppercase">CPU</div>
+                <div className="font-bold text-slate-800 dark:text-slate-100">
+                  {ggufStatus.cpuCores > 0 ? `${ggufStatus.cpuCores} Cores` : 'Auto'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[9px] text-slate-500 uppercase">Thermal</div>
+                <div
+                  className={`font-bold ${
+                    ggufStatus.thermalStatus === 'Hot'
+                      ? 'text-rose-500'
+                      : ggufStatus.thermalStatus === 'Warm'
+                      ? 'text-amber-500'
+                      : 'text-emerald-500'
+                  }`}
+                >
+                  {ggufStatus.thermalStatus}
+                </div>
+              </div>
+            </div>
+
+            {ggufStatus.safetyWarning && (
+              <div className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-200">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{ggufStatus.safetyWarning}</span>
+              </div>
+            )}
 
             <div className="space-y-1 rounded-xl border border-slate-200 bg-slate-50 p-2.5 font-mono text-[10px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300">
               {ggufStatus.found ? (
@@ -1036,13 +1115,13 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   if (bridge?.openGgufFilePicker) {
                     bridge.openGgufFilePicker();
                   } else {
-                    onToast('ফাইল পিকার Android APK-তে সক্রিয় হয়।');
+                    onToast('ফাইল পিকার Android APK বিল্ডে সক্রিয় হয়।');
                   }
                 }}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-500"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-500"
               >
-                <HardDrive className="h-3.5 w-3.5" />
-                Pick .gguf File
+                <UploadCloud className="h-3.5 w-3.5" />
+                Upload .gguf Model
               </button>
               <button
                 type="button"
@@ -1054,21 +1133,33 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                     onToast('All Files Access পারমিশন Android 11+ APK-তে পাওয়া যায়।');
                   }
                 }}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-xs font-bold text-slate-700 hover:border-cyan-500 dark:border-slate-700 dark:text-slate-200"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-xs font-bold text-slate-700 hover:border-cyan-500 dark:border-slate-700 dark:text-slate-200"
               >
                 <Shield className="h-3.5 w-3.5" />
-                {ggufStatus.allFilesAccess ? 'All Files Access Granted' : 'All Files Access'}
+                {ggufStatus.allFilesAccess ? 'Storage Granted' : 'Allow Storage'}
               </button>
               <button
                 type="button"
                 onClick={() => {
                   refreshGgufStatus();
-                  onToast('External storage model status refreshed');
+                  onToast('ডিভাইস মেমোরি ও স্টোরেজ স্ট্যাটাস রিফ্রেশ হয়েছে');
                 }}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-xs font-semibold text-slate-600 hover:border-cyan-500 dark:border-slate-700 dark:text-slate-300"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-xs font-semibold text-slate-600 hover:border-cyan-500 dark:border-slate-700 dark:text-slate-300"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 Scan
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  unloadLocalModelMemory();
+                  refreshGgufStatus();
+                  onToast('RAM ক্লিন ও লোকাল মডেল আনলোড করা হয়েছে');
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 text-xs font-bold text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Unload &amp; Free RAM
               </button>
             </div>
           </div>
