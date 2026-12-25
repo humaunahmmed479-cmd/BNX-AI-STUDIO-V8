@@ -14,12 +14,17 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import android.util.Base64
+import android.util.Log
 import android.view.View
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.DownloadListener
 import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -67,6 +72,7 @@ class MainActivity : ComponentActivity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingWebPermissionRequest: PermissionRequest? = null
     private var automationBridge: AutomationBridge? = null
+    private var triedFileAssetFallback = false
     private lateinit var cacheManager: CacheBuildManager
     private lateinit var notifier: BnxNotificationHelper
 
@@ -306,13 +312,31 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun isTextMimeType(mime: String): Boolean {
+        return mime.startsWith("text/") ||
+            mime == "application/javascript" ||
+            mime == "application/json" ||
+            mime == "image/svg+xml"
+    }
+
+    private fun buildAssetResponse(candidatePath: String, stream: java.io.InputStream): WebResourceResponse {
+        val mime = guessMimeType(candidatePath)
+        val encoding = if (isTextMimeType(mime)) "UTF-8" else null
+        val headers = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Cache-Control" to "no-cache"
+        )
+        return WebResourceResponse(mime, encoding, 200, "OK", headers, stream)
+    }
+
     private fun buildAssetLoader(): WebViewAssetLoader {
         val pathHandler = WebViewAssetLoader.PathHandler { requestedPath ->
             val cleaned = requestedPath
                 .replace('\\', '/')
-                .trimStart('/')
                 .substringBefore('?')
                 .substringBefore('#')
+                .trimStart('/')
+                .removePrefix("./")
 
             if (cleaned.contains("..")) {
                 return@PathHandler null
@@ -326,13 +350,13 @@ class MainActivity : ComponentActivity() {
 
             try {
                 val stream = assets.open(candidatePath)
-                WebResourceResponse(guessMimeType(candidatePath), "UTF-8", stream)
+                buildAssetResponse(candidatePath, stream)
             } catch (_: Exception) {
                 // SPA fallback for client routes without a file extension
-                if (!cleaned.contains('.')) {
+                if (!cleaned.substringAfterLast('/').contains('.')) {
                     runCatching {
                         val fallback = assets.open("${PUBLIC_ASSETS_PREFIX}index.html")
-                        WebResourceResponse("text/html", "UTF-8", fallback)
+                        buildAssetResponse("${PUBLIC_ASSETS_PREFIX}index.html", fallback)
                     }.getOrNull()
                 } else {
                     null
@@ -435,6 +459,10 @@ class MainActivity : ComponentActivity() {
                         factory = { ctx ->
                             WebView(ctx).apply {
                                 webViewInstance = this
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
                                 setBackgroundColor(android.graphics.Color.parseColor("#070B14"))
                                 setLayerType(View.LAYER_TYPE_HARDWARE, null)
 
@@ -445,7 +473,7 @@ class MainActivity : ComponentActivity() {
                                 settings.useWideViewPort = true
                                 settings.loadWithOverviewMode = true
                                 settings.setSupportZoom(false)
-                                settings.allowFileAccess = false
+                                settings.allowFileAccess = true
                                 settings.allowContentAccess = true
                                 settings.mediaPlaybackRequiresUserGesture = false
                                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -483,6 +511,32 @@ class MainActivity : ComponentActivity() {
                                             return true
                                         }
                                         return false
+                                    }
+
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: WebResourceError?
+                                    ) {
+                                        super.onReceivedError(view, request, error)
+                                        if (request?.isForMainFrame == true) {
+                                            Log.e("BNXWebView", "Main frame load error: ${error?.description}")
+                                            if (!triedFileAssetFallback) {
+                                                triedFileAssetFallback = true
+                                                view?.loadUrl("file:///android_asset/public/index.html")
+                                            }
+                                        }
+                                    }
+
+                                    override fun onRenderProcessGone(
+                                        view: WebView?,
+                                        detail: RenderProcessGoneDetail?
+                                    ): Boolean {
+                                        Log.e("BNXWebView", "Render process gone; reloading WebView")
+                                        view?.post {
+                                            view.loadUrl("$LOCAL_APP_ORIGIN/index.html")
+                                        }
+                                        return true
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
@@ -554,9 +608,19 @@ class MainActivity : ComponentActivity() {
                                             false
                                         }
                                     }
+
+                                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                        if (BuildConfig.DEBUG && consoleMessage != null) {
+                                            Log.d(
+                                                "BNXWebConsole",
+                                                "${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
+                                            )
+                                        }
+                                        return super.onConsoleMessage(consoleMessage)
+                                    }
                                 }
 
-                                loadUrl("$LOCAL_APP_ORIGIN/")
+                                loadUrl("$LOCAL_APP_ORIGIN/index.html")
                             }
                         }
                     )

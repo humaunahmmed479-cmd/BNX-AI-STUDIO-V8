@@ -20,6 +20,7 @@ function computeBuildSeal(): string {
 export default defineConfig(() => {
   const buildSeal = computeBuildSeal();
   return {
+    base: './',
     define: {
       __BNX_BUILD_SEAL__: JSON.stringify(buildSeal),
     },

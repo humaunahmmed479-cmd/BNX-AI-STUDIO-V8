@@ -122,7 +122,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       <div className="relative z-10 mb-6 flex flex-col items-center text-center">
         <div className="flex items-center gap-3.5">
           <img
-            src="/app-icon.jpg"
+            src="./app-icon.jpg"
             alt="BNX AI STUDIO icon"
             className="h-14 w-14 rounded-2xl border border-cyan-400/50 object-cover shadow-[0_0_24px_rgba(34,211,238,0.4)] animate-float-orb"
           />

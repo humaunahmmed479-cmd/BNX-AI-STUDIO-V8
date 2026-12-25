@@ -27,7 +27,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onDone }) => {
         <div className="relative mb-5 flex items-center justify-center animate-float-orb">
           <ProcessingCoreOrb size={132} variant="orb" />
           <img
-            src="/app-icon.jpg"
+            src="./app-icon.jpg"
             alt="BNX AI STUDIO"
             className="absolute h-16 w-16 rounded-2xl border border-cyan-300/60 object-cover shadow-lg shadow-cyan-500/30"
           />

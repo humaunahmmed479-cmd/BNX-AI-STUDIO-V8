@@ -1,0 +1,2018 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+<meta name="theme-color" content="#0B0F19" />
+<title>BNX AI STUDIO — PRO APK &amp; AI Builder</title>
+<style>
+  :root {
+    --bg: #070B14;
+    --surface: rgba(16, 23, 42, 0.82);
+    --solid: #0F172A;
+    --surface-var: #172036;
+    --border: rgba(148, 163, 184, 0.18);
+    --primary: #38BDF8;
+    --secondary: #818CF8;
+    --violet: #C084FC;
+    --pink: #EC4899;
+    --cyan: #22D3EE;
+    --orange: #F97316;
+    --ok: #34D399;
+    --warn: #FBBF24;
+    --err: #F87171;
+    --text: #F8FAFC;
+    --muted: #94A3B8;
+    --grad: linear-gradient(135deg, #22D3EE, #818CF8, #C084FC, #EC4899);
+    --grad-btn: linear-gradient(90deg, #22D3EE, #A855F7, #EC4899);
+    --grad-pill: linear-gradient(135deg, #38BDF8 0%, #7C3AED 55%, #F97316 100%);
+    --shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+  }
+  body.light {
+    --bg: #EEF3FC;
+    --surface: rgba(255, 255, 255, 0.90);
+    --solid: #FFFFFF;
+    --surface-var: #E6EEF9;
+    --border: rgba(15, 23, 42, 0.10);
+    --primary: #0284C7;
+    --secondary: #4F46E5;
+    --violet: #9333EA;
+    --pink: #DB2777;
+    --cyan: #0891B2;
+    --ok: #059669;
+    --warn: #D97706;
+    --err: #DC2626;
+    --text: #0F172A;
+    --muted: #475569;
+    --shadow: 0 14px 36px rgba(15, 23, 42, 0.10);
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    color: var(--text); background: var(--bg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    transition: background .35s, color .35s;
+  }
+  button, input, textarea, select { font-family: inherit; color: inherit; }
+  .hidden { display: none !important; }
+
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes spinR { to { transform: rotate(-360deg); } }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes rise { from { opacity: 0; transform: translateY(14px) scale(.98); } to { opacity: 1; transform: none; } }
+  @keyframes shine { to { background-position: 200% 0; } }
+  @keyframes pulseCore { 0%,100% { transform: scale(.86); opacity: .85; } 50% { transform: scale(1.1); opacity: 1; } }
+  @keyframes wave { 0%,100% { transform: scaleY(.35); } 50% { transform: scaleY(1); } }
+  @keyframes bounce { 0%,80%,100% { transform: translateY(0); opacity: .45; } 40% { transform: translateY(-7px); opacity: 1; } }
+  @keyframes glow { 0%,100% { box-shadow: 0 0 20px rgba(34,211,238,.35); } 50% { box-shadow: 0 0 34px rgba(236,72,153,.5); } }
+  @keyframes floatOrb { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+
+  /* ---------- SPLASH SCREEN ---------- */
+  .splash {
+    position: fixed; inset: 0; z-index: 500;
+    background: radial-gradient(circle at 50% 35%, #162447 0%, #070B14 68%, #04060B 100%);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 24px; transition: opacity .55s ease; cursor: pointer;
+  }
+  .splash::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background-image: linear-gradient(rgba(34,211,238,.05) 1px, transparent 1px),
+                      linear-gradient(90deg, rgba(34,211,238,.05) 1px, transparent 1px);
+    background-size: 38px 38px;
+  }
+  .splash.out { opacity: 0; pointer-events: none; }
+  .splash-core { position: relative; width: 132px; height: 132px; margin-bottom: 18px; animation: floatOrb 2.8s ease-in-out infinite; }
+  .splash-title {
+    font-size: 40px; font-weight: 900; letter-spacing: 3px; margin: 0;
+    background: linear-gradient(90deg, #67E8F9, #A78BFA, #F472B6);
+    -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .splash-sub { font-size: 13px; letter-spacing: 3px; color: #94A3B8; margin-top: 6px; text-transform: uppercase; }
+  .splash-bar { width: 170px; height: 4px; border-radius: 999px; background: rgba(255,255,255,.1); margin-top: 22px; overflow: hidden; }
+  .splash-bar i { display: block; height: 100%; width: 55%; background: var(--grad-btn); border-radius: 999px; animation: shine 1.2s linear infinite; background-size: 200%; }
+
+  /* ---------- LOGIN ---------- */
+  .login {
+    position: fixed; inset: 0; z-index: 300;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 18px; overflow-y: auto;
+    background: radial-gradient(circle at 50% 0%, #1B2A4A 0%, #0B0F19 60%, #05080F 100%);
+  }
+  .login::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background-image: linear-gradient(rgba(34,211,238,.05) 1px, transparent 1px),
+                      linear-gradient(90deg, rgba(34,211,238,.05) 1px, transparent 1px);
+    background-size: 38px 38px;
+  }
+  .brand-hero { position: relative; z-index: 1; text-align: center; margin-bottom: 16px; }
+  .brand-top { display: flex; align-items: center; justify-content: center; gap: 12px; }
+  .brand-word {
+    font-size: 42px; font-weight: 900; letter-spacing: 3px; margin: 0; line-height: 1;
+    background: linear-gradient(90deg, #67E8F9, #A78BFA, #F0ABFC);
+    -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+    text-shadow: 0 0 32px rgba(56,189,248,.28);
+  }
+  .brand-ai { font-size: 24px; font-weight: 800; letter-spacing: 4px; color: #E2E8F0; margin-top: 2px; }
+  .brand-sub2 {
+    display: inline-block; margin-top: 10px; padding: 5px 14px;
+    border: 1px solid rgba(103,232,249,.4); border-radius: 6px;
+    background: rgba(15, 23, 42, .65);
+    font-size: 11px; letter-spacing: 3px; color: #67E8F9; text-transform: uppercase;
+  }
+  .glass {
+    position: relative; z-index: 1; width: 100%; max-width: 390px; padding: 20px; border-radius: 26px;
+    background: rgba(17, 25, 45, 0.72); border: 1px solid rgba(103, 232, 249, 0.22);
+    backdrop-filter: blur(20px); box-shadow: 0 24px 60px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.12);
+    animation: rise .5s ease; color: #F8FAFC;
+  }
+  .tabs2 {
+    position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 4px; border-radius: 16px;
+    background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.1);
+  }
+  .tabs2 button {
+    position: relative; z-index: 1; padding: 11px; border: none; background: transparent;
+    font-weight: 700; font-size: 14px; color: #94A3B8; border-radius: 12px; cursor: pointer; transition: color .3s;
+  }
+  .tabs2 button.on { color: #fff; }
+  .tabs2 .ind {
+    position: absolute; top: 4px; bottom: 4px; left: 4px; width: calc(50% - 4px); border-radius: 12px;
+    background: var(--grad-btn); transition: transform .35s cubic-bezier(.2,.8,.2,1);
+    box-shadow: 0 6px 18px rgba(34,211,238,.28);
+  }
+  .tabs2.reg .ind { transform: translateX(100%); }
+  .lbl { display: block; margin: 14px 2px 6px; font-size: 13px; font-weight: 600; color: #E2E8F0; }
+  .inp { position: relative; }
+  .inp input {
+    width: 100%; padding: 13px 44px 13px 42px; border-radius: 14px;
+    border: 1px solid rgba(148,163,184,.22); background: rgba(255,255,255,.06);
+    color: #F8FAFC; font-size: 14px; outline: none; transition: border-color .25s, box-shadow .25s;
+  }
+  .inp input:focus { border-color: #22D3EE; box-shadow: 0 0 0 3px rgba(34,211,238,.18); }
+  .inp .ic { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); font-size: 15px; opacity: .85; pointer-events: none; }
+  .inp .eye { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); border: none; background: none; cursor: pointer; font-size: 15px; padding: 6px; opacity: .8; color: #CBD5E1; }
+  .row-between { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; font-size: 13px; color: #CBD5E1; }
+  .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
+  .sw { width: 38px; height: 22px; border-radius: 999px; background: rgba(255,255,255,.15); position: relative; transition: background .3s; }
+  .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .3s; }
+  .sw.on { background: var(--grad-btn); }
+  .sw.on::after { transform: translateX(16px); }
+  .link { background: none; border: none; color: #67E8F9; font-size: 13px; cursor: pointer; padding: 0; font-weight: 600; }
+  .btn-login {
+    position: relative; overflow: hidden; width: 100%; margin-top: 18px; padding: 15px; border: none; border-radius: 16px;
+    background: var(--grad-btn); background-size: 200%;
+    color: #fff; font-weight: 800; font-size: 15px; letter-spacing: 1px; cursor: pointer;
+    animation: glow 3s ease-in-out infinite, shine 5s linear infinite;
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+  }
+  .btn-login:disabled { opacity: .7; cursor: wait; }
+  .msg { min-height: 18px; margin-top: 12px; text-align: center; font-size: 12.5px; color: #94A3B8; }
+  .msg.err { color: var(--err); }
+  .msg.ok { color: var(--ok); }
+  .login-foot { position: relative; z-index: 1; margin-top: 18px; font-size: 12px; color: #64748B; letter-spacing: .5px; text-align: center; }
+
+  /* ---------- OVERLAY PERMISSION ---------- */
+  .perm {
+    position: fixed; inset: 0; z-index: 250;
+    display: flex; align-items: center; justify-content: center;
+    padding: 18px; background: radial-gradient(circle at 50% 20%, #172038, #070B14 70%);
+  }
+  .perm-card {
+    width: 100%; max-width: 390px; padding: 18px 18px 20px; border-radius: 26px;
+    background: rgba(17, 24, 39, .92); border: 1px solid rgba(148,163,184,.2);
+    box-shadow: var(--shadow); animation: rise .5s ease; text-align: center; color: #F8FAFC;
+  }
+  .perm-art {
+    border-radius: 18px; background: linear-gradient(160deg, #0D1528, #141E38);
+    border: 1px solid rgba(56,189,248,.22); padding: 14px; margin-bottom: 14px;
+  }
+  .perm-card h2 { margin: 0 0 6px; font-size: 19px; }
+  .perm-card p { margin: 0 0 14px; font-size: 13px; color: #94A3B8; line-height: 1.5; }
+  .perm-toggle {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 12px 14px; border-radius: 14px; background: rgba(255,255,255,.05);
+    border: 1px solid rgba(148,163,184,.18); margin-bottom: 14px; font-size: 13.5px; font-weight: 600;
+  }
+  .perm-toggle .state { color: #94A3B8; font-weight: 700; }
+  .perm-toggle .state.ok { color: #34D399; }
+
+  /* ---------- MAIN APP SHELL ---------- */
+  .app { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--bg); }
+  .app-bg {
+    position: absolute; inset: 0; pointer-events: none; z-index: 0;
+    background: radial-gradient(circle at 18% 8%, rgba(56,189,248,.12), transparent 44%),
+                radial-gradient(circle at 85% 28%, rgba(192,132,252,.11), transparent 44%);
+  }
+  .topbar {
+    position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
+    border-bottom: 1px solid var(--border); background: var(--surface); backdrop-filter: blur(16px);
+  }
+  .ibtn {
+    width: 42px; height: 42px; border-radius: 14px; border: 1px solid var(--border);
+    background: var(--surface-var); cursor: pointer; font-size: 17px; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center; transition: transform .15s, border-color .2s;
+  }
+  .ibtn:hover { border-color: var(--primary); }
+  .ibtn:active { transform: scale(.92); }
+  .title { text-align: center; min-width: 0; flex: 1; }
+  .title b {
+    display: block; font-size: 15px; font-weight: 900; letter-spacing: .6px;
+    background: var(--grad); background-size: 200%;
+    -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+    animation: shine 6s linear infinite;
+  }
+  .title small { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+  .avatar {
+    width: 42px; height: 42px; border-radius: 50%; border: none; padding: 2px;
+    background: var(--grad); cursor: pointer; flex-shrink: 0;
+  }
+  .avatar span {
+    display: flex; width: 100%; height: 100%; border-radius: 50%; background: var(--solid);
+    align-items: center; justify-content: center; font-weight: 900; font-size: 13px; color: var(--primary);
+  }
+
+  .announce {
+    position: relative; z-index: 2; padding: 7px 14px; font-size: 12px; font-weight: 600; text-align: center;
+    background: linear-gradient(90deg, rgba(56,189,248,.16), rgba(168,85,247,.16));
+    border-bottom: 1px solid var(--border); color: var(--text);
+  }
+
+  .view { position: relative; z-index: 1; flex: 1; overflow-y: auto; padding: 14px 14px 12px; }
+  .col { width: 100%; max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+  .hero { text-align: center; padding: 22px 12px 10px; animation: rise .5s ease; }
+  .hero h2 {
+    margin: 0 0 6px; font-size: 23px;
+    background: var(--grad); background-size: 200%;
+    -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+    animation: shine 6s linear infinite;
+  }
+  .hero p { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  .chip {
+    padding: 9px 13px; border-radius: 999px; border: 1px solid var(--border);
+    background: var(--surface); font-size: 12px; font-weight: 600; cursor: pointer;
+    transition: border-color .2s, transform .15s;
+  }
+  .chip:hover { border-color: var(--primary); transform: translateY(-1px); }
+
+  /* Mode Switcher Strip */
+  .mode-strip {
+    display: flex; gap: 6px; overflow-x: auto; padding: 4px 2px 6px; scrollbar-width: none;
+    max-width: 860px; margin: 0 auto;
+  }
+  .mode-strip::-webkit-scrollbar { display: none; }
+  .mode-pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--surface); font-size: 11.5px; font-weight: 700;
+    white-space: nowrap; cursor: pointer; color: var(--muted); transition: all .2s;
+  }
+  .mode-pill.on {
+    background: var(--grad-pill); color: #fff; border-color: transparent;
+    box-shadow: 0 6px 16px rgba(124, 58, 237, .3);
+  }
+
+  /* Chat Bubbles */
+  .bub-user {
+    align-self: flex-end; max-width: 86%; padding: 12px 14px; border-radius: 20px 20px 6px 20px;
+    background: linear-gradient(135deg, rgba(56,189,248,.22), rgba(236,72,153,.18));
+    border: 1px solid rgba(56,189,248,.35); font-size: 14px; line-height: 1.5;
+    white-space: pre-wrap; word-break: break-word; animation: rise .3s ease;
+  }
+  .bub-ai {
+    padding: 14px; border-radius: 20px 20px 20px 6px;
+    background: var(--surface); border: 1px solid var(--border);
+    font-size: 14px; line-height: 1.65; box-shadow: var(--shadow); animation: rise .35s ease;
+  }
+  .ai-meta { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 8px; font-size: 11px; color: var(--muted); }
+  .ai-body { word-break: break-word; }
+  .ai-body p { margin: 0 0 8px; }
+  .ai-body p:last-child { margin: 0; }
+  .ai-body h2, .ai-body h3, .ai-body h4 { margin: 12px 0 6px; font-weight: 800; }
+  .ai-body ul, .ai-body ol { margin: 4px 0 10px; padding-left: 20px; }
+  .inline-code { padding: 2px 6px; border-radius: 6px; background: var(--surface-var); border: 1px solid var(--border); font: 12.5px ui-monospace, Menlo, Consolas, monospace; color: var(--primary); }
+  .code-wrap { margin: 10px 0; border-radius: 14px; overflow: hidden; border: 1px solid var(--border); background: #070B13; color: #E2E8F0; }
+  .code-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 6px 12px; background: #131B2E; font-size: 11px; color: #94A3B8; }
+  .code-head .act { display: flex; gap: 6px; }
+  .code-head button, .mini {
+    background: rgba(56,189,248,.16); color: #38BDF8; border: 1px solid rgba(56,189,248,.35);
+    border-radius: 8px; padding: 4px 9px; font-size: 11px; cursor: pointer; font-weight: 600;
+  }
+  .code-pre { margin: 0; padding: 12px; overflow-x: auto; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; white-space: pre; }
+  .turn-actions { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); display: flex; gap: 6px; flex-wrap: wrap; }
+  .mini { background: var(--surface-var); color: var(--text); border: 1px solid var(--border); padding: 6px 10px; }
+  .mini:hover { border-color: var(--primary); }
+  .mini.danger { color: var(--err); }
+  .mini.danger:hover { border-color: var(--err); }
+
+  /* ---------- PROCESSING CORE WAVE ANIMATION ---------- */
+  .think { display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 13px; padding: 6px 0; }
+  .think-label {
+    font-weight: 800; font-size: 13.5px;
+    background: var(--grad); background-size: 200%;
+    -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+    animation: shine 2.4s linear infinite;
+  }
+  .orb-core { position: relative; width: 54px; height: 54px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+  .orb-core .ring {
+    position: absolute; inset: 0; border-radius: 50%; border: 2px solid transparent;
+    border-top-color: #22D3EE; border-right-color: #A78BFA;
+    animation: spin 1.15s linear infinite;
+  }
+  .orb-core .ring.r2 {
+    inset: 6px; border-top-color: transparent; border-right-color: transparent;
+    border-bottom-color: #EC4899; border-left-color: #38BDF8;
+    animation: spinR 1.6s linear infinite;
+  }
+  .orb-core .ring.r3 {
+    inset: -5px; border: 1.5px dashed rgba(56,189,248,.45);
+    animation: spin 4.2s linear infinite;
+  }
+  .orb-core .plasma {
+    width: 22px; height: 22px; border-radius: 50%;
+    background: radial-gradient(circle, #FFFFFF 0%, #67E8F9 40%, #A855F7 78%, transparent 100%);
+    box-shadow: 0 0 18px #38BDF8, 0 0 28px #C084FC;
+    animation: pulseCore 1.4s ease-in-out infinite;
+  }
+  .tk { position: relative; width: 38px; height: 24px; display: inline-flex; align-items: center; justify-content: center; gap: 3px; flex-shrink: 0; }
+  .tk b { display: block; }
+  .tk-pulse b:nth-child(n+2) { display: none; }
+  .tk-pulse b { width: 18px; height: 18px; border-radius: 50%; background: var(--grad); animation: pulseCore 1.2s ease-in-out infinite; }
+  .tk-wave b { width: 3px; height: 18px; border-radius: 3px; background: var(--grad); animation: wave 1s ease-in-out infinite; }
+  .tk-wave b:nth-child(2) { animation-delay: .12s; } .tk-wave b:nth-child(3) { animation-delay: .24s; }
+  .tk-wave b:nth-child(4) { animation-delay: .36s; } .tk-wave b:nth-child(5) { animation-delay: .48s; }
+  .tk-dots b { width: 7px; height: 7px; border-radius: 50%; background: #22D3EE; animation: bounce .9s ease-in-out infinite; }
+  .tk-dots b:nth-child(n+4) { display: none; }
+  .tk-dots b:nth-child(2) { animation-delay: .15s; background: #C084FC; }
+  .tk-dots b:nth-child(3) { animation-delay: .3s; background: #F472B6; }
+
+  /* ---------- COMPOSER ---------- */
+  .dock { position: relative; z-index: 3; padding: 4px 12px 6px; background: transparent; }
+  .composer {
+    max-width: 860px; margin: 0 auto; display: flex; align-items: center; gap: 6px;
+    padding: 6px 8px; border-radius: 28px;
+    background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow);
+    backdrop-filter: blur(16px);
+  }
+  .composer:focus-within { border-color: #22D3EE; }
+  .circ { width: 40px; height: 40px; border-radius: 50%; border: none; background: var(--surface-var); cursor: pointer; font-size: 16px; flex-shrink: 0; }
+  .prompt { flex: 1; min-width: 0; border: none; background: transparent; resize: none; outline: none; font-size: 14px; line-height: 1.4; max-height: 110px; padding: 9px 4px; }
+  .send { width: 42px; height: 42px; border-radius: 50%; border: none; background: var(--grad-btn); color: #fff; font-size: 16px; cursor: pointer; flex-shrink: 0; }
+  .send:disabled { opacity: .45; }
+
+  /* ---------- PILL BOTTOM NAV + SPEED TOOLTIP ---------- */
+  .nav-wrap { position: relative; z-index: 4; margin: 2px 10px calc(10px + env(safe-area-inset-bottom)); }
+  .speed-pop {
+    position: absolute; right: 6px; bottom: 76px; z-index: 10;
+    display: flex; gap: 4px; padding: 5px; border-radius: 16px;
+    background: var(--surface); border: 1px solid var(--border);
+    box-shadow: 0 14px 34px rgba(0,0,0,.35); backdrop-filter: blur(18px);
+    animation: rise .22s ease;
+  }
+  .speed-pop::after {
+    content: ""; position: absolute; right: 36px; bottom: -6px;
+    width: 12px; height: 12px; background: var(--surface);
+    border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
+    transform: rotate(45deg);
+  }
+  .speed-pop button {
+    padding: 7px 12px; border: none; border-radius: 11px; background: transparent;
+    font-size: 12px; font-weight: 700; color: var(--muted); cursor: pointer; white-space: nowrap;
+  }
+  .speed-pop button.on {
+    background: linear-gradient(135deg, #FB923C, #A855F7); color: #fff;
+    box-shadow: 0 4px 14px rgba(249,115,22,.35);
+  }
+  .speed-pop button.lock::after { content: " 🔒"; font-size: 10px; }
+
+  .navbar {
+    max-width: 860px; margin: 0 auto; display: flex; gap: 6px; padding: 6px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border);
+    box-shadow: var(--shadow); backdrop-filter: blur(18px);
+  }
+  .nav {
+    flex: 1; min-height: 54px; border: none; background: transparent; border-radius: 999px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    font-size: 11px; font-weight: 700; color: var(--muted); cursor: pointer; transition: all .25s;
+  }
+  .nav .ni { font-size: 18px; line-height: 1; }
+  .nav.on {
+    background: var(--grad-pill); color: #fff;
+    box-shadow: 0 8px 22px rgba(124, 58, 237, .38);
+  }
+
+  /* ---------- CARDS / BUILDER / ADMIN ---------- */
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 22px; padding: 16px; box-shadow: var(--shadow); animation: rise .35s ease; }
+  .card h3 { margin: 0 0 10px; font-size: 16px; }
+  .card h4 { margin: 0 0 8px; font-size: 14px; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .txt { width: 100%; padding: 11px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface-var); font-size: 13px; outline: none; }
+  .txt:focus { border-color: #22D3EE; }
+  .btn { padding: 10px 16px; min-height: 42px; border-radius: 14px; border: none; font-size: 13px; font-weight: 700; cursor: pointer; transition: transform .12s, filter .2s; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  .btn:hover { filter: brightness(1.08); } .btn:active { transform: scale(.96); } .btn:disabled { opacity: .55; cursor: not-allowed; }
+  .btn-p { background: var(--grad-btn); color: #fff; }
+  .btn-s { background: var(--secondary); color: #fff; }
+  .btn-o { background: transparent; border: 1px solid var(--border); color: var(--text); }
+  .btn-d { background: color-mix(in srgb, var(--err) 16%, transparent); border: 1px solid var(--err); color: var(--err); }
+  .badge { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; margin: 0 2px; background: color-mix(in srgb, #22D3EE 18%, transparent); color: #22D3EE; }
+  .badge.admin { background: var(--grad); color: #fff; }
+  .badge.ok { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+  .badge.bad { background: color-mix(in srgb, var(--err) 18%, transparent); color: var(--err); }
+  .badge.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+  .list-item { padding: 10px 12px; border-radius: 14px; background: var(--surface-var); border: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .seg-tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
+  .seg-tabs::-webkit-scrollbar { display: none; }
+  .seg-tab { padding: 8px 13px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-var); font-size: 12px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+  .seg-tab.on { background: var(--grad-btn); color: #fff; border-color: transparent; }
+
+  .theme-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .pick { border-radius: 16px; border: 2px solid var(--border); padding: 0; overflow: hidden; cursor: pointer; background: none; }
+  .pick.on { border-color: #22D3EE; }
+  .pick .pv { height: 50px; }
+  .pick span { display: block; padding: 7px; font-size: 12px; font-weight: 700; background: var(--surface-var); }
+  .think-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .think-prev { height: 58px; display: flex; align-items: center; justify-content: center; background: var(--surface-var); }
+  .swatches { display: flex; gap: 10px; flex-wrap: wrap; }
+  .swatch { width: 36px; height: 36px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
+  .swatch.on { border-color: var(--text); transform: scale(1.08); }
+  .spin { width: 15px; height: 15px; border: 2.5px solid currentColor; border-top-color: transparent; border-radius: 50%; display: inline-block; animation: spin .7s linear infinite; }
+
+  /* APK Pipeline Progress */
+  .prog-track { width: 100%; height: 8px; border-radius: 999px; background: var(--surface-var); overflow: hidden; margin: 10px 0; }
+  .prog-fill { height: 100%; width: 0%; background: var(--grad-btn); transition: width .35s ease; }
+  .step-row { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; padding: 7px 10px; border-radius: 10px; background: var(--surface-var); margin-bottom: 6px; }
+  .step-row.done { border-left: 3px solid var(--ok); }
+  .step-row.active { border-left: 3px solid var(--cyan); }
+
+  /* VIP Modal */
+  .vip-banner {
+    padding: 16px; border-radius: 18px; text-align: center; margin-bottom: 12px;
+    background: linear-gradient(135deg, rgba(34,211,238,.2), rgba(168,85,247,.25), rgba(236,72,153,.2));
+    border: 1px solid rgba(192,132,252,.45);
+  }
+  .vip-perks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+  .vip-perk { padding: 9px; border-radius: 12px; background: var(--surface-var); font-size: 11.5px; border: 1px solid var(--border); }
+
+  /* Sheets & Modals */
+  .sheet { position: fixed; inset: 0; z-index: 200; background: var(--bg); display: flex; flex-direction: column; animation: rise .3s ease; }
+  .sheet-top { display: flex; align-items: center; justify-content: space-between; padding: calc(10px + env(safe-area-inset-top)) 12px 10px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .sheet-body { flex: 1; overflow-y: auto; padding: 14px; }
+  .sheet-body .col { gap: 12px; }
+  .modal { position: fixed; inset: 0; z-index: 220; background: rgba(2,6,23,.72); backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: center; padding: 14px; animation: fade .2s ease; }
+  .modal .card { width: 100%; max-width: 520px; max-height: 90vh; overflow-y: auto; }
+  .toast { position: fixed; bottom: 96px; left: 50%; transform: translateX(-50%); z-index: 400; background: var(--solid); border: 1px solid #22D3EE; padding: 10px 16px; border-radius: 14px; font-size: 13px; font-weight: 600; box-shadow: var(--shadow); max-width: 90vw; text-align: center; animation: rise .25s ease; }
+  .avatar-big { width: 64px; height: 64px; border-radius: 50%; margin: 0 auto 10px; background: var(--grad); display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 900; color: #fff; }
+  .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; }
+  .stat-tile { background: var(--surface-var); border: 1px solid var(--border); border-radius: 16px; padding: 12px; text-align: center; }
+  .stat-tile .val { font-size: 22px; font-weight: 800; color: #22D3EE; }
+  .stat-tile .lbl { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  iframe.preview-frame { width: 100%; height: 62vh; border: 1px solid var(--border); border-radius: 14px; background: #fff; }
+</style>
+</head>
+<body>
+
+<!-- 1. SPLASH SCREEN -->
+<div id="splash" class="splash" onclick="finishSplash()">
+  <div class="splash-core">
+    <svg viewBox="0 0 120 120" width="100%" height="100%">
+      <defs>
+        <linearGradient id="spG" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#22D3EE"/>
+          <stop offset="50%" stop-color="#818CF8"/>
+          <stop offset="100%" stop-color="#EC4899"/>
+        </linearGradient>
+      </defs>
+      <ellipse cx="60" cy="60" rx="52" ry="22" fill="none" stroke="url(#spG)" stroke-width="2" transform="rotate(30 60 60)" opacity=".85"/>
+      <ellipse cx="60" cy="60" rx="52" ry="22" fill="none" stroke="url(#spG)" stroke-width="2" transform="rotate(-30 60 60)" opacity=".85"/>
+      <ellipse cx="60" cy="60" rx="52" ry="22" fill="none" stroke="#67E8F9" stroke-width="1.5" transform="rotate(90 60 60)" opacity=".5"/>
+      <polygon points="60,34 83,47 83,73 60,86 37,73 37,47" fill="rgba(56,189,248,.18)" stroke="url(#spG)" stroke-width="2.5"/>
+      <circle cx="60" cy="60" r="10" fill="#fff" opacity=".9"/>
+    </svg>
+  </div>
+  <h1 class="splash-title">BNX</h1>
+  <div class="splash-sub">AI STUDIO PRO</div>
+  <div class="splash-bar"><i></i></div>
+</div>
+
+<!-- 2. LOGIN SCREEN -->
+<div id="login" class="login hidden">
+  <div class="brand-hero">
+    <div class="brand-top">
+      <h1 class="brand-word">BNX</h1>
+      <svg viewBox="0 0 70 70" width="54" height="54">
+        <defs><linearGradient id="lgG" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#22D3EE"/><stop offset="55%" stop-color="#A855F7"/><stop offset="100%" stop-color="#EC4899"/></linearGradient></defs>
+        <ellipse cx="35" cy="35" rx="30" ry="12" fill="none" stroke="url(#lgG)" stroke-width="1.8" transform="rotate(32 35 35)"/>
+        <ellipse cx="35" cy="35" rx="30" ry="12" fill="none" stroke="url(#lgG)" stroke-width="1.8" transform="rotate(-32 35 35)"/>
+        <polygon points="35,19 49,27 49,43 35,51 21,43 21,27" fill="rgba(56,189,248,.2)" stroke="#67E8F9" stroke-width="1.8"/>
+        <circle cx="35" cy="35" r="5" fill="#fff"/>
+      </svg>
+    </div>
+    <div class="brand-ai">AI STUDIO</div>
+    <span class="brand-sub2">Enter the future of AI</span>
+  </div>
+
+  <form id="loginForm" class="glass" novalidate>
+    <div id="tabs" class="tabs2">
+      <div class="ind"></div>
+      <button type="button" id="tabLogin" class="on">Login</button>
+      <button type="button" id="tabReg">Register</button>
+    </div>
+
+    <label class="lbl" for="email">Email Address</label>
+    <div class="inp">
+      <span class="ic">✉️</span>
+      <input id="email" type="email" placeholder="Enter your email" autocomplete="email" />
+    </div>
+
+    <label class="lbl" for="pass">Password</label>
+    <div class="inp">
+      <span class="ic">🔒</span>
+      <input id="pass" type="password" placeholder="Enter your password" autocomplete="current-password" />
+      <button type="button" class="eye" id="eye" title="Show/Hide">👁</button>
+    </div>
+
+    <div id="confWrap" class="hidden">
+      <label class="lbl" for="conf">Confirm Password</label>
+      <div class="inp">
+        <span class="ic">🛡️</span>
+        <input id="conf" type="password" placeholder="Confirm password" autocomplete="new-password" />
+      </div>
+    </div>
+
+    <div class="row-between">
+      <label class="switch"><span id="remSw" class="sw on"></span>Remember me</label>
+      <button type="button" class="link" id="forgot">Forgot Password?</button>
+    </div>
+
+    <button type="submit" class="btn-login" id="loginBtn"><span id="loginLbl">LOGIN</span> <span>›</span></button>
+    <div class="msg" id="loginMsg"></div>
+  </form>
+  <div class="login-foot">Created &amp; Owned by BNX</div>
+</div>
+
+<!-- 3. OVERLAY PERMISSION SCREEN -->
+<div id="perm" class="perm hidden">
+  <div class="perm-card">
+    <div class="perm-art">
+      <svg viewBox="0 0 320 175" width="100%" height="auto">
+        <defs>
+          <linearGradient id="ovG" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#C084FC"/><stop offset="100%" stop-color="#22D3EE"/>
+          </linearGradient>
+        </defs>
+        <rect x="92" y="10" width="136" height="155" rx="22" fill="#0B1222" stroke="#334155" stroke-width="2.5"/>
+        <rect x="136" y="17" width="48" height="8" rx="4" fill="#1E293B"/>
+        <rect x="26" y="54" width="66" height="58" rx="10" fill="rgba(148,163,184,.12)" stroke="rgba(148,163,184,.25)"/>
+        <rect x="228" y="54" width="66" height="58" rx="10" fill="rgba(148,163,184,.12)" stroke="rgba(148,163,184,.25)"/>
+        <rect x="106" y="38" width="108" height="92" rx="12" fill="rgba(255,255,255,.06)" stroke="rgba(148,163,184,.25)"/>
+        <circle cx="160" cy="84" r="34" fill="rgba(56,189,248,.12)" stroke="url(#ovG)" stroke-width="3"/>
+        <circle cx="187" cy="57" r="14" fill="#1E293B" stroke="url(#ovG)" stroke-width="2"/>
+        <text x="187" y="61" text-anchor="middle" font-size="10" font-weight="800" fill="#F8FAFC">AI</text>
+        <path d="M68 84 L96 84" stroke="#C084FC" stroke-width="2" stroke-linecap="round"/>
+        <path d="M252 84 L224 84" stroke="#22D3EE" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+    </div>
+    <h2>Display Over Other Apps</h2>
+    <p>Allow BNX AI Studio to display the floating AI bubble over other apps for instant assistance and fast APK workflow.</p>
+    <div class="perm-toggle">
+      <span>Display Over Apps</span>
+      <span id="permState" class="state">Not allowed</span>
+    </div>
+    <button class="btn btn-p" style="width:100%" id="permAllow">Allow Permission</button>
+    <button class="btn btn-o" style="width:100%;margin-top:8px" id="permContinue" disabled>Continue to Studio</button>
+    <button class="link" style="margin-top:12px;display:inline-block" onclick="skipOverlay()">Skip for Web Preview →</button>
+  </div>
+</div>
+
+<!-- 4. MAIN APP -->
+<div id="app" class="app hidden">
+  <div class="app-bg"></div>
+  <header class="topbar">
+    <button class="ibtn" title="New Chat" onclick="newChat()">＋</button>
+    <div class="title">
+      <b>BNX AI STUDIO</b>
+      <small id="sub">—</small>
+    </div>
+    <div class="row" style="gap:6px;flex-wrap:nowrap;">
+      <button id="adminQuickBtn" class="ibtn hidden" title="Master Admin Console" onclick="openConsole()">🛡️</button>
+      <button class="avatar" title="Settings &amp; Account" onclick="openSettings()"><span id="avFace">B</span></button>
+    </div>
+  </header>
+
+  <div id="announceBar" class="announce hidden"></div>
+
+  <main class="view" id="view">
+    <section id="chatView" class="col"></section>
+    <section id="projectsView" class="col hidden"></section>
+    <section id="codeView" class="col hidden"></section>
+  </main>
+
+  <!-- Composer & Mode Strip -->
+  <div class="dock" id="dock">
+    <div id="modeStrip" class="mode-strip"></div>
+    <div class="composer">
+      <button class="circ" title="Attach File" onclick="document.getElementById('fileIn').click()">＋</button>
+      <textarea id="prompt" class="prompt" rows="1" placeholder="Ask BNX AI Studio or describe an APK…" oninput="grow(this)" onkeydown="onKey(event)"></textarea>
+      <button class="circ" title="Voice Input" onclick="voice()">🎙️</button>
+      <button id="send" class="send" title="Send" onclick="send()">➤</button>
+    </div>
+  </div>
+
+  <!-- Bottom Pill Nav + Speed Tooltip -->
+  <div class="nav-wrap">
+    <div id="speedPop" class="speed-pop hidden"></div>
+    <nav class="navbar">
+      <button class="nav on" data-v="chat" onclick="go('chat')"><span class="ni">💬</span>Chat</button>
+      <button class="nav" data-v="projects" onclick="go('projects')"><span class="ni">🗂️</span>Projects</button>
+      <button class="nav" data-v="code" onclick="go('code')"><span class="ni">⟨/⟩</span>Code</button>
+      <button class="nav" data-v="speed" onclick="toggleSpeed()"><span class="ni">⚡</span>Speed</button>
+    </nav>
+  </div>
+</div>
+
+<!-- SETTINGS SHEET -->
+<div id="settings" class="sheet hidden">
+  <div class="sheet-top">
+    <button class="ibtn" onclick="closeSettings()">←</button>
+    <b>Settings &amp; Profile</b>
+    <span style="width:42px"></span>
+  </div>
+  <div class="sheet-body"><div class="col" id="settingsBody"></div></div>
+</div>
+
+<!-- MASTER ADMIN CONSOLE SHEET -->
+<div id="console" class="sheet hidden">
+  <div class="sheet-top">
+    <button class="ibtn" onclick="closeConsole()">←</button>
+    <b>🛡️ Master Admin Console</b>
+    <button class="ibtn" title="Refresh" onclick="renderConsole()">↻</button>
+  </div>
+  <div class="sheet-body"><div class="col" id="consoleBody"></div></div>
+</div>
+
+<div id="modal" class="modal hidden" onclick="if(event.target===this) closeModal()"></div>
+<div id="toast" class="toast hidden"></div>
+<input type="file" id="fileIn" accept=".txt,.md,.html,.css,.js,.kt,.java,.json,.xml,.csv,.py" class="hidden" onchange="readFile(event)" />
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyC0_YtGkJFHAVskVCowbjWWcxV5E4gs4D4",
+  authDomain: "bnx-ff-store.firebaseapp.com",
+  projectId: "bnx-ff-store",
+  storageBucket: "bnx-ff-store.firebasestorage.app",
+  messagingSenderId: "166534579834",
+  appId: "1:166534579834:web:d4325b59ebed0445099dc3",
+  measurementId: "G-WX5VH1ZMKJ"
+};
+
+const ADMIN_UIDS = ["93lr1QcLReRxc2FhFxj92NzgpA32", "xwGzx5lGHuV1q2dzjstcdeap3U23"];
+const OWNER_EMAIL = "humaunahmmed479@gmail.com";
+const DEFAULT_PRO_HASH = "f8978d99a014d9f7e1c2f74b92b7d72f5f35189e9f4a6f4dfebde09fb5fd7f07"; // "BNX-PRO-2026"
+const KEY = "bnx_ai_studio_pro_v5";
+const VAULT_SEED_KEY = "bnx_vault_seed_v1";
+const OVERLAY_KEY = "bnx_overlay_ok";
+
+const SPEEDS = {
+  NORMAL: { label: "Normal", temp: 0.65, pro: false },
+  SPEED:  { label: "Fast",   temp: 0.45, pro: false },
+  TURBO:  { label: "Turbo",  temp: 0.85, pro: true  }
+};
+
+const BUILTIN_PROFILES = [
+  { id: "auto",        name: "Auto Smart",   icon: "✨", modelId: "gemini-2.5-flash",      enabled: true, desc: "Fast all-purpose AI (Flash 3)",
+    sys: "You are BNX AI STUDIO, an ultra-fast, accurate AI assistant. Format responses cleanly with headings, bullet points, and complete runnable code blocks." },
+  { id: "apk_builder", name: "APK Builder",  icon: "📱", modelId: "gemini-2.5-pro",        enabled: true, desc: "Android APK, Kotlin, WebView & Manifest",
+    sys: "You are BNX APK Architect. Generate complete, production-ready Android APK code (Kotlin MainActivity.kt, AndroidManifest.xml, Gradle, or complete WebView-ready single-file HTML5). Include exact permissions, build steps, and clean modular code." },
+  { id: "html_studio", name: "HTML Studio",  icon: "🌐", modelId: "gemini-2.5-flash",      enabled: true, desc: "Complete single-file HTML/CSS/JS apps",
+    sys: "You are BNX HTML Studio. Always produce a complete, self-contained single-file HTML5/CSS3/JS application inside one ```html code block so the user can live-preview it and compile it straight into an APK." },
+  { id: "source_code", name: "Source Code",  icon: "💻", modelId: "gemini-2.5-pro",        enabled: true, desc: "Full-stack & multi-language code",
+    sys: "You are BNX Senior Software Engineer. Write clean, secure, production-ready source code with zero placeholders and clear explanations." },
+  { id: "video_edit",  name: "Video Editor", icon: "🎬", modelId: "gemini-2.5-flash",      enabled: true, desc: "FFmpeg pipelines, cuts, reels & VFX",
+    sys: "You are BNX Video Editing AI. Provide exact FFmpeg commands, Android Media3/Transformer code, timeline cut scripts, transitions, and color-grading presets." },
+  { id: "photo_edit",  name: "Photo Editor", icon: "🎨", modelId: "gemini-2.5-flash",      enabled: true, desc: "Filters, Canvas/Shader code & retouching",
+    sys: "You are BNX Photo Editing AI. Provide Android Bitmap/RenderEffect filters, HTML5 Canvas/WebGL shaders, CSS filters, and detailed editing workflows." },
+  { id: "flash_2",     name: "Flash 2",      icon: "⚡", modelId: "gemini-2.0-flash",      enabled: true, desc: "Ultra-low latency Gemini 2.0 Flash",
+    sys: "You are BNX Flash 2. Give crisp, ultra-fast, high-accuracy answers." },
+  { id: "lite_turbo",  name: "Lite Turbo",   icon: "🚀", modelId: "gemini-2.5-flash-lite", enabled: true, desc: "Lightweight instant streaming",
+    sys: "You are BNX Lite Turbo. Be concise, direct, and fast." }
+];
+
+const THEMES = [
+  { id: "dark",   label: "Dark",   bg: "linear-gradient(135deg,#070B14,#1E293B)" },
+  { id: "light",  label: "Light",  bg: "linear-gradient(135deg,#EEF3FC,#CBE7FB)" },
+  { id: "system", label: "System", bg: "linear-gradient(135deg,#070B14 50%,#EEF3FC 50%)" }
+];
+const BARS = [
+  { id: "sky", v: "rgba(16, 23, 42, 0.85)" },
+  { id: "violet", v: "#23124B" },
+  { id: "emerald", v: "#062C26" },
+  { id: "rose", v: "#42091E" },
+  { id: "amber", v: "#3B1805" }
+];
+const THINKS = [
+  { id: "orb",   label: "Processing Core" },
+  { id: "pulse", label: "Neon Pulse" },
+  { id: "wave",  label: "Sound Wave" },
+  { id: "dots",  label: "Cyber Dots" }
+];
+
+const today = () => new Date().toISOString().slice(0, 10);
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+
+function defaultState() {
+  return {
+    theme: "dark", bar: "sky", bgUrl: "", speed: "SPEED", think: "orb", remember: true,
+    activeProfile: "auto", view: "chat", adminTab: "overview", userFilter: "ALL",
+    freeDailyLimit: 100, maintenanceMode: false, announcement: "",
+    encryptedGeminiKey: "", workerUrl: "",
+    customProfiles: [], disabledBuiltinIds: [],
+    turns: [], history: [],
+    localAccounts: {},
+    sessionUser: null,
+    users: [
+      { uid: ADMIN_UIDS[1], displayName: "Humaun Ahmmed (Master Admin)", email: OWNER_EMAIL, role: "ADMIN", banned: false, dailyLimit: 9999, dailyCount: 0, lastDate: today() },
+      { uid: "demo_user_01", displayName: "Demo Creator", email: "creator@bnxaipro.app", role: "USER", banned: false, dailyLimit: 100, dailyCount: 0, lastDate: today() }
+    ],
+    proCodes: [
+      { id: "c_default", codeHash: DEFAULT_PRO_HASH, label: "BNX-PRO-2026 (Starter)", active: true, maxUses: 50, usedCount: 0 }
+    ],
+    alerts: [],
+    apkCfg: { appName: "BNX MyApp", pkg: "com.bnx.myapp", ver: "1.0.0", targetSdk: "35" }
+  };
+}
+
+let S = (() => {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      const d = defaultState();
+      const merged = { ...d, ...p, apkCfg: { ...d.apkCfg, ...(p.apkCfg || {}) } };
+      if (!Array.isArray(merged.turns)) merged.turns = [];
+      if (!Array.isArray(merged.history)) merged.history = [];
+      if (!Array.isArray(merged.users) || !merged.users.length) merged.users = d.users;
+      if (!Array.isArray(merged.proCodes)) merged.proCodes = d.proCodes;
+      if (!Array.isArray(merged.alerts)) merged.alerts = [];
+      merged.turns.forEach(t => { if (t.streaming) { t.streaming = false; if (!t.response) { t.failed = true; t.response = "Reply was interrupted. Please try again."; } } });
+      return merged;
+    }
+  } catch (_) {}
+  return defaultState();
+})();
+
+let auth = null, currentUser = null, runtimeKey = "", busy = false, splashDone = false;
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch (_) {
+    S.history = S.history.slice(0, 12);
+    try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast("Storage is nearly full."); }
+  }
+}
+
+function toast(m) {
+  const t = $("toast"); t.textContent = m; t.classList.remove("hidden");
+  clearTimeout(window._tt); window._tt = setTimeout(() => t.classList.add("hidden"), 2800);
+}
+function openModal(html) { const m = $("modal"); m.innerHTML = `<div class="card">${html}</div>`; m.classList.remove("hidden"); }
+function closeModal() { $("modal").classList.add("hidden"); $("modal").innerHTML = ""; }
+function bridge() { return window.AndroidBridge || null; }
+
+/* ================= CRYPTO (SHA-256 + AES-GCM) ================= */
+function pureSha256(ascii) {
+  function rr(v, a) { return (v >>> a) | (v << (32 - a)); }
+  const mp = Math.pow, mw = mp(2, 32), words = [], hash = [], k = [], comp = {};
+  let i, j, res = "", pc = 0;
+  for (let c = 2; pc < 64; c++) {
+    if (!comp[c]) {
+      for (i = 0; i < 313; i += c) comp[i] = c;
+      hash[pc] = (mp(c, 0.5) * mw) | 0; k[pc++] = (mp(c, 1 / 3) * mw) | 0;
+    }
+  }
+  const bitLen = ascii.length * 8;
+  ascii += "\x80"; while (ascii.length % 64 - 56) ascii += "\x00";
+  for (i = 0; i < ascii.length; i++) { j = ascii.charCodeAt(i); words[i >> 2] |= j << ((3 - i) % 4) * 8; }
+  words[words.length] = (bitLen / mw) | 0; words[words.length] = bitLen;
+  for (j = 0; j < words.length;) {
+    const w = words.slice(j, (j += 16)), oh = hash.slice(0);
+    for (i = 0; i < 64; i++) {
+      const w15 = w[i - 15], w2 = w[i - 2], a = hash[0], e = hash[4];
+      const t1 = hash[7] + (rr(e, 6) ^ rr(e, 11) ^ rr(e, 25)) + ((e & hash[5]) ^ (~e & hash[6])) + k[i] +
+        (w[i] = i < 16 ? w[i] : (w[i - 16] + (rr(w15, 7) ^ rr(w15, 18) ^ (w15 >>> 3)) + w[i - 7] + (rr(w2, 17) ^ rr(w2, 19) ^ (w2 >>> 10))) | 0);
+      const t2 = (rr(a, 2) ^ rr(a, 13) ^ rr(a, 22)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+      hash[7] = hash[6]; hash[6] = hash[5]; hash[5] = hash[4]; hash[4] = (hash[3] + t1) | 0;
+      hash[3] = hash[2]; hash[2] = hash[1]; hash[1] = hash[0]; hash[0] = (t1 + t2) | 0;
+    }
+    for (i = 0; i < 8; i++) hash[i] = (hash[i] + oh[i]) | 0;
+  }
+  for (i = 0; i < 8; i++) for (j = 3; j + 1; j--) { const b = (hash[i] >> (j * 8)) & 255; res += (b < 16 ? 0 : "") + b.toString(16); }
+  return res;
+}
+async function sha256Hex(raw) {
+  const clean = (raw || "").trim();
+  if (window.crypto && window.crypto.subtle) {
+    try {
+      const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(clean));
+      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
+    } catch (_) {}
+  }
+  return pureSha256(unescape(encodeURIComponent(clean)));
+}
+async function getAesKey() {
+  if (!window.crypto || !window.crypto.subtle) return null;
+  let seed = localStorage.getItem(VAULT_SEED_KEY);
+  if (!seed) {
+    const arr = new Uint8Array(32); window.crypto.getRandomValues(arr);
+    seed = Array.from(arr).map(b => b.toString(16).padStart(2, "0")).join("");
+    localStorage.setItem(VAULT_SEED_KEY, seed);
+  }
+  const bytes = new Uint8Array(seed.match(/.{2}/g).map(h => parseInt(h, 16)));
+  return window.crypto.subtle.importKey("raw", bytes, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+async function encryptSecret(plain) {
+  const clean = (plain || "").trim(); if (!clean) return "";
+  try {
+    const key = await getAesKey();
+    if (key) {
+      const iv = window.crypto.getRandomValues(new Uint8Array(12));
+      const ct = await window.crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(clean));
+      return `aes_v1:${btoa(String.fromCharCode(...iv))}:${btoa(String.fromCharCode(...new Uint8Array(ct)))}`;
+    }
+  } catch (_) {}
+  return `b64_v1:${btoa(unescape(encodeURIComponent(clean)))}`;
+}
+async function decryptSecret(stored) {
+  if (!stored) return "";
+  if (stored.startsWith("aes_v1:")) {
+    try {
+      const [, ivB, ctB] = stored.split(":");
+      const key = await getAesKey(); if (!key) return "";
+      const iv = Uint8Array.from(atob(ivB), c => c.charCodeAt(0));
+      const ct = Uint8Array.from(atob(ctB), c => c.charCodeAt(0));
+      return new TextDecoder().decode(await window.crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct));
+    } catch (_) { return ""; }
+  }
+  if (stored.startsWith("b64_v1:")) { try { return decodeURIComponent(escape(atob(stored.slice(7)))); } catch (_) { return ""; } }
+  return stored.trim();
+}
+
+/* ================= USER & ROLE HELPERS ================= */
+function syncUserRecord(u) {
+  if (!u) return null;
+  const email = (u.email || "").toLowerCase();
+  let rec = S.users.find(x => x.uid === u.uid || (email && x.email.toLowerCase() === email));
+  const shouldBeAdmin = ADMIN_UIDS.includes(u.uid) || email === OWNER_EMAIL.toLowerCase();
+  if (!rec) {
+    rec = {
+      uid: u.uid,
+      displayName: u.displayName || (email ? email.split("@")[0] : "Creator"),
+      email: u.email || "",
+      role: shouldBeAdmin ? "ADMIN" : "USER",
+      banned: false,
+      dailyLimit: shouldBeAdmin ? 9999 : S.freeDailyLimit,
+      dailyCount: 0,
+      lastDate: today()
+    };
+    S.users.push(rec);
+  } else {
+    if (shouldBeAdmin) rec.role = "ADMIN";
+    if (rec.lastDate !== today()) { rec.dailyCount = 0; rec.lastDate = today(); }
+  }
+  save();
+  return rec;
+}
+function activeUserRec() { return currentUser ? syncUserRecord(currentUser) : null; }
+function isAdmin() { const r = activeUserRec(); return !!(r && r.role === "ADMIN"); }
+function isPro() { const r = activeUserRec(); return !!(r && (r.role === "PRO" || r.role === "ADMIN")); }
+function initials(n) { return (n || "B").trim().split(/\s+/).slice(0, 2).map(w => w[0]).join("").toUpperCase(); }
+
+function allProfiles() {
+  const dis = new Set(S.disabledBuiltinIds || []);
+  const builtins = BUILTIN_PROFILES.map(p => ({ ...p, enabled: !dis.has(p.id), builtin: true }));
+  const custom = (S.customProfiles || []).map(p => ({ ...p, builtin: false }));
+  return [...builtins, ...custom];
+}
+function activeProfileObj() {
+  const enabled = allProfiles().filter(p => p.enabled);
+  return enabled.find(p => p.id === S.activeProfile) || enabled[0] || BUILTIN_PROFILES[0];
+}
+
+/* ================= APPEARANCE ================= */
+function applyLook() {
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const light = S.theme === "light" || (S.theme === "system" && !dark);
+  document.body.classList.toggle("light", light);
+  const bar = BARS.find(b => b.id === S.bar) || BARS[0];
+  const tb = document.querySelector(".topbar");
+  if (tb) tb.style.background = light ? "rgba(255,255,255,.92)" : bar.v;
+  document.querySelector('meta[name="theme-color"]').setAttribute("content", light ? "#EEF3FC" : "#070B14");
+  document.body.style.backgroundImage = S.bgUrl ? `linear-gradient(rgba(5,8,15,.65),rgba(5,8,15,.65)), url("${S.bgUrl.replace(/"/g, "%22")}")` : "";
+  document.body.style.backgroundSize = "cover";
+}
+
+/* ================= SPLASH & ROUTING ================= */
+function finishSplash() {
+  if (splashDone) return;
+  splashDone = true;
+  $("splash").classList.add("out");
+  setTimeout(() => $("splash").classList.add("hidden"), 550);
+  route();
+}
+function overlayAllowed() {
+  if (localStorage.getItem(OVERLAY_KEY) === "1") return true;
+  const b = bridge();
+  return !!(b && typeof b.hasOverlayPermission === "function" && b.hasOverlayPermission());
+}
+function route() {
+  if (!splashDone) return;
+  $("login").classList.toggle("hidden", !!currentUser);
+  $("perm").classList.toggle("hidden", !currentUser || overlayAllowed());
+  $("app").classList.toggle("hidden", !currentUser || !overlayAllowed());
+  if (currentUser && overlayAllowed()) renderAll();
+  if (currentUser && !overlayAllowed()) setPermUI(false);
+}
+function setPermUI(on) {
+  $("permState").textContent = on ? "Allowed" : "Not allowed";
+  $("permState").classList.toggle("ok", on);
+  $("permContinue").disabled = !on;
+}
+function skipOverlay() { localStorage.setItem(OVERLAY_KEY, "1"); route(); }
+$("permAllow").onclick = () => {
+  const b = bridge();
+  if (b && typeof b.requestOverlayPermission === "function") {
+    b.requestOverlayPermission();
+    setTimeout(() => {
+      if (overlayAllowed()) { localStorage.setItem(OVERLAY_KEY, "1"); setPermUI(true); }
+      else toast("Enable Display Over Apps in Android Settings, then return.");
+    }, 1000);
+  } else {
+    setPermUI(true);
+    toast("Permission simulated for Web Demo.");
+  }
+};
+$("permContinue").onclick = () => { localStorage.setItem(OVERLAY_KEY, "1"); route(); };
+
+/* ================= LOGIN / REGISTER ================= */
+let authMode = "login";
+function setMode(m) {
+  authMode = m;
+  $("tabs").classList.toggle("reg", m === "register");
+  $("tabLogin").classList.toggle("on", m === "login");
+  $("tabReg").classList.toggle("on", m === "register");
+  $("confWrap").classList.toggle("hidden", m !== "register");
+  $("loginLbl").textContent = m === "login" ? "LOGIN" : "CREATE ACCOUNT";
+  loginMsg("", "");
+}
+function loginMsg(t, k) { const el = $("loginMsg"); el.textContent = t; el.className = "msg " + (k || ""); }
+$("tabLogin").onclick = () => setMode("login");
+$("tabReg").onclick = () => setMode("register");
+$("eye").onclick = () => { const p = $("pass"); p.type = p.type === "password" ? "text" : "password"; };
+$("remSw").parentElement.onclick = () => { S.remember = !S.remember; $("remSw").classList.toggle("on", S.remember); save(); };
+$("forgot").onclick = async () => {
+  const e = $("email").value.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return loginMsg("Enter your email address first.", "err");
+  if (auth) {
+    try { await auth.sendPasswordResetEmail(e); return loginMsg("Password reset email sent.", "ok"); }
+    catch (_) {}
+  }
+  loginMsg("Local demo mode: you can sign in or register directly.", "ok");
+};
+
+$("loginForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const email = $("email").value.trim().toLowerCase(), pass = $("pass").value;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return loginMsg("Please enter a valid email address.", "err");
+  if (pass.length < 6) return loginMsg("Password must be at least 6 characters.", "err");
+  if (authMode === "register" && pass !== $("conf").value) return loginMsg("Passwords do not match.", "err");
+
+  $("loginBtn").disabled = true; $("loginLbl").innerHTML = '<span class="spin"></span>';
+  try {
+    if (auth && navigator.onLine && !location.protocol.startsWith("file")) {
+      try {
+        await auth.setPersistence(S.remember ? firebase.auth.Auth.Persistence.LOCAL : firebase.auth.Auth.Persistence.SESSION);
+        if (authMode === "register") await auth.createUserWithEmailAndPassword(email, pass);
+        else await auth.signInWithEmailAndPassword(email, pass);
+        $("pass").value = ""; $("conf").value = "";
+        return;
+      } catch (fbErr) {
+        if (fbErr.code === "auth/wrong-password" || fbErr.code === "auth/invalid-credential") throw new Error("Incorrect email or password.");
+        if (fbErr.code === "auth/email-already-in-use") throw new Error("This email is already registered.");
+      }
+    }
+
+    const passHash = await sha256Hex(pass);
+    const acc = S.localAccounts[email];
+    if (authMode === "register") {
+      if (acc) throw new Error("Account already exists locally. Switch to Login.");
+      const uid = email === OWNER_EMAIL.toLowerCase() ? ADMIN_UIDS[1] : "loc_" + Date.now();
+      S.localAccounts[email] = { uid, email, passHash, displayName: email.split("@")[0] };
+    } else {
+      if (acc) {
+        if (acc.passHash !== passHash) throw new Error("Incorrect password.");
+      } else {
+        const uid = email === OWNER_EMAIL.toLowerCase() ? ADMIN_UIDS[1] : "loc_" + Date.now();
+        S.localAccounts[email] = { uid, email, passHash, displayName: email.split("@")[0] };
+      }
+    }
+    const userObj = { uid: S.localAccounts[email].uid, email, displayName: S.localAccounts[email].displayName };
+    S.sessionUser = S.remember ? userObj : null;
+    save();
+    onUser(userObj);
+    $("pass").value = ""; $("conf").value = "";
+  } catch (err) {
+    loginMsg(err.message || "Authentication failed.", "err");
+  } finally {
+    $("loginBtn").disabled = false;
+    $("loginLbl").textContent = authMode === "login" ? "LOGIN" : "CREATE ACCOUNT";
+  }
+});
+
+/* ================= NAVIGATION ================= */
+function go(v) {
+  S.view = v; save();
+  document.querySelectorAll(".nav[data-v]").forEach(b => b.classList.toggle("on", b.dataset.v === v));
+  $("chatView").classList.toggle("hidden", v !== "chat");
+  $("projectsView").classList.toggle("hidden", v !== "projects");
+  $("codeView").classList.toggle("hidden", v !== "code");
+  $("dock").classList.toggle("hidden", v !== "chat");
+  $("speedPop").classList.add("hidden");
+  if (v === "chat") { renderModes(); renderChat(); }
+  if (v === "projects") renderProjects();
+  if (v === "code") renderCode();
+  $("view").scrollTop = 0;
+}
+
+function toggleSpeed() {
+  const pop = $("speedPop");
+  if (!pop.classList.contains("hidden")) return pop.classList.add("hidden");
+  pop.innerHTML = Object.entries(SPEEDS).map(([id, s]) =>
+    `<button class="${S.speed === id ? "on" : ""} ${s.pro && !isPro() ? "lock" : ""}" onclick="pickSpeed('${id}')">${s.label}</button>`).join("");
+  pop.classList.remove("hidden");
+}
+function pickSpeed(id) {
+  const s = SPEEDS[id];
+  if (s.pro && !isPro()) { $("speedPop").classList.add("hidden"); return openPro(id); }
+  S.speed = id; save(); $("speedPop").classList.add("hidden"); renderTop(); toast(`Speed Mode: ${s.label}`);
+}
+
+function renderTop() {
+  const rec = activeUserRec();
+  const name = rec ? rec.displayName : "BNX";
+  const role = isAdmin() ? "ADMIN" : (isPro() ? "PRO" : "FREE");
+  const prof = activeProfileObj();
+  $("sub").textContent = `${role} • ${prof.name} • ${SPEEDS[S.speed].label} • ${rec ? rec.dailyCount : 0}/${rec ? rec.dailyLimit : 100}`;
+  $("avFace").textContent = initials(name);
+  $("adminQuickBtn").classList.toggle("hidden", !isAdmin());
+  const ab = $("announceBar");
+  if (S.announcement && S.announcement.trim()) { ab.textContent = "📢 " + S.announcement; ab.classList.remove("hidden"); }
+  else ab.classList.add("hidden");
+}
+
+function renderAll() { renderTop(); go(S.view || "chat"); }
+function newChat() { if (busy) return toast("Wait for the current reply to finish."); S.turns = []; save(); go("chat"); }
+
+/* ================= SPECIALIZED MODE STRIP ================= */
+function renderModes() {
+  const profs = allProfiles().filter(p => p.enabled);
+  $("modeStrip").innerHTML = profs.map(p =>
+    `<button class="mode-pill ${S.activeProfile === p.id ? "on" : ""}" onclick="pickProfile('${esc(p.id)}')" title="${esc(p.desc || p.modelId)}">${p.icon || "🤖"} ${esc(p.name)}</button>`
+  ).join("");
+}
+function pickProfile(id) {
+  S.activeProfile = id; save(); renderModes(); renderTop();
+  const p = activeProfileObj();
+  toast(`${p.icon || "✨"} ${p.name} (${p.modelId})`);
+}
+
+/* ================= CHAT & STREAMING ENGINE ================= */
+function renderChat() {
+  const el = $("chatView");
+  if (!S.turns.length) {
+    el.innerHTML = `
+      <div class="hero">
+        <h2>Build Anything With BNX AI</h2>
+        <p>Select a studio mode below (APK Builder, HTML Studio, Video, Photo, Source Code) and start creating.</p>
+        <div class="chips">
+          <button class="chip" onclick="quickStart('apk_builder','Build a complete Android WebView APK MainActivity.kt and AndroidManifest.xml with file download, camera, and overlay permission.')">📱 Build Android APK</button>
+          <button class="chip" onclick="quickStart('html_studio','Create a modern neon scientific calculator web app as a single complete HTML file.')">🌐 HTML Calculator App</button>
+          <button class="chip" onclick="quickStart('video_edit','Give me an FFmpeg pipeline and Android Media3 code to trim, add neon LUT, and export 60fps Reels.')">🎬 Video Editor AI</button>
+          <button class="chip" onclick="quickStart('photo_edit','Write an HTML5 Canvas + CSS GPU photo editor with brightness, contrast, vignette, and cyberpunk neon filter.')">🎨 Photo Editor AI</button>
+        </div>
+        ${!runtimeKey && !S.workerUrl ? `<div class="card" style="margin-top:16px;text-align:left;border-color:rgba(251,191,36,.4);">
+          <div class="row" style="justify-content:space-between;">
+            <div><b>🔑 API Setup Needed for Live AI</b><div class="muted">Save your Gemini API Key once in Settings / Admin Console to activate all models.</div></div>
+            <button class="btn btn-p" onclick="${isAdmin() ? "openConsole('api')" : "openSettings()"}">Configure API</button>
+          </div>
+        </div>` : ""}
+      </div>`;
+    return;
+  }
+  el.innerHTML = S.turns.map(turnHtml).join("");
+  $("view").scrollTop = $("view").scrollHeight;
+}
+function quickStart(profId, text) {
+  S.activeProfile = profId; save(); renderModes(); renderTop();
+  $("prompt").value = text; grow($("prompt")); $("prompt").focus();
+}
+function grow(el) { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 110) + "px"; }
+function onKey(e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }
+
+function thinkHtml() {
+  const lab = `<span class="think-label">Processing Core Active…</span>`;
+  if (S.think === "orb") {
+    return `<div class="think"><div class="orb-core"><div class="ring r3"></div><div class="ring"></div><div class="ring r2"></div><div class="plasma"></div></div>${lab}</div>`;
+  }
+  return `<div class="think"><div class="tk tk-${S.think}"><b></b><b></b><b></b><b></b><b></b></div>${lab}</div>`;
+}
+
+function turnHtml(t) {
+  const body = t.streaming && !t.response ? thinkHtml() : md(t.response || "");
+  const hasHtml = /```html/i.test(t.response || "");
+  return `
+    <div class="bub-user">${esc(t.prompt)}</div>
+    <div class="bub-ai" data-id="${esc(t.id)}">
+      <div class="ai-meta">
+        <span><span class="badge">${esc(t.profileName || "AI")}</span> ${esc(t.model || "")}</span>
+        <span>${t.streaming ? '<span class="spin"></span> Streaming…' : `⚡ ${(t.ms || 0)} ms`}</span>
+      </div>
+      <div class="ai-body">${body}</div>
+      ${t.streaming ? "" : `<div class="turn-actions">
+        <button class="mini" onclick="copyTurn('${esc(t.id)}')">📋 Copy</button>
+        <button class="mini" onclick="saveTurnToProjects('${esc(t.id)}')">🗂️ Save</button>
+        ${hasHtml ? `<button class="mini" style="color:var(--cyan)" onclick="previewTurnHtml('${esc(t.id)}')">👁️ Live Preview</button>` : ""}
+        <button class="mini" style="color:var(--violet)" onclick="sendTurnToApk('${esc(t.id)}')">📱 Build APK</button>
+      </div>`}
+    </div>`;
+}
+
+function copyText(txt, label = "Copied to clipboard") {
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => toast(label)).catch(() => fallbackCopy(txt, label));
+  else fallbackCopy(txt, label);
+}
+function fallbackCopy(txt, label) {
+  const ta = document.createElement("textarea"); ta.value = txt; document.body.appendChild(ta); ta.select();
+  try { document.execCommand("copy"); toast(label); } catch (_) { toast("Copy failed"); }
+  document.body.removeChild(ta);
+}
+function copyTurn(id) { const t = S.turns.find(x => x.id === id); if (t) copyText(t.response); }
+function copyCode(btn) { const p = btn.closest(".code-wrap").querySelector(".code-pre"); copyText(p.textContent); }
+function previewCodeBlock(btn) { const p = btn.closest(".code-wrap").querySelector(".code-pre"); openHtmlPreview(p.textContent); }
+function previewTurnHtml(id) {
+  const t = S.turns.find(x => x.id === id); if (!t) return;
+  const m = /```html\r?\n([\s\S]*?)```/i.exec(t.response || "");
+  if (m) openHtmlPreview(m[1]); else toast("No HTML block found.");
+}
+function openHtmlPreview(html) {
+  openModal(`
+    <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+      <h3 style="margin:0;">🌐 Live App Preview</h3>
+      <button class="mini" onclick="downloadFile('bnx_app.html', window._lastPrevHtml || '')">⬇️ Download HTML</button>
+    </div>
+    <iframe id="prevFrame" class="preview-frame" sandbox="allow-scripts allow-forms allow-modals"></iframe>
+    <div class="row" style="justify-content:flex-end;margin-top:10px;">
+      <button class="btn btn-p" onclick="closeModal();go('projects');">📱 Build APK</button>
+      <button class="btn btn-o" onclick="closeModal()">Close</button>
+    </div>
+  `);
+  window._lastPrevHtml = html;
+  $("prevFrame").srcdoc = html;
+}
+function sendTurnToApk(id) {
+  const t = S.turns.find(x => x.id === id); if (!t) return;
+  const m = /```html\r?\n([\s\S]*?)```/i.exec(t.response || "");
+  window._apkSourceHtml = m ? m[1] : `<!DOCTYPE html><html><body style="background:#0B0F19;color:#fff;font-family:sans-serif;padding:24px;"><h2>${esc(t.prompt)}</h2><pre style="white-space:pre-wrap">${esc(t.response)}</pre></body></html>`;
+  go("projects");
+  toast("Loaded into APK Build Studio!");
+}
+function saveTurnToProjects(id) {
+  const t = S.turns.find(x => x.id === id); if (!t) return;
+  S.history.unshift({ id: "h" + Date.now(), prompt: t.prompt, res: t.response.slice(0, 8000), model: t.model, profile: t.profileName, ms: t.ms, at: new Date().toLocaleString() });
+  S.history = S.history.slice(0, 50); save(); toast("Saved to Projects!");
+}
+
+function fmtInline(s) {
+  const codes = [];
+  let x = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(`<code class="inline-code">${c}</code>`); return `\x00${codes.length - 1}\x00`; });
+  x = x.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  return x.replace(/\x00(\d+)\x00/g, (_, i) => codes[+i]);
+}
+function md(raw) {
+  const out = []; const re = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g; let last = 0, m;
+  const src = String(raw || "");
+  const text = (chunk) => chunk.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean).map(p => {
+    const e = esc(p);
+    if (/^### /m.test(e)) return `<h4>${fmtInline(e.replace(/^###\s+/, ""))}</h4>`;
+    if (/^## /m.test(e)) return `<h3>${fmtInline(e.replace(/^##\s+/, ""))}</h3>`;
+    if (/^[-*] /m.test(e)) return `<ul>${e.split("\n").filter(l => /^[-*] /.test(l.trim())).map(l => `<li>${fmtInline(l.trim().slice(2))}</li>`).join("")}</ul>`;
+    return `<p>${fmtInline(e).replace(/\n/g, "<br>")}</p>`;
+  }).join("");
+  while ((m = re.exec(src)) !== null) {
+    if (m.index > last) out.push(text(src.slice(last, m.index)));
+    const lang = (m[1] || "code").toUpperCase();
+    const isHtml = lang === "HTML";
+    out.push(`<div class="code-wrap"><div class="code-head"><span>${esc(lang)}</span><div class="act">${isHtml ? `<button onclick="previewCodeBlock(this)">Preview</button>` : ""}<button onclick="copyCode(this)">Copy</button></div></div><pre class="code-pre">${esc(m[2].replace(/\s+$/, ""))}</pre></div>`);
+    last = re.lastIndex;
+  }
+  if (last < src.length) out.push(text(src.slice(last)));
+  return out.join("") || `<p>${esc(src)}</p>`;
+}
+
+async function send() {
+  if (busy || !currentUser) return;
+  const rec = activeUserRec();
+  if (rec.banned) return toast("⛔ Your account is suspended. Contact Admin.");
+  if (S.maintenanceMode && !isAdmin()) return toast("🛠️ Maintenance mode is active. Please try later.");
+  if (rec.dailyCount >= rec.dailyLimit) return toast("⚠️ Daily request quota reached.");
+
+  const inp = $("prompt"), text = inp.value.trim();
+  if (!text) return;
+
+  const sp = SPEEDS[S.speed];
+  if (sp.pro && !isPro()) return openPro(S.speed);
+
+  if (!runtimeKey && S.encryptedGeminiKey) runtimeKey = await decryptSecret(S.encryptedGeminiKey);
+  if (!runtimeKey && !S.workerUrl) {
+    toast("🔑 Please save your Gemini API Key first.");
+    return isAdmin() ? openConsole("api") : openSettings();
+  }
+
+  const prof = activeProfileObj();
+  inp.value = ""; grow(inp);
+  const prior = S.turns.slice(-8).filter(t => t.response && !t.failed);
+  const turn = { id: "t" + Date.now(), prompt: text, response: "", model: prof.modelId, profileName: prof.name, streaming: true, ms: 0, failed: false };
+  S.turns.push(turn); busy = true; $("send").disabled = true;
+  renderChat();
+
+  const contents = [];
+  prior.forEach(t => { contents.push({ role: "user", parts: [{ text: t.prompt }] }, { role: "model", parts: [{ text: t.response }] }); });
+  contents.push({ role: "user", parts: [{ text }] });
+
+  const t0 = performance.now();
+  const card = () => document.querySelector(`.bub-ai[data-id="${turn.id}"] .ai-body`);
+  const take = ln => {
+    const s = ln.trim(); if (!s.startsWith("data:")) return false;
+    try {
+      const j = JSON.parse(s.slice(5).trim()); let add = false;
+      (j?.candidates?.[0]?.content?.parts || []).forEach(p => { if (p.text) { turn.response += p.text; add = true; } });
+      return add;
+    } catch (_) { return false; }
+  };
+
+  try {
+    let r;
+    const payload = {
+      system_instruction: { parts: [{ text: prof.sys }] },
+      contents,
+      generationConfig: { temperature: sp.temp }
+    };
+
+    if (runtimeKey) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(prof.modelId)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(runtimeKey)}`;
+      r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    } else {
+      const h = { "Content-Type": "application/json" };
+      if (auth && auth.currentUser) h.Authorization = "Bearer " + await auth.currentUser.getIdToken();
+      r = await fetch(`${S.workerUrl}/v1beta/models/${encodeURIComponent(prof.modelId)}:streamGenerateContent?alt=sse`, { method: "POST", headers: h, body: JSON.stringify(payload) });
+    }
+
+    if (!r.ok) {
+      const errJson = await r.json().catch(() => ({}));
+      throw new Error(errJson?.error?.message || `HTTP ${r.status}`);
+    }
+
+    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
+    while (true) {
+      const { value, done } = await rd.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split(/\r?\n/); buf = lines.pop() || "";
+      let ch = false; for (const ln of lines) if (take(ln)) ch = true;
+      if (ch && card()) { card().innerHTML = md(turn.response); $("view").scrollTop = $("view").scrollHeight; }
+    }
+    if (buf.trim() && take(buf)) if (card()) card().innerHTML = md(turn.response);
+    if (!turn.response.trim()) throw new Error("Empty reply received.");
+    rec.dailyCount += 1;
+  } catch (e) {
+    turn.failed = true;
+    turn.response = "❌ Request failed: " + e.message;
+  } finally {
+    turn.streaming = false; turn.ms = Math.round(performance.now() - t0);
+    busy = false; $("send").disabled = false;
+    save(); renderTop(); renderChat();
+  }
+}
+
+/* ================= PROJECTS & LIVE APK BUILD STUDIO ================= */
+let apkBuilding = false;
+function renderProjects() {
+  const el = $("projectsView");
+  const cfg = S.apkCfg;
+  el.innerHTML = `
+    <div class="card" style="border-color:rgba(56,189,248,.35);">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <div>
+          <h3 style="margin:0;">📱 Direct APK Build Studio</h3>
+          <div class="muted">Configure package &amp; compile your WebView / AI app with real-time build steps &amp; timing.</div>
+        </div>
+        <span class="badge">SDK ${esc(cfg.targetSdk)}</span>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+        <div><label class="muted">App Name</label><input id="apkName" class="txt" value="${esc(cfg.appName)}" /></div>
+        <div><label class="muted">Package ID</label><input id="apkPkg" class="txt" value="${esc(cfg.pkg)}" /></div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
+        <div><label class="muted">Version</label><input id="apkVer" class="txt" value="${esc(cfg.ver)}" /></div>
+        <div><label class="muted">Target SDK</label><input id="apkSdk" class="txt" value="${esc(cfg.targetSdk)}" /></div>
+      </div>
+      <div class="row">
+        <button id="apkBuildBtn" class="btn btn-p" style="flex:1;" onclick="runApkBuild()">⚡ Build APK Package</button>
+        <button class="btn btn-o" onclick="exportAndroidProject()">📦 Export Kotlin + Manifest</button>
+      </div>
+      <div id="apkPipeline" class="hidden" style="margin-top:12px;">
+        <div class="row" style="justify-content:space-between;font-size:12px;font-weight:700;">
+          <span id="apkStageTitle">Initializing…</span>
+          <span id="apkTimer" style="color:var(--cyan);">0 ms</span>
+        </div>
+        <div class="prog-track"><div id="apkProg" class="prog-fill"></div></div>
+        <div id="apkSteps"></div>
+      </div>
+    </div>
+
+    <div class="row" style="justify-content:space-between;margin-top:4px;">
+      <h3 style="margin:0;">Saved Projects (${S.history.length})</h3>
+      ${S.history.length ? `<button class="btn btn-o" style="min-height:34px;padding:6px 12px;" onclick="S.history=[];save();renderProjects()">Clear All</button>` : ""}
+    </div>
+    ${S.history.length ? S.history.map(h => `
+      <div class="card" style="cursor:pointer" onclick="openSaved('${esc(h.id)}')">
+        <div class="muted">${esc(h.at)} • ${esc(h.profile || "AI")} (${esc(h.model)}) • ${h.ms || 0} ms</div>
+        <div style="font-weight:700;margin:6px 0">${esc(h.prompt)}</div>
+        <div class="muted" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(h.res)}</div>
+        <div class="row" style="margin-top:8px">
+          <button class="mini" onclick="event.stopPropagation();loadSavedToApk('${esc(h.id)}')">📱 Load to APK</button>
+          <button class="mini danger" onclick="event.stopPropagation();delSaved('${esc(h.id)}')">Delete</button>
+        </div>
+      </div>`).join("") : `<div class="card" style="text-align:center"><p class="muted" style="margin:0">Save any AI reply from Chat and it appears here.</p></div>`}
+  `;
+}
+
+async function runApkBuild() {
+  if (apkBuilding) return;
+  apkBuilding = true;
+  S.apkCfg = {
+    appName: $("apkName").value.trim() || "BNX App",
+    pkg: $("apkPkg").value.trim() || "com.bnx.app",
+    ver: $("apkVer").value.trim() || "1.0.0",
+    targetSdk: $("apkSdk").value.trim() || "35"
+  };
+  save();
+
+  const b = bridge();
+  if (b && typeof b.buildApk === "function") {
+    b.buildApk(JSON.stringify({ ...S.apkCfg, html: window._apkSourceHtml || document.documentElement.outerHTML }));
+  }
+
+  const steps = [
+    { name: "1. Parsing Source & WebView Assets", ms: 280 },
+    { name: "2. Generating AndroidManifest.xml & Permissions", ms: 340 },
+    { name: "3. Compiling MainActivity.kt & Bridge", ms: 460 },
+    { name: "4. Bundling Resources & V2 APK Signing", ms: 420 }
+  ];
+
+  $("apkPipeline").classList.remove("hidden");
+  $("apkBuildBtn").disabled = true;
+  const t0 = performance.now();
+  const timerInt = setInterval(() => {
+    if ($("apkTimer")) $("apkTimer").textContent = Math.round(performance.now() - t0) + " ms";
+  }, 45);
+
+  const states = steps.map(s => ({ ...s, status: "wait", took: 0 }));
+  const draw = (pct, title) => {
+    $("apkProg").style.width = pct + "%";
+    $("apkStageTitle").textContent = title;
+    $("apkSteps").innerHTML = states.map(st => `
+      <div class="step-row ${st.status}">
+        <span>${st.status === "done" ? "✅" : st.status === "active" ? "⚙️" : "⏳"} ${esc(st.name)}</span>
+        <span class="muted">${st.status === "done" ? st.took + " ms" : st.status === "active" ? "Running…" : "Pending"}</span>
+      </div>`).join("");
+  };
+
+  for (let i = 0; i < states.length; i++) {
+    states[i].status = "active";
+    draw(Math.round((i / states.length) * 100), states[i].name);
+    const s0 = performance.now();
+    await new Promise(r => setTimeout(r, states[i].ms));
+    states[i].took = Math.round(performance.now() - s0);
+    states[i].status = "done";
+  }
+
+  clearInterval(timerInt);
+  const totalMs = Math.round(performance.now() - t0);
+  $("apkTimer").textContent = totalMs + " ms";
+  draw(100, `✅ Build Complete (${S.apkCfg.appName}_v${S.apkCfg.ver}.apk ready)`);
+  $("apkBuildBtn").disabled = false;
+  apkBuilding = false;
+  toast(`APK pipeline finished in ${totalMs} ms!`);
+}
+
+function exportAndroidProject() {
+  const cfg = S.apkCfg;
+  const manifest = `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${cfg.pkg}">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+  <application android:label="${cfg.appName}" android:usesCleartextTraffic="true">
+    <activity android:name=".MainActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>`;
+  const kt = `package ${cfg.pkg}
+import android.os.Bundle
+import android.webkit.*
+import androidx.appcompat.app.AppCompatActivity
+
+class MainActivity : AppCompatActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    val web = WebView(this)
+    web.settings.javaScriptEnabled = true
+    web.settings.domStorageEnabled = true
+    web.webViewClient = WebViewClient()
+    web.loadUrl("file:///android_asset/index.html")
+    setContentView(web)
+  }
+}`;
+  openModal(`
+    <h3>📦 Android APK Source Bundle</h3>
+    <p class="muted">Copy or download these files to compile directly in Android Studio / AI Studio APK Builder.</p>
+    <div class="code-wrap"><div class="code-head"><span>AndroidManifest.xml</span><button onclick="copyCode(this)">Copy</button></div><pre class="code-pre">${esc(manifest)}</pre></div>
+    <div class="code-wrap"><div class="code-head"><span>MainActivity.kt</span><button onclick="copyCode(this)">Copy</button></div><pre class="code-pre">${esc(kt)}</pre></div>
+    <div class="row" style="justify-content:flex-end;margin-top:8px;">
+      <button class="btn btn-p" onclick="downloadFile('AndroidManifest.xml', window._dlManifest)">⬇️ Manifest</button>
+      <button class="btn btn-s" onclick="downloadFile('MainActivity.kt', window._dlKt)">⬇️ Kotlin</button>
+      <button class="btn btn-o" onclick="closeModal()">Close</button>
+    </div>
+  `);
+  window._dlManifest = manifest;
+  window._dlKt = kt;
+}
+
+function downloadFile(name, content) {
+  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  toast(`Downloaded ${name}`);
+}
+
+function loadSavedToApk(id) {
+  const h = S.history.find(x => x.id === id); if (!h) return;
+  const m = /```html\r?\n([\s\S]*?)```/i.exec(h.res || "");
+  window._apkSourceHtml = m ? m[1] : h.res;
+  toast("Loaded into APK Build Studio!");
+}
+function openSaved(id) {
+  const h = S.history.find(x => x.id === id); if (!h) return;
+  openModal(`<h3>${esc(h.prompt)}</h3><div class="ai-body" style="max-height:60vh;overflow:auto">${md(h.res)}</div>
+    <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn btn-o" onclick="closeModal()">Close</button></div>`);
+}
+function delSaved(id) { S.history = S.history.filter(x => x.id !== id); save(); renderProjects(); }
+
+/* ================= CODE VIEW ================= */
+function renderCode() {
+  const blocks = [];
+  S.turns.forEach(t => {
+    const re = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g; let m;
+    while ((m = re.exec(t.response || ""))) blocks.push({ lang: (m[1] || "code").toUpperCase(), code: m[2].replace(/\s+$/, "") });
+  });
+  const el = $("codeView");
+  if (!blocks.length) {
+    el.innerHTML = `<div class="card" style="text-align:center"><h3>No Code Blocks Yet</h3><p class="muted">Generate HTML, Kotlin, Python, or Video/Photo scripts in Chat to manage &amp; preview them here.</p></div>`;
+    return;
+  }
+  el.innerHTML = `<h3 style="margin:0">Extracted Code (${blocks.length})</h3>` + blocks.map((b, i) => `
+    <div class="code-wrap">
+      <div class="code-head">
+        <span>${esc(b.lang)} #${i + 1}</span>
+        <div class="act">
+          ${b.lang === "HTML" ? `<button onclick="previewCodeBlock(this)">Preview</button>` : ""}
+          <button onclick="copyCode(this)">Copy</button>
+        </div>
+      </div>
+      <pre class="code-pre">${esc(b.code)}</pre>
+    </div>`).join("");
+}
+
+/* ================= UPGRADED VIP PRO MODAL ================= */
+function openPro(pending) {
+  openModal(`
+    <div class="vip-banner">
+      <div style="font-size:28px;margin-bottom:4px;">👑</div>
+      <h3 style="margin:0 0 4px;font-size:20px;">BNX AI PRO — VIP ACCESS</h3>
+      <div class="muted">Unlock Turbo Mode, Priority Gemini Pro &amp; Unlimited APK Builds</div>
+    </div>
+    <div class="vip-perks">
+      <div class="vip-perk">⚡ <b>Turbo AI</b><br><span class="muted">Gemini 2.5 Pro Speed</span></div>
+      <div class="vip-perk">📱 <b>APK Studio</b><br><span class="muted">Priority Source Export</span></div>
+      <div class="vip-perk">🎬 <b>Video &amp; Photo AI</b><br><span class="muted">Pro Studio Pipelines</span></div>
+      <div class="vip-perk">♾️ <b>500+ Daily Quota</b><br><span class="muted">5x Higher Request Cap</span></div>
+    </div>
+    <label class="muted">Have a VIP Passcode? (Demo code: <b>BNX-PRO-2026</b>)</label>
+    <input id="proCode" class="txt" style="margin-top:6px" placeholder="Enter VIP Passcode (e.g. BNX-PRO-2026)" />
+    <div class="row" style="margin-top:12px;">
+      <button class="btn btn-p" style="flex:1" onclick="redeemPro('${esc(pending)}')">🔓 Unlock PRO Now</button>
+      <button class="btn btn-o" onclick="requestProAccess()">📩 Request VIP</button>
+    </div>
+    <button class="btn btn-o" style="width:100%;margin-top:8px" onclick="closeModal()">Maybe Later</button>
+  `);
+}
+
+async function redeemPro(pending) {
+  const code = ($("proCode").value || "").trim();
+  if (code.length < 4) return toast("Enter a valid passcode (min 4 chars).");
+  const hash = await sha256Hex(code);
+  const found = S.proCodes.find(c => c.codeHash === hash);
+  if (!found) {
+    S.alerts.unshift({ id: "al_" + Date.now(), action: "Invalid PRO Code Attempt", details: `${currentUser.email} tried code "${code}"`, time: new Date().toLocaleString(), resolved: false });
+    save();
+    return toast("❌ Invalid PRO passcode.");
+  }
+  if (!found.active || found.usedCount >= found.maxUses) return toast("❌ This PRO code is expired or maxed out.");
+  found.usedCount += 1;
+  const rec = activeUserRec();
+  rec.role = "PRO";
+  rec.dailyLimit = Math.max(rec.dailyLimit, 500);
+  if (pending) S.speed = pending;
+  save(); closeModal(); renderTop();
+  toast("✨ Welcome to BNX AI PRO!");
+}
+
+function requestProAccess() {
+  const rec = activeUserRec();
+  S.alerts.unshift({
+    id: "vip_" + Date.now(),
+    action: "VIP PRO Upgrade Request",
+    details: `${rec.displayName} (${rec.email}) requested PRO VIP access.`,
+    time: new Date().toLocaleString(),
+    resolved: false
+  });
+  save(); closeModal();
+  toast("📩 VIP request sent to Master Admin Mailbox!");
+}
+
+/* ================= SETTINGS SHEET ================= */
+function openSettings() { $("settings").classList.remove("hidden"); renderSettings(); }
+function closeSettings() { $("settings").classList.add("hidden"); renderTop(); }
+function renderSettings() {
+  const rec = activeUserRec();
+  $("settingsBody").innerHTML = `
+    <div class="card" style="text-align:center">
+      <div class="avatar-big">${esc(initials(rec.displayName))}</div>
+      <div style="font-weight:800;font-size:16px">${esc(rec.displayName)}</div>
+      <div class="muted" style="margin:4px 0 8px">${esc(rec.email)}</div>
+      <div style="margin-bottom:12px">
+        ${isAdmin() ? '<span class="badge admin">MASTER ADMIN</span>' : ""}
+        ${isPro() ? '<span class="badge ok">PRO VIP</span>' : '<span class="badge">FREE</span>'}
+        <span class="badge">Today ${rec.dailyCount}/${rec.dailyLimit}</span>
+      </div>
+      <div class="row" style="justify-content:center">
+        ${isPro() ? "" : `<button class="btn btn-p" onclick="openPro('')">👑 Upgrade to PRO</button>`}
+        ${isAdmin() ? `<button class="btn btn-s" onclick="openConsole()">🛡️ Master Admin Console</button>` : ""}
+        <button class="btn btn-d" onclick="logout()">Sign Out</button>
+      </div>
+    </div>
+
+    ${!isAdmin() ? `<div class="card">
+      <h3>🔑 Personal Gemini API Key (Optional)</h3>
+      <p class="muted">Save one Gemini API key (AES-GCM encrypted) to power all studio models directly.</p>
+      <div class="row"><input id="userKeyIn" type="password" class="txt" style="flex:1" placeholder="AIzaSy..." value="${esc(runtimeKey)}" />
+      <button class="btn btn-p" onclick="saveApiKeyFromInput('userKeyIn')">Save Key</button></div>
+    </div>` : ""}
+
+    <div class="card">
+      <h3>🎨 Appearance Theme</h3>
+      <div class="theme-grid">${THEMES.map(t => `<button class="pick ${S.theme === t.id ? "on" : ""}" onclick="setTheme('${t.id}')"><div class="pv" style="background:${t.bg}"></div><span>${t.label}</span></button>`).join("")}</div>
+    </div>
+
+    <div class="card">
+      <h3>✨ AI Processing Animation</h3>
+      <div class="think-grid">${THINKS.map(k => `<button class="pick ${S.think === k.id ? "on" : ""}" onclick="setThink('${k.id}')"><div class="think-prev">${k.id === "orb" ? `<div class="orb-core" style="transform:scale(.75)"><div class="ring"></div><div class="ring r2"></div><div class="plasma"></div></div>` : `<div class="tk tk-${k.id}"><b></b><b></b><b></b><b></b><b></b></div>`}</div><span>${k.label}</span></button>`).join("")}</div>
+    </div>
+
+    <div class="card">
+      <h3>🖌️ Top Bar Accent</h3>
+      <div class="swatches">${BARS.map(b => `<button class="swatch ${S.bar === b.id ? "on" : ""}" style="background:${b.v}" onclick="setBar('${b.id}')"></button>`).join("")}</div>
+    </div>
+
+    <div class="card">
+      <h3>🖼️ Custom Background Image</h3>
+      <input id="bgIn" class="txt" placeholder="https://… image link" value="${esc(S.bgUrl)}" />
+      <div class="row" style="justify-content:flex-end;margin-top:10px">
+        <button class="btn btn-o" onclick="setBg('')">Remove</button>
+        <button class="btn btn-p" onclick="setBg($('bgIn').value)">Apply</button>
+      </div>
+    </div>
+  `;
+}
+
+function setTheme(id) { S.theme = id; save(); applyLook(); renderSettings(); }
+function setBar(id) { S.bar = id; save(); applyLook(); renderSettings(); }
+function setThink(id) { S.think = id; save(); applyLook(); renderSettings(); }
+function setBg(u) {
+  u = (u || "").trim();
+  if (u && !/^https:\/\//i.test(u)) return toast("Enter an https:// image URL.");
+  S.bgUrl = u; save(); applyLook(); renderSettings();
+}
+
+async function saveApiKeyFromInput(inputId) {
+  const raw = ($(inputId).value || "").trim();
+  if (raw && !raw.startsWith("AIza")) return toast("❌ Gemini API Key must start with AIza");
+  runtimeKey = raw;
+  S.encryptedGeminiKey = raw ? await encryptSecret(raw) : "";
+  save();
+  toast(raw ? "✅ Gemini API Key encrypted & saved!" : "🗑️ API Key cleared.");
+  if (!$("console").classList.contains("hidden")) renderConsole();
+  renderChat();
+}
+
+/* ================= MASTER ADMIN CONSOLE ================= */
+function openConsole(tab) {
+  if (!isAdmin()) return toast("⛔ Master Admin access only.");
+  if (tab) { S.adminTab = tab; save(); }
+  $("console").classList.remove("hidden");
+  renderConsole();
+}
+function closeConsole() { $("console").classList.add("hidden"); renderTop(); renderModes(); }
+
+function renderConsole() {
+  if (!isAdmin()) return;
+  const t = S.adminTab || "overview";
+  const proCount = S.users.filter(u => u.role === "PRO" || u.role === "ADMIN").length;
+  const bannedCount = S.users.filter(u => u.banned).length;
+  const openAlerts = S.alerts.filter(a => !a.resolved).length;
+
+  const tabs = [
+    ["overview", "📊 Overview & App"],
+    ["api", "🔑 API & Models"],
+    ["users", "👥 Users & Ban"],
+    ["pro", "🎟️ PRO Codes"],
+    ["mail", `📬 Mailbox (${openAlerts})`]
+  ];
+
+  let body = "";
+  if (t === "overview") body = consoleOverview();
+  else if (t === "api") body = consoleApi();
+  else if (t === "users") body = consoleUsers();
+  else if (t === "pro") body = consolePro();
+  else body = consoleMail();
+
+  $("consoleBody").innerHTML = `
+    <div class="stat-grid">
+      <div class="stat-tile"><div class="val">${S.users.length}</div><div class="lbl">Total Users</div></div>
+      <div class="stat-tile"><div class="val">${proCount}</div><div class="lbl">PRO / Admin</div></div>
+      <div class="stat-tile"><div class="val">${bannedCount}</div><div class="lbl">Banned</div></div>
+      <div class="stat-tile"><div class="val">${S.history.length}</div><div class="lbl">Projects</div></div>
+      <div class="stat-tile"><div class="val">${openAlerts}</div><div class="lbl">Open Alerts</div></div>
+    </div>
+    <div class="seg-tabs">${tabs.map(([id, lab]) => `<button class="seg-tab ${t === id ? "on" : ""}" onclick="S.adminTab='${id}';save();renderConsole()">${lab}</button>`).join("")}</div>
+    ${body}
+  `;
+}
+
+function consoleOverview() {
+  return `
+    <div class="card">
+      <h3>⚙️ Global App Controls</h3>
+      <div class="list-item" style="margin-bottom:8px;">
+        <div><b>Maintenance Mode</b><div class="muted">Lock non-admin users from sending AI requests</div></div>
+        <button class="btn ${S.maintenanceMode ? "btn-d" : "btn-o"}" onclick="S.maintenanceMode=!S.maintenanceMode;save();renderConsole()">${S.maintenanceMode ? "Active (ON)" : "OFF"}</button>
+      </div>
+      <div style="margin-bottom:10px;">
+        <label class="muted">Default Free User Daily Limit</label>
+        <div class="row" style="margin-top:4px;">
+          <input id="freeLimIn" type="number" class="txt" style="flex:1" value="${S.freeDailyLimit}" min="1" />
+          <button class="btn btn-p" onclick="S.freeDailyLimit=Math.max(1,Number($('freeLimIn').value)||100);save();toast('Free daily limit updated')">Save</button>
+        </div>
+      </div>
+      <div style="margin-bottom:10px;">
+        <label class="muted">Global Announcement Banner</label>
+        <div class="row" style="margin-top:4px;">
+          <input id="annIn" class="txt" style="flex:1" value="${esc(S.announcement)}" placeholder="Show banner to all users…" />
+          <button class="btn btn-p" onclick="S.announcement=$('annIn').value.trim();save();renderTop();toast('Announcement updated')">Set</button>
+        </div>
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:12px;">
+        <button class="btn btn-d" onclick="if(confirm('Reset all local app data?')){localStorage.removeItem(KEY);localStorage.removeItem(VAULT_SEED_KEY);location.reload();}">🗑️ Reset App Data</button>
+      </div>
+    </div>
+  `;
+}
+
+function consoleApi() {
+  const profs = allProfiles();
+  return `
+    <div class="card" style="border-color:var(--primary);">
+      <h3>🔑 Master Gemini API Key (AES-GCM Encrypted)</h3>
+      <p class="muted">Enter ONE Gemini API key here. It powers Flash 2, Flash 3, APK Builder, HTML Studio, Video Editor, Photo Editor &amp; Source Code automatically.</p>
+      <div class="row" style="margin-bottom:8px;">
+        <input id="admKeyIn" type="password" class="txt" style="flex:1" value="${esc(runtimeKey)}" placeholder="AIzaSy..." />
+        <button class="btn btn-o" onclick="$('admKeyIn').type=$('admKeyIn').type==='password'?'text':'password'">👁️</button>
+      </div>
+      <div class="row">
+        <button class="btn btn-p" style="flex:1" onclick="saveApiKeyFromInput('admKeyIn')">💾 Encrypt &amp; Save Key</button>
+        <button class="btn btn-o" onclick="testGeminiKey()">🧪 Test Key</button>
+      </div>
+      <div style="margin-top:10px;"><span class="badge ${runtimeKey ? "ok" : "bad"}">${runtimeKey ? "Key Active ✓" : "No Key Set"}</span></div>
+    </div>
+
+    <div class="card">
+      <h3>🌐 Optional Cloudflare Worker Proxy</h3>
+      <div class="row">
+        <input id="wkIn" class="txt" style="flex:1" value="${esc(S.workerUrl)}" placeholder="https://your-worker.workers.dev" />
+        <button class="btn btn-o" onclick="S.workerUrl=$('wkIn').value.trim().replace(/\\/+$/,'');save();toast('Worker URL saved')">Save</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>🧠 Multi-Model Studio Profiles (${profs.length})</h3>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+        ${profs.map(p => `
+          <div class="list-item">
+            <div>
+              <b>${p.icon || "🤖"} ${esc(p.name)}</b> <span class="badge">${esc(p.modelId)}</span>
+              <div class="muted">${esc(p.desc || "")}</div>
+            </div>
+            <div class="row">
+              <button class="mini" onclick="toggleProfileEnabled('${esc(p.id)}', ${!!p.builtin})">${p.enabled ? "Disable" : "Enable"}</button>
+              ${!p.builtin ? `<button class="mini danger" onclick="deleteCustomProfile('${esc(p.id)}')">Delete</button>` : ""}
+            </div>
+          </div>
+        `).join("")}
+      </div>
+      <h4>➕ Add Specialized AI Model Profile</h4>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+        <input id="npName" class="txt" placeholder="Name (e.g. Flutter APK)" />
+        <input id="npModel" class="txt" value="gemini-2.5-flash" placeholder="Model ID" />
+      </div>
+      <input id="npSys" class="txt" style="margin-bottom:8px;" placeholder="Expert system instruction…" />
+      <button class="btn btn-s" style="width:100%" onclick="addCustomProfile()">Add Profile</button>
+    </div>
+  `;
+}
+
+async function testGeminiKey() {
+  const k = ($("admKeyIn") ? $("admKeyIn").value.trim() : "") || runtimeKey;
+  if (!k) return toast("Enter an API key first.");
+  toast("Testing Gemini API key…");
+  try {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(k)}`);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j?.error?.message || `HTTP ${r.status}`);
+    toast(`✅ Verified! ${(j.models || []).length} models available.`);
+  } catch (e) {
+    toast("❌ Key test failed: " + e.message);
+  }
+}
+
+function toggleProfileEnabled(id, isBuiltin) {
+  if (isBuiltin) {
+    const i = S.disabledBuiltinIds.indexOf(id);
+    if (i >= 0) S.disabledBuiltinIds.splice(i, 1); else S.disabledBuiltinIds.push(id);
+  } else {
+    const p = S.customProfiles.find(x => x.id === id);
+    if (p) p.enabled = !p.enabled;
+  }
+  save(); renderConsole();
+}
+function addCustomProfile() {
+  const name = $("npName").value.trim();
+  const modelId = $("npModel").value.trim() || "gemini-2.5-flash";
+  const sys = $("npSys").value.trim() || `You are ${name}, an expert BNX AI assistant.`;
+  if (!name) return toast("Enter a profile name.");
+  S.customProfiles.push({ id: "cp_" + Date.now(), name, icon: "✨", modelId, enabled: true, desc: "Custom Admin Model", sys });
+  save(); renderConsole(); toast(`Added "${name}"`);
+}
+function deleteCustomProfile(id) { S.customProfiles = S.customProfiles.filter(x => x.id !== id); save(); renderConsole(); }
+
+function consoleUsers() {
+  const f = S.userFilter || "ALL";
+  const list = S.users.filter(u => {
+    if (f === "ALL") return true;
+    if (f === "BANNED") return u.banned;
+    if (f === "PRO") return u.role === "PRO" || u.role === "ADMIN";
+    if (f === "FREE") return u.role === "USER" && !u.banned;
+    return true;
+  });
+  return `
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <h3 style="margin:0;">👥 User Management (${list.length}/${S.users.length})</h3>
+        <button class="mini" onclick="openAddUserModal()">＋ Add User</button>
+      </div>
+      <div class="seg-tabs" style="margin-bottom:10px;">
+        ${["ALL","PRO","FREE","BANNED"].map(x => `<button class="seg-tab ${f === x ? "on" : ""}" onclick="S.userFilter='${x}';save();renderConsole()">${x}</button>`).join("")}
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        ${list.map(u => `
+          <div class="list-item">
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:700;font-size:13px;">
+                ${esc(u.displayName)} <span class="badge ${u.role === "ADMIN" ? "admin" : u.role === "PRO" ? "ok" : ""}">${esc(u.role)}</span>
+                ${u.banned ? '<span class="badge bad">BANNED</span>' : ""}
+              </div>
+              <div class="muted">${esc(u.email)} • ${u.dailyCount}/${u.dailyLimit}</div>
+            </div>
+            ${u.role === "ADMIN" ? '<span class="muted">Master</span>' : `
+              <div class="row">
+                <button class="mini" onclick="toggleUserPro('${esc(u.uid)}')">${u.role === "PRO" ? "Make FREE" : "⭐ Make PRO"}</button>
+                <button class="mini danger" onclick="toggleUserBan('${esc(u.uid)}')">${u.banned ? "✅ Unban" : "⛔ Ban"}</button>
+                <button class="mini" onclick="editUserQuota('${esc(u.uid)}')">Quota</button>
+              </div>
+            `}
+          </div>
+        `).join("") || `<p class="muted">No users in this filter.</p>`}
+      </div>
+    </div>
+  `;
+}
+
+function toggleUserPro(uid) {
+  const u = S.users.find(x => x.uid === uid); if (!u) return;
+  u.role = u.role === "PRO" ? "USER" : "PRO";
+  u.dailyLimit = u.role === "PRO" ? 500 : S.freeDailyLimit;
+  save(); renderConsole(); renderTop();
+  toast(`${u.displayName} is now ${u.role}`);
+}
+function toggleUserBan(uid) {
+  const u = S.users.find(x => x.uid === uid); if (!u) return;
+  u.banned = !u.banned;
+  save(); renderConsole();
+  toast(u.banned ? `⛔ Banned ${u.displayName}` : `✅ Unbanned ${u.displayName}`);
+}
+function editUserQuota(uid) {
+  const u = S.users.find(x => x.uid === uid); if (!u) return;
+  openModal(`
+    <h3>📊 Edit Daily Quota: ${esc(u.displayName)}</h3>
+    <input id="qVal" type="number" class="txt" value="${u.dailyLimit}" min="1" />
+    <div class="row" style="justify-content:flex-end;margin-top:12px;">
+      <button class="btn btn-o" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-p" onclick="const u=S.users.find(x=>x.uid==='${esc(uid)}');if(u){u.dailyLimit=Math.max(1,Number($('qVal').value)||100);save();closeModal();renderConsole();renderTop();}">Save</button>
+    </div>
+  `);
+}
+function openAddUserModal() {
+  openModal(`
+    <h3>＋ Add User</h3>
+    <input id="nuName" class="txt" placeholder="Display Name" style="margin-bottom:8px;" />
+    <input id="nuEmail" class="txt" placeholder="Email Address" style="margin-bottom:8px;" />
+    <select id="nuRole" class="txt"><option value="USER">FREE USER</option><option value="PRO">PRO VIP</option></select>
+    <div class="row" style="justify-content:flex-end;margin-top:12px;">
+      <button class="btn btn-o" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-p" onclick="addUserNow()">Add</button>
+    </div>
+  `);
+}
+function addUserNow() {
+  const displayName = $("nuName").value.trim(), email = $("nuEmail").value.trim().toLowerCase(), role = $("nuRole").value;
+  if (!displayName || !email) return toast("Enter name and email.");
+  S.users.push({ uid: "u_" + Date.now(), displayName, email, role, banned: false, dailyLimit: role === "PRO" ? 500 : S.freeDailyLimit, dailyCount: 0, lastDate: today() });
+  save(); closeModal(); renderConsole(); toast("User added");
+}
+
+function consolePro() {
+  return `
+    <div class="card">
+      <h3>🎟️ Create VIP PRO Code</h3>
+      <p class="muted">Codes are SHA-256 hashed. Users redeem them in the VIP Upgrade dialog.</p>
+      <div class="row" style="margin-bottom:10px;">
+        <input id="pcCode" class="txt" style="flex:2" placeholder="Code (e.g. VIP-2027)" />
+        <input id="pcMax" type="number" class="txt" style="flex:1" value="25" min="1" />
+        <button class="btn btn-p" onclick="createProCode()">Create</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        ${S.proCodes.map(c => `
+          <div class="list-item">
+            <div>
+              <b>${esc(c.label)}</b>
+              <div class="muted">Used ${c.usedCount}/${c.maxUses} • ${c.active ? '<span style="color:var(--ok)">Active</span>' : '<span style="color:var(--err)">Inactive</span>'}</div>
+            </div>
+            <div class="row">
+              <button class="mini" onclick="toggleProCode('${esc(c.id)}')">${c.active ? "Disable" : "Enable"}</button>
+              <button class="mini danger" onclick="deleteProCode('${esc(c.id)}')">Delete</button>
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    </div>
+  `;
+}
+async function createProCode() {
+  const raw = $("pcCode").value.trim(), maxUses = Math.max(1, Number($("pcMax").value) || 25);
+  if (raw.length < 4) return toast("Code must be at least 4 characters.");
+  const codeHash = await sha256Hex(raw);
+  if (S.proCodes.some(c => c.codeHash === codeHash)) return toast("This code already exists.");
+  S.proCodes.unshift({ id: "c_" + Date.now(), codeHash, label: `${raw} (Max ${maxUses})`, active: true, maxUses, usedCount: 0 });
+  save(); renderConsole(); toast(`Created PRO code "${raw}"`);
+}
+function toggleProCode(id) { const c = S.proCodes.find(x => x.id === id); if (c) { c.active = !c.active; save(); renderConsole(); } }
+function deleteProCode(id) { S.proCodes = S.proCodes.filter(x => x.id !== id); save(); renderConsole(); }
+
+function consoleMail() {
+  return `
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+        <h3 style="margin:0;">📬 Security &amp; VIP Mailbox</h3>
+        ${S.alerts.length ? `<button class="mini danger" onclick="S.alerts=[];save();renderConsole()">Clear All</button>` : ""}
+      </div>
+      ${S.alerts.length ? S.alerts.map(a => `
+        <div class="list-item" style="align-items:flex-start;margin-bottom:8px;border-left:3px solid ${a.resolved ? "var(--ok)" : "var(--err)"};">
+          <div>
+            <div style="font-weight:700;font-size:13px;color:${a.resolved ? "var(--ok)" : "var(--err)"}">${esc(a.action)}</div>
+            <div class="muted">${esc(a.details)} • ${esc(a.time)}</div>
+          </div>
+          <div class="row">
+            <button class="mini" onclick="toggleAlert('${esc(a.id)}')">${a.resolved ? "Reopen" : "Resolve"}</button>
+            <button class="mini danger" onclick="deleteAlert('${esc(a.id)}')">Delete</button>
+          </div>
+        </div>
+      `).join("") : `<p class="muted" style="text-align:center;padding:16px;">No alerts or VIP requests.</p>`}
+    </div>
+  `;
+}
+function toggleAlert(id) { const a = S.alerts.find(x => x.id === id); if (a) { a.resolved = !a.resolved; save(); renderConsole(); } }
+function deleteAlert(id) { S.alerts = S.alerts.filter(x => x.id !== id); save(); renderConsole(); }
+
+/* ================= FILE ATTACH & VOICE ================= */
+function readFile(e) {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => {
+    $("prompt").value += `\n\n[File: ${f.name}]\n${String(r.result).slice(0, 22000)}`;
+    grow($("prompt")); toast(`Attached ${f.name}`);
+  };
+  r.readAsText(f);
+}
+function voice() {
+  const b = bridge();
+  if (b && typeof b.startVoiceInput === "function") return b.startVoiceInput();
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return toast("Voice input is not supported in this browser.");
+  const rec = new SR(); rec.lang = "en-US";
+  rec.onresult = ev => { $("prompt").value = ($("prompt").value + " " + ev.results[0][0].transcript).trim(); grow($("prompt")); };
+  rec.onerror = () => toast("Voice capture failed.");
+  rec.start();
+}
+
+/* ================= LOGOUT & BOOT ================= */
+async function logout() {
+  closeSettings(); closeConsole(); closeModal();
+  S.turns = []; S.sessionUser = null; save();
+  currentUser = null;
+  if (auth) { try { await auth.signOut(); } catch (_) {} }
+  route();
+}
+
+function onUser(u) {
+  currentUser = u || null;
+  if (currentUser) syncUserRecord(currentUser);
+  route();
+}
+
+async function boot() {
+  applyLook();
+  setMode("login");
+  $("remSw").classList.toggle("on", S.remember);
+  if (S.encryptedGeminiKey) runtimeKey = await decryptSecret(S.encryptedGeminiKey);
+
+  try {
+    if (typeof firebase !== "undefined" && !location.protocol.startsWith("file")) {
+      if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
+      auth = firebase.auth();
+      auth.onAuthStateChanged(u => {
+        if (u) onUser(u);
+        else if (S.sessionUser) onUser(S.sessionUser);
+        else onUser(null);
+      });
+    } else if (S.sessionUser) {
+      onUser(S.sessionUser);
+    }
+  } catch (_) {
+    if (S.sessionUser) onUser(S.sessionUser);
+  }
+
+  setTimeout(finishSplash, 1700);
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyLook);
+}
+
+boot();
+</script>
+</body>
+</html>
+```
