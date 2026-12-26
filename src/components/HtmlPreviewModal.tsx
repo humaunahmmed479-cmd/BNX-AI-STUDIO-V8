@@ -42,7 +42,7 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
   html,
   initialFullscreen = true,
   initialRenderMode = 'blob',
-  initialDeviceView = 'desktop',
+  initialDeviceView = 'emulator',
   onClose,
   onSendToApk,
   onSaveProject,
@@ -52,6 +52,7 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<'preview' | 'split'>('preview');
   const [deviceView, setDeviceView] = useState<'desktop' | 'mobile' | 'emulator'>(initialDeviceView);
+  const [phoneScreen, setPhoneScreen] = useState<'app' | 'home' | 'lock'>('app');
   const [renderMode, setRenderMode] = useState<'srcdoc' | 'blob'>(initialRenderMode);
   const [fullscreen, setFullscreen] = useState(initialFullscreen);
   const [liveCode, setLiveCode] = useState(html);
@@ -181,7 +182,7 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
         onClick={(e) => e.stopPropagation()}
         className={`flex flex-col bg-white shadow-2xl transition-all will-change-transform transform-gpu dark:bg-slate-900 ${
           fullscreen
-            ? 'h-[100dvh] w-screen rounded-none border-0 p-2 sm:p-3'
+            ? 'h-[100dvh] w-screen rounded-none border-0 p-2 bnx-safe-top bnx-safe-bottom sm:p-3'
             : viewMode === 'split'
             ? 'w-full max-w-6xl rounded-3xl border border-slate-200 p-3 dark:border-slate-800 sm:p-4'
             : 'w-full max-w-5xl rounded-3xl border border-slate-200 p-3 dark:border-slate-800 sm:p-4'
@@ -190,7 +191,7 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white sm:text-base">
-              Interactive Sandbox Preview
+              PBV Live Preview
             </h3>
             <span className="font-mono text-[11px] text-slate-400 tabular-nums">
               {liveCode.split(/\r?\n/).length} lines
@@ -456,43 +457,113 @@ export const HtmlPreviewModal: React.FC<HtmlPreviewModalProps> = ({
                     </button>
                   </div>
                 </div>
-                {/* Hardware-Accelerated Full-Screen Viewport */}
-                <iframe
-                  key={`${frameKey}-${renderMode}-emu`}
-                  title="Android Native Full-Screen Preview"
-                  src={renderMode === 'blob' && blobUrl ? blobUrl : undefined}
-                  srcDoc={renderMode === 'srcdoc' ? safeSrcDoc : undefined}
-                  sandbox="allow-scripts allow-forms allow-modals allow-pointer-lock allow-same-origin"
-                  allow="accelerometer; gyroscope; fullscreen; autoplay; gamepad"
-                  className={`w-full flex-1 bg-white will-change-transform transform-gpu ${
-                    fullscreen ? 'min-h-0' : 'h-[58vh]'
-                  }`}
-                />
-                {/* Native Android System Navigation Dock */}
+                {/* Interactive Virtual Phone Viewport: Lock Screen ↔ Home Screen ↔ Running App */}
+                {phoneScreen === 'lock' ? (
+                  <div className="relative flex flex-1 flex-col items-center justify-between bg-gradient-to-b from-[#0a0f24] via-[#131032] to-[#050811] px-6 py-12 text-white bnx-media-reveal">
+                    <div className="text-center">
+                      <div className="font-mono text-[11px] tracking-widest text-cyan-300/85 uppercase">
+                        BNX Virtual Phone
+                      </div>
+                      <div className="font-display mt-2 text-5xl font-black tracking-tight tabular-nums">
+                        {emulatorTime}
+                      </div>
+                      <div className="mt-1 text-xs text-slate-400">
+                        {new Date().toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' })}
+                      </div>
+                    </div>
+                    <div className="w-full max-w-[260px] rounded-2xl border border-white/15 bg-white/10 p-3 text-left backdrop-blur-md">
+                      <div className="text-[11px] font-bold text-cyan-300">BNX AI STUDIO</div>
+                      <div className="mt-0.5 text-[11px] text-slate-200">
+                        Your generated app is compiled &amp; ready to launch.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPhoneScreen('home')}
+                      className="rounded-full border border-cyan-400/50 bg-gradient-to-r from-cyan-500/25 to-purple-500/25 px-6 py-2.5 text-xs font-bold tracking-wider text-cyan-100 uppercase backdrop-blur-md transition hover:brightness-125 active:scale-95"
+                    >
+                      Tap to Unlock →
+                    </button>
+                  </div>
+                ) : phoneScreen === 'home' ? (
+                  <div className="relative flex flex-1 flex-col justify-between bg-gradient-to-br from-[#070b18] via-[#121634] to-[#1a0f2e] p-6 text-white bnx-media-reveal">
+                    <div className="grid grid-cols-3 gap-4 pt-6 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setPhoneScreen('app')}
+                        className="flex flex-col items-center gap-1.5 transition hover:scale-105 active:scale-95"
+                      >
+                        <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-cyan-400/60 bg-gradient-to-br from-cyan-500 to-purple-600 shadow-[0_0_24px_rgba(34,211,238,0.45)]">
+                          <Smartphone className="h-7 w-7 text-white" />
+                        </span>
+                        <span className="text-[11px] font-bold text-cyan-100">Your App</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPhoneScreen('lock')}
+                        className="flex flex-col items-center gap-1.5 opacity-85 transition hover:opacity-100"
+                      >
+                        <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/15 bg-white/10">
+                          <ShieldCheck className="h-6 w-6 text-purple-300" />
+                        </span>
+                        <span className="text-[11px] text-slate-300">Lock Screen</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFrameKey((k) => k + 1);
+                          setPhoneScreen('app');
+                        }}
+                        className="flex flex-col items-center gap-1.5 opacity-85 transition hover:opacity-100"
+                      >
+                        <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/15 bg-white/10">
+                          <RefreshCw className="h-6 w-6 text-emerald-300" />
+                        </span>
+                        <span className="text-[11px] text-slate-300">Reload App</span>
+                      </button>
+                    </div>
+                    <div className="text-center text-[11px] text-slate-400">
+                      Tap <strong className="text-cyan-300">Your App</strong> to launch inside the Virtual Phone Frame
+                    </div>
+                  </div>
+                ) : (
+                  <iframe
+                    key={`${frameKey}-${renderMode}-emu`}
+                    title="Android Native Full-Screen Preview"
+                    src={renderMode === 'blob' && blobUrl ? blobUrl : undefined}
+                    srcDoc={renderMode === 'srcdoc' ? safeSrcDoc : undefined}
+                    sandbox="allow-scripts allow-forms allow-modals allow-pointer-lock allow-same-origin"
+                    allow="accelerometer; gyroscope; fullscreen; autoplay; gamepad"
+                    className={`w-full flex-1 bg-white will-change-transform transform-gpu ${
+                      fullscreen ? 'min-h-0' : 'h-[58vh]'
+                    }`}
+                  />
+                )}
+                {/* Native Android System Navigation Dock (Lock / Home / App) */}
                 <div className="flex items-center justify-around border-t border-slate-800 bg-slate-950 px-6 py-2 text-slate-300">
                   <button
                     type="button"
-                    onClick={() => setFrameKey((k) => k + 1)}
-                    title="Android Back / Reload"
+                    onClick={() => setPhoneScreen((s) => (s === 'app' ? 'home' : 'app'))}
+                    title="Back / Toggle Home"
                     className="flex h-7 w-12 items-center justify-center rounded-lg hover:bg-white/10 active:scale-90"
                   >
                     <ArrowLeft className="h-4 w-4" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => setFrameKey((k) => k + 1)}
-                    title="Android Home (Restart App)"
+                    onClick={() => setPhoneScreen('home')}
+                    title="Virtual Phone Home Screen"
                     className="flex h-7 w-12 items-center justify-center rounded-lg hover:bg-white/10 active:scale-90"
                   >
                     <Circle className="h-3.5 w-3.5 text-cyan-300" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDeviceView('desktop')}
-                    title="Exit Virtual Phone Overview"
+                    onClick={() => setPhoneScreen((s) => (s === 'lock' ? 'app' : 'lock'))}
+                    title="Simulate Lock Screen"
                     className="flex h-7 w-12 items-center justify-center rounded-lg hover:bg-white/10 active:scale-90"
                   >
-                    <Square className="h-3.5 w-3.5" />
+                    <Square className="h-3.5 w-3.5 text-purple-300" />
                   </button>
                 </div>
               </div>

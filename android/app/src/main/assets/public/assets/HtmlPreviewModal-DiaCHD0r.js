@@ -1,13 +1,14 @@
 import { r as __toESM } from "./rolldown-runtime-DmbVjlHr.js";
 import { r as require_react, t as require_jsx_runtime } from "./react_vendor-bryvzHt-.js";
 import { C as ShieldCheck, J as Monitor, N as Rocket, P as RefreshCw, Pt as Download, Wt as Circle, X as Minimize2, _ as Square, at as LoaderCircle, en as Bookmark, et as Maximize2, g as TabletSmartphone, ht as Globe, i as Wifi, jt as ExternalLink, n as X, nn as BatteryCharging, p as TriangleAlert, rn as ArrowLeft, y as Smartphone, zt as Columns2 } from "./ui_icons-BiBKu8x9.js";
-import { C as embedWatermarkInHtml } from "./index-d7DRuO5j.js";
+import { C as embedWatermarkInHtml } from "./index-CXBN6Bug.js";
 // src/components/HtmlPreviewModal.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();
-var HtmlPreviewModal = ({ html, initialFullscreen = true, initialRenderMode = "blob", initialDeviceView = "desktop", onClose, onSendToApk, onSaveProject, onDeployNetlify, onRequestDeploy, onToast }) => {
+var HtmlPreviewModal = ({ html, initialFullscreen = true, initialRenderMode = "blob", initialDeviceView = "emulator", onClose, onSendToApk, onSaveProject, onDeployNetlify, onRequestDeploy, onToast }) => {
 	const [viewMode, setViewMode] = (0, import_react.useState)("preview");
 	const [deviceView, setDeviceView] = (0, import_react.useState)(initialDeviceView);
+	const [phoneScreen, setPhoneScreen] = (0, import_react.useState)("app");
 	const [renderMode, setRenderMode] = (0, import_react.useState)(initialRenderMode);
 	const [fullscreen, setFullscreen] = (0, import_react.useState)(initialFullscreen);
 	const [liveCode, setLiveCode] = (0, import_react.useState)(html);
@@ -107,7 +108,7 @@ var HtmlPreviewModal = ({ html, initialFullscreen = true, initialRenderMode = "b
 		className: `fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 backdrop-blur-sm ${fullscreen ? "p-0" : "p-2 sm:p-4"}`,
 		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			onClick: (e) => e.stopPropagation(),
-			className: `flex flex-col bg-white shadow-2xl transition-all will-change-transform transform-gpu dark:bg-slate-900 ${fullscreen ? "h-[100dvh] w-screen rounded-none border-0 p-2 sm:p-3" : viewMode === "split" ? "w-full max-w-6xl rounded-3xl border border-slate-200 p-3 dark:border-slate-800 sm:p-4" : "w-full max-w-5xl rounded-3xl border border-slate-200 p-3 dark:border-slate-800 sm:p-4"}`,
+			className: `flex flex-col bg-white shadow-2xl transition-all will-change-transform transform-gpu dark:bg-slate-900 ${fullscreen ? "h-[100dvh] w-screen rounded-none border-0 p-2 bnx-safe-top bnx-safe-bottom sm:p-3" : viewMode === "split" ? "w-full max-w-6xl rounded-3xl border border-slate-200 p-3 dark:border-slate-800 sm:p-4" : "w-full max-w-5xl rounded-3xl border border-slate-200 p-3 dark:border-slate-800 sm:p-4"}`,
 			children: [
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "mb-3 flex flex-wrap items-center justify-between gap-2",
@@ -115,7 +116,7 @@ var HtmlPreviewModal = ({ html, initialFullscreen = true, initialRenderMode = "b
 						className: "flex items-center gap-2",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
 							className: "font-display text-sm font-bold text-slate-900 dark:text-white sm:text-base",
-							children: "Interactive Sandbox Preview"
+							children: "PBV Live Preview"
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 							className: "font-mono text-[11px] text-slate-400 tabular-nums",
 							children: [liveCode.split(/\r?\n/).length, " lines"]
@@ -301,7 +302,104 @@ var HtmlPreviewModal = ({ html, initialFullscreen = true, initialRenderMode = "b
 										})
 									]
 								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("iframe", {
+								phoneScreen === "lock" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "relative flex flex-1 flex-col items-center justify-between bg-gradient-to-b from-[#0a0f24] via-[#131032] to-[#050811] px-6 py-12 text-white bnx-media-reveal",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "text-center",
+											children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: "font-mono text-[11px] tracking-widest text-cyan-300/85 uppercase",
+													children: "BNX Virtual Phone"
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: "font-display mt-2 text-5xl font-black tracking-tight tabular-nums",
+													children: emulatorTime
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: "mt-1 text-xs text-slate-400",
+													children: (/* @__PURE__ */ new Date()).toLocaleDateString([], {
+														weekday: "long",
+														month: "short",
+														day: "numeric"
+													})
+												})
+											]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "w-full max-w-[260px] rounded-2xl border border-white/15 bg-white/10 p-3 text-left backdrop-blur-md",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: "text-[11px] font-bold text-cyan-300",
+												children: "BNX AI STUDIO"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: "mt-0.5 text-[11px] text-slate-200",
+												children: "Your generated app is compiled & ready to launch."
+											})]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											onClick: () => setPhoneScreen("home"),
+											className: "rounded-full border border-cyan-400/50 bg-gradient-to-r from-cyan-500/25 to-purple-500/25 px-6 py-2.5 text-xs font-bold tracking-wider text-cyan-100 uppercase backdrop-blur-md transition hover:brightness-125 active:scale-95",
+											children: "Tap to Unlock →"
+										})
+									]
+								}) : phoneScreen === "home" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "relative flex flex-1 flex-col justify-between bg-gradient-to-br from-[#070b18] via-[#121634] to-[#1a0f2e] p-6 text-white bnx-media-reveal",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "grid grid-cols-3 gap-4 pt-6 text-center",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												onClick: () => setPhoneScreen("app"),
+												className: "flex flex-col items-center gap-1.5 transition hover:scale-105 active:scale-95",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "flex h-14 w-14 items-center justify-center rounded-2xl border border-cyan-400/60 bg-gradient-to-br from-cyan-500 to-purple-600 shadow-[0_0_24px_rgba(34,211,238,0.45)]",
+													children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Smartphone, { className: "h-7 w-7 text-white" })
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-[11px] font-bold text-cyan-100",
+													children: "Your App"
+												})]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												onClick: () => setPhoneScreen("lock"),
+												className: "flex flex-col items-center gap-1.5 opacity-85 transition hover:opacity-100",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "flex h-14 w-14 items-center justify-center rounded-2xl border border-white/15 bg-white/10",
+													children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShieldCheck, { className: "h-6 w-6 text-purple-300" })
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-[11px] text-slate-300",
+													children: "Lock Screen"
+												})]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												onClick: () => {
+													setFrameKey((k) => k + 1);
+													setPhoneScreen("app");
+												},
+												className: "flex flex-col items-center gap-1.5 opacity-85 transition hover:opacity-100",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "flex h-14 w-14 items-center justify-center rounded-2xl border border-white/15 bg-white/10",
+													children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: "h-6 w-6 text-emerald-300" })
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-[11px] text-slate-300",
+													children: "Reload App"
+												})]
+											})
+										]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "text-center text-[11px] text-slate-400",
+										children: [
+											"Tap ",
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
+												className: "text-cyan-300",
+												children: "Your App"
+											}),
+											" to launch inside the Virtual Phone Frame"
+										]
+									})]
+								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("iframe", {
 									title: "Android Native Full-Screen Preview",
 									src: renderMode === "blob" && blobUrl ? blobUrl : void 0,
 									srcDoc: renderMode === "srcdoc" ? safeSrcDoc : void 0,
@@ -314,24 +412,24 @@ var HtmlPreviewModal = ({ html, initialFullscreen = true, initialRenderMode = "b
 									children: [
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 											type: "button",
-											onClick: () => setFrameKey((k) => k + 1),
-											title: "Android Back / Reload",
+											onClick: () => setPhoneScreen((s) => s === "app" ? "home" : "app"),
+											title: "Back / Toggle Home",
 											className: "flex h-7 w-12 items-center justify-center rounded-lg hover:bg-white/10 active:scale-90",
 											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "h-4 w-4" })
 										}),
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 											type: "button",
-											onClick: () => setFrameKey((k) => k + 1),
-											title: "Android Home (Restart App)",
+											onClick: () => setPhoneScreen("home"),
+											title: "Virtual Phone Home Screen",
 											className: "flex h-7 w-12 items-center justify-center rounded-lg hover:bg-white/10 active:scale-90",
 											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Circle, { className: "h-3.5 w-3.5 text-cyan-300" })
 										}),
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 											type: "button",
-											onClick: () => setDeviceView("desktop"),
-											title: "Exit Virtual Phone Overview",
+											onClick: () => setPhoneScreen((s) => s === "lock" ? "app" : "lock"),
+											title: "Simulate Lock Screen",
 											className: "flex h-7 w-12 items-center justify-center rounded-lg hover:bg-white/10 active:scale-90",
-											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Square, { className: "h-3.5 w-3.5" })
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Square, { className: "h-3.5 w-3.5 text-purple-300" })
 										})
 									]
 								})

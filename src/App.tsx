@@ -166,7 +166,11 @@ import {
 } from './lib/cacheAndQueue';
 import { SplashScreen } from './components/SplashScreen';
 import { LoginScreen } from './components/LoginScreen';
-import { queryLocalOllamaChat, startOllamaAutoMonitor } from './lib/ollamaAuto';
+import {
+  generateSmartOfflineReply,
+  queryLocalOllamaChat,
+  startOllamaAutoMonitor,
+} from './lib/ollamaAuto';
 import { ChatView } from './components/ChatView';
 import { ProjectsView } from './components/ProjectsView';
 import { CodeView } from './components/CodeView';
@@ -3187,7 +3191,7 @@ export default function App() {
         }
       }
 
-      // Zero-latency offline routing directly to local loopback Ollama / local model
+      // Zero-latency offline routing directly to local loopback Ollama or smart local responder
       if (offlineChatMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
         const snap = readDeviceTelemetry();
         if (offlineChatMode) setDeviceTelemetry(snap);
@@ -3200,7 +3204,7 @@ export default function App() {
                     ...t,
                     response: `**Safety Guard Paused Offline Model:** ${snap.safetyWarning}\n\nআপনার ফোন ঠান্ডা হওয়া বা RAM খালি না হওয়া পর্যন্ত ভারী লোকাল মডেল লোড স্থগিত রাখা হয়েছে।`,
                     model: 'offline-safety-guard',
-                    profileName: 'Safety Guard',
+                    profileName: 'BNX AI',
                     ms: Math.max(1, Math.round(performance.now() - t0)),
                     streaming: false,
                     failed: false,
@@ -3218,9 +3222,7 @@ export default function App() {
             : casualSys,
           activeModel
         );
-        const offlineReply = localRes.ok
-          ? localRes.text
-          : `**অফলাইন লোকাল মোড সক্রিয়** — ইন্টারনেট ছাড়াই আপনার ডিভাইসে Ollama (\`127.0.0.1:11434\`) অথবা External Storage-এ \`tinyllama-1.1b-Q4_K_M.gguf\` চালু থাকলে সরাসরি উত্তর পাবেন।\n\nTermux-এ লোকাল মডেল চালু করতে:\n\`\`\`bash\nollama serve\nollama run llama3.2\n\`\`\``;
+        const offlineReply = localRes.ok ? localRes.text : generateSmartOfflineReply(text);
         setState((prev) => ({
           ...prev,
           turns: prev.turns.map((t) =>
@@ -3228,8 +3230,8 @@ export default function App() {
               ? {
                   ...t,
                   response: offlineReply,
-                  model: localRes.ok ? localRes.model : 'offline-local',
-                  profileName: localRes.ok ? 'Offline Local LLM' : 'Offline Mode',
+                  model: localRes.ok ? localRes.model : 'local-smart',
+                  profileName: 'BNX AI',
                   ms: Math.max(1, Math.round(performance.now() - t0)),
                   streaming: false,
                   failed: false,
@@ -3476,20 +3478,42 @@ export default function App() {
           ),
         }));
       } else {
-        failed = true;
         const rawErr = err instanceof Error ? err.message : 'Request failed.';
         const isFetchNetworkErr = /failed to fetch|networkerror|load failed|fetch/i.test(rawErr);
-        const friendlyMsg = isFetchNetworkErr
-          ? 'API সার্ভারে সংযোগ করা যায়নি। আপনার ইন্টারনেট সংযোগ, ব্যাকএন্ড URL, অথবা CORS সেটিংস চেক করুন — অথবা Quick Actions মেনু থেকে "Offline Chat Mode" চালু করুন।'
-          : rawErr;
-        setState((prev) => ({
-          ...prev,
-          turns: prev.turns.map((t) =>
-            t.id === turnId
-              ? { ...t, failed: true, response: `সংযোগ সমস্যা: ${friendlyMsg}` }
-              : t
-          ),
-        }));
+        if (isFetchNetworkErr) {
+          // Graceful smart failover: local Ollama -> instant local responder (never show dead error wall)
+          const localFallback = await queryLocalOllamaChat(text, casualSys, activeModel);
+          const replyText = localFallback.ok
+            ? localFallback.text
+            : generateSmartOfflineReply(text);
+          failed = false;
+          setState((prev) => ({
+            ...prev,
+            turns: prev.turns.map((t) =>
+              t.id === turnId
+                ? {
+                    ...t,
+                    failed: false,
+                    streaming: false,
+                    profileName: 'BNX AI',
+                    model: localFallback.ok ? localFallback.model : 'local-smart',
+                    fallbackUsed: true,
+                    response: replyText,
+                  }
+                : t
+            ),
+          }));
+        } else {
+          failed = true;
+          setState((prev) => ({
+            ...prev,
+            turns: prev.turns.map((t) =>
+              t.id === turnId
+                ? { ...t, failed: true, response: rawErr }
+                : t
+            ),
+          }));
+        }
       }
     } finally {
       if (activeAbortRef.current === reqAbort) activeAbortRef.current = null;
@@ -5026,7 +5050,7 @@ export default function App() {
                 title="Toggle Autonomous Master Agent Mode"
                 className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-mono text-[10px] font-bold transition ${
                   state.masterAgentMode
-                    ? 'border-cyan-400/80 bg-cyan-500/20 text-cyan-600 shadow-[0_0_10px_rgba(34,211,238,0.28)] dark:text-cyan-300'
+                    ? 'bnx-agent-glow border-cyan-400/80 bg-cyan-500/20 text-cyan-600 dark:text-cyan-300'
                     : 'border-slate-300/70 text-slate-600 hover:border-cyan-400/60 dark:border-slate-700 dark:text-slate-300'
                 }`}
               >
@@ -6426,6 +6450,7 @@ export default function App() {
           ttsEnabled={state.ttsEnabled}
           notificationsEnabled={state.notificationsEnabled}
           enableWebSearch={state.enableWebSearch}
+          masterAgentMode={Boolean(state.masterAgentMode)}
           sycophancyEnabled={Boolean(state.sycophancyEnabled)}
           canLinuxAi={canAccessLinuxAi}
           socialLinks={state.socialLinks}
@@ -6489,6 +6514,17 @@ export default function App() {
           }
           onToggleWebSearch={() =>
             setState((prev) => ({ ...prev, enableWebSearch: !prev.enableWebSearch }))
+          }
+          onToggleMasterAgentMode={() =>
+            setState((prev) => {
+              const next = !prev.masterAgentMode;
+              showToast(
+                next
+                  ? 'Agent Mode ON — Autonomous Plan → Code → Debug → Build active!'
+                  : 'Agent Mode OFF'
+              );
+              return { ...prev, masterAgentMode: next };
+            })
           }
           onToggleSycophancy={() =>
             setState((prev) => ({

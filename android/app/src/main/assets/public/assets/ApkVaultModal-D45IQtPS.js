@@ -1,7 +1,7 @@
 import { r as __toESM } from "./rolldown-runtime-DmbVjlHr.js";
 import { r as require_react, t as require_jsx_runtime } from "./react_vendor-bryvzHt-.js";
 import { C as ShieldCheck, Gt as CircleCheck, P as RefreshCw, Pt as Download, at as LoaderCircle, gt as Github, jt as ExternalLink, n as X } from "./ui_icons-BiBKu8x9.js";
-import { L as sanitizeExternalHttpUrl } from "./index-d7DRuO5j.js";
+import { L as sanitizeExternalHttpUrl } from "./index-CXBN6Bug.js";
 // src/components/ApkVaultModal.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();

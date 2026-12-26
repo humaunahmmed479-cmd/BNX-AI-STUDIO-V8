@@ -1,7 +1,7 @@
 import { r as __toESM } from "./rolldown-runtime-DmbVjlHr.js";
 import { r as require_react, t as require_jsx_runtime } from "./react_vendor-bryvzHt-.js";
 import { $t as Bot, Mt as Eraser, O as Send, P as RefreshCw, Rt as Copy, S as ShieldOff, Xt as Check, a as WifiOff, an as ArrowDownToLine, at as LoaderCircle, h as Terminal, n as X, rt as Lock, t as Zap, v as Sparkles, w as ShieldAlert, wt as Flame, z as Play } from "./ui_icons-BiBKu8x9.js";
-import { T as getTermuxBridgeStatus, l as getCurrentIdToken, r as queryLocalOllamaChat, t as MarkdownRenderer, w as executeTermuxBridgeCommand } from "./index-d7DRuO5j.js";
+import { T as getTermuxBridgeStatus, l as getCurrentIdToken, r as queryLocalOllamaChat, t as MarkdownRenderer, w as executeTermuxBridgeCommand } from "./index-CXBN6Bug.js";
 // src/components/TermuxFanModePanel.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();

@@ -123,25 +123,6 @@ function splitThinkingTrace(rawText: string): { thinking: string; answer: string
   return { thinking: '', answer: rawText, isThinkingOpen: false };
 }
 
-function formatProviderBadgeLabel(provider?: string): string {
-  switch ((provider || '').toLowerCase()) {
-    case 'hf':
-      return 'HUGGING FACE';
-    case 'openrouter':
-      return 'OPENROUTER';
-    case 'groq':
-      return 'GROQ';
-    case 'grok':
-      return 'GROK';
-    case 'agentrouter':
-      return 'AGENT ROUTER';
-    case 'gemini':
-      return 'GEMINI';
-    default:
-      return (provider || '').toUpperCase();
-  }
-}
-
 const ThinkingProcessBlock: React.FC<{
   thinking: string;
   streaming: boolean;
@@ -881,38 +862,26 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                   : ''
               }`}
             >
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-semibold text-slate-800 dark:text-slate-200">
-                    {turn.profileName}
+              <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate font-semibold text-slate-800 dark:text-slate-200">
+                    {turn.profileName === 'Offline Local LLM' || turn.profileName === 'Offline Mode'
+                      ? 'BNX AI'
+                      : turn.profileName}
                   </span>
-                  {turn.activeProvider && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="rounded bg-cyan-500/12 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-cyan-600 dark:text-cyan-400">
-                        {formatProviderBadgeLabel(turn.activeProvider)}
-                      </span>
-                    </>
-                  )}
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono text-[10px]">{turn.model}</span>
-                  {turn.fallbackUsed && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-amber-500">Auto-Routed</span>
-                    </>
-                  )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  {isHeavyBuildTurn && turn.streaming && (
-                    <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-cyan-500">
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                      Thinking
+                  {turn.streaming && (
+                    <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold text-cyan-400">
+                      <span className="h-1.5 w-1.5 rounded-full bg-purple-400 bnx-think-dot-1" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 bnx-think-dot-2" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-fuchsia-400 bnx-think-dot-3" />
+                      Thinking…
                     </span>
                   )}
-                  {isHeavyBuildTurn && !turn.streaming && turn.ms > 0 && (
+                  {!turn.streaming && turn.ms > 0 && isHeavyBuildTurn && (
                     <span className="font-mono text-[10px] tabular-nums">
-                      {turn.ms} ms
+                      {(turn.ms / 1000).toFixed(1)}s
                     </span>
                   )}
                 </div>
@@ -952,10 +921,15 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                     </div>
                   </div>
                 ) : (
-                  <div className="flex items-center gap-1.5 py-2 text-cyan-500" aria-label="Responding">
-                    <span className="h-2 w-2 rounded-full bg-cyan-400 animate-pulse" />
-                    <span className="h-2 w-2 rounded-full bg-indigo-400 animate-pulse [animation-delay:150ms]" />
-                    <span className="h-2 w-2 rounded-full bg-fuchsia-400 animate-pulse [animation-delay:300ms]" />
+                  <div className="flex items-center gap-2 py-2.5 text-xs font-semibold text-cyan-400" aria-label="Thinking">
+                    <span className="flex items-center gap-1">
+                      <span className="h-2 w-2 rounded-full bg-cyan-400 bnx-think-dot-1" />
+                      <span className="h-2 w-2 rounded-full bg-purple-400 bnx-think-dot-2" />
+                      <span className="h-2 w-2 rounded-full bg-fuchsia-400 bnx-think-dot-3" />
+                    </span>
+                    <span className="bg-gradient-to-r from-cyan-300 via-purple-300 to-fuchsia-300 bg-clip-text text-transparent">
+                      Thinking…
+                    </span>
                   </div>
                 )
               ) : (() => {
@@ -998,10 +972,10 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                     <button
                       type="button"
                       onClick={() => onPreviewHtml(bundledHtml)}
-                      className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-full border border-slate-300/80 bg-white px-3.5 text-[11px] font-extrabold tracking-wide text-slate-900 shadow-sm transition hover:border-cyan-400 hover:text-cyan-700 active:scale-95"
+                      className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-full border border-cyan-400/50 bg-gradient-to-r from-cyan-500 to-purple-600 px-3.5 text-[11px] font-extrabold tracking-wide text-white shadow-md shadow-cyan-500/20 transition hover:brightness-110 active:scale-95"
                     >
-                      <Eye className="h-3.5 w-3.5 text-cyan-600" />
-                      PREVIEW / RUN
+                      <Eye className="h-3.5 w-3.5" />
+                      Preview (PBV)
                     </button>
                   </div>
 
@@ -1013,7 +987,7 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                     >
                       <Smartphone className="h-5 w-5 text-cyan-300 drop-shadow-[0_0_8px_rgba(34,211,238,0.8)]" />
                       <span className="font-mono text-[10px] font-bold tracking-wider text-slate-100 uppercase">
-                        PREVIEW
+                        PBV PHONE
                       </span>
                     </button>
 
@@ -1057,13 +1031,13 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                 </div>
               )}
 
-              {/* Generated Image Output — Clean Borderless Inline Layer */}
+              {/* Generated Image Output — Progressive Reveal Animation */}
               {!turn.streaming && turn.generatedImageUrl && (
-                <div className="mt-2">
+                <div className="mt-2 bnx-media-reveal">
                   <img
                     src={turn.generatedImageUrl}
                     alt={turn.prompt}
-                    className="max-h-[460px] w-auto max-w-full rounded-xl object-contain"
+                    className="max-h-[460px] w-auto max-w-full rounded-xl border border-purple-500/20 object-contain shadow-[0_12px_32px_rgba(168,85,247,0.16)]"
                   />
                   <div className="mt-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
                     Your BNX AI STUDIO image is ready! ⚡
@@ -1106,14 +1080,14 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                 </div>
               )}
 
-              {/* Generated Video Output — Clean Borderless Inline Layer */}
+              {/* Generated Video Output — Progressive Reveal Animation */}
               {!turn.streaming && turn.generatedVideoUrl && (
-                <div className="mt-2">
+                <div className="mt-2 bnx-media-reveal">
                   <video
                     src={turn.generatedVideoUrl}
                     controls
                     playsInline
-                    className="max-h-[380px] w-full rounded-xl bg-black"
+                    className="max-h-[380px] w-full rounded-xl border border-cyan-500/25 bg-black shadow-[0_12px_32px_rgba(34,211,238,0.14)]"
                   />
                   <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                     <a
@@ -1150,61 +1124,37 @@ const ChatTurnCard: React.FC<ChatTurnCardProps> = memo(
                 </div>
               )}
 
-              {/* Mode B: Universal App & Termux Automation Action Block */}
-              {!turn.streaming && turn.automationAction && (
-                <div
-                  className={`mt-3 border-l-2 py-1.5 pl-3 transition-all duration-200 ${
-                    turn.automationAction.status === 'blocked'
-                      ? 'border-rose-500'
-                      : 'border-emerald-500'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
-                      {turn.automationAction.status === 'blocked' ? (
-                        <ShieldAlert className="h-3.5 w-3.5 text-rose-500" />
-                      ) : (
-                        <Terminal className="h-3.5 w-3.5 text-emerald-500" />
-                      )}
-                      <span>
-                        App Automation · {turn.automationAction.targetApp}
-                      </span>
-                    </div>
-                    <span className="font-mono text-[10px] font-bold tracking-wider text-slate-500 uppercase dark:text-slate-400">
-                      {turn.automationAction.status}
+              {/* Compact Automation Action Trigger (Hidden clutter when idle) */}
+              {!turn.streaming && turn.automationAction && turn.automationAction.targetApp !== 'Termux' && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
+                  {turn.automationAction.status === 'blocked' ? (
+                    <span className="inline-flex items-center gap-1.5 text-rose-400">
+                      <ShieldAlert className="h-3.5 w-3.5" />
+                      {turn.automationAction.blockedReason || 'Action blocked by safety filter'}
                     </span>
-                  </div>
-                  <div className="mt-1.5 overflow-x-auto rounded-lg bg-slate-950 px-3 py-2 font-mono text-[11px] text-cyan-300">
-                    {turn.automationAction.command}
-                  </div>
-                  {turn.automationAction.blockedReason && (
-                    <p className="mt-1.5 text-[11px] text-rose-600 dark:text-rose-300">
-                      {turn.automationAction.blockedReason}
-                    </p>
-                  )}
-                  {turn.automationAction.status !== 'blocked' && (
-                    <div className="mt-2 flex flex-wrap gap-3 text-xs font-semibold">
+                  ) : (
+                    <>
                       {onRunAutomationTurn && (
                         <button
                           type="button"
                           onClick={() => onRunAutomationTurn(turn)}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-bold text-white transition hover:bg-emerald-500 active:scale-[0.98]"
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-purple-600 px-3 text-xs font-bold text-white transition hover:brightness-110 active:scale-[0.98]"
                         >
                           <Play className="h-3.5 w-3.5" />
-                          Execute Automation
+                          Open {turn.automationAction.targetApp}
                         </button>
                       )}
                       {onSaveMacroTurn && (
                         <button
                           type="button"
                           onClick={() => onSaveMacroTurn(turn)}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 text-slate-600 transition hover:text-cyan-600 dark:text-slate-300 dark:hover:text-cyan-400"
+                          className="inline-flex min-h-[34px] items-center gap-1.5 text-slate-500 transition hover:text-cyan-400"
                         >
                           <Bookmark className="h-3.5 w-3.5" />
-                          Save Macro
+                          Save
                         </button>
                       )}
-                    </div>
+                    </>
                   )}
                 </div>
               )}

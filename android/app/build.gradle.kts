@@ -19,9 +19,11 @@ android {
         val configuredUrl = (if (rawConfiguredUrl.isNotBlank()) rawConfiguredUrl else defaultPublicBackendUrl).trimEnd('/').replace("\"", "")
         val sslPinHost = ((project.findProperty("bnxSslPinHost") as String?) ?: System.getenv("BNX_SSL_PIN_HOST") ?: "").replace("\"", "")
         val sslPinSha = ((project.findProperty("bnxSslPinSha256") as String?) ?: System.getenv("BNX_SSL_PIN_SHA256") ?: "").replace("\"", "")
+        val authorizedCertSha = ((project.findProperty("bnxAuthorizedCertSha256") as String?) ?: System.getenv("BNX_AUTHORIZED_CERT_SHA256") ?: "").replace("\"", "")
         buildConfigField("String", "BNX_BACKEND_URL", "\"$configuredUrl\"")
         buildConfigField("String", "BNX_SSL_PIN_HOST", "\"$sslPinHost\"")
         buildConfigField("String", "BNX_SSL_PIN_SHA256", "\"$sslPinSha\"")
+        buildConfigField("String", "BNX_AUTHORIZED_CERT_SHA256", "\"$authorizedCertSha\"")
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

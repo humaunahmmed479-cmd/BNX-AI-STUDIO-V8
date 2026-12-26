@@ -1,7 +1,7 @@
 import { r as __toESM } from "./rolldown-runtime-DmbVjlHr.js";
 import { r as require_react, t as require_jsx_runtime } from "./react_vendor-bryvzHt-.js";
 import { Rt as Copy, Yt as ChevronDown, at as LoaderCircle, et as Maximize2, h as Terminal, m as Trash2, n as X, qt as ChevronUp, t as Zap, z as Play } from "./ui_icons-BiBKu8x9.js";
-import { l as getCurrentIdToken, w as executeTermuxBridgeCommand } from "./index-d7DRuO5j.js";
+import { l as getCurrentIdToken, w as executeTermuxBridgeCommand } from "./index-CXBN6Bug.js";
 // src/components/TopTermuxConsole.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();

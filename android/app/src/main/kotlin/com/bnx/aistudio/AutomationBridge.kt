@@ -210,7 +210,7 @@ class AutomationBridge(
         val clean = url.trim()
         val parsed = runCatching { Uri.parse(clean) }.getOrNull() ?: return
         val scheme = parsed.scheme?.lowercase(Locale.US).orEmpty()
-        if (scheme !in setOf("https", "http", "vnd.youtube", "tg", "snssdk1233", "mailto", "tel")) {
+        if (scheme !in setOf("https", "http", "vnd.youtube", "tg", "snssdk1233", "tiktok", "mailto", "tel")) {
             return
         }
         Handler(Looper.getMainLooper()).post {

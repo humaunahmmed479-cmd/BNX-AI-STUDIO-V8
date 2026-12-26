@@ -393,6 +393,9 @@ class MainActivity : ComponentActivity() {
         notifier = BnxNotificationHelper(this)
         handleIncomingIntent(intent)
 
+        if (!BuildConfig.DEBUG) {
+            BnxSecurityGuard.hardenProcessMemory()
+        }
         val raspReport = BnxSecurityGuard.runRaspAudit(this)
 
         setContent {
@@ -510,7 +513,16 @@ class MainActivity : ComponentActivity() {
                                     ): Boolean {
                                         val uri = request?.url ?: return false
                                         val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
-                                        if (scheme in setOf("vnd.youtube", "tg", "snssdk1233", "mailto", "tel")) {
+                                        val host = uri.host?.lowercase(Locale.US).orEmpty()
+                                        val isNativeScheme = scheme in setOf(
+                                            "vnd.youtube", "tg", "snssdk1233", "tiktok", "mailto", "tel"
+                                        )
+                                        val isNativeSocialHost = (scheme == "https" || scheme == "http") && (
+                                            host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" ||
+                                                host == "tiktok.com" || host.endsWith(".tiktok.com") ||
+                                                host == "t.me" || host == "telegram.me" || host.endsWith(".telegram.me")
+                                            )
+                                        if (isNativeScheme || isNativeSocialHost) {
                                             bridge.launchExternalUrl(uri.toString())
                                             return true
                                         }

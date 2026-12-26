@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["./MediaStudioView-CeRtEDBV.js","./rolldown-runtime-DmbVjlHr.js","./react_vendor-bryvzHt-.js","./ui_icons-BiBKu8x9.js","./AdminConsoleSheet-Dpc2EF_E.js","./HtmlPreviewModal-BOhQvmfQ.js","./LinuxAiView-DK6u3D5Z.js","./TopTermuxConsole-B6Skl92H.js","./ApkVaultModal-CijSAAdY.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["./MediaStudioView-CJ3jLfG3.js","./rolldown-runtime-DmbVjlHr.js","./react_vendor-bryvzHt-.js","./ui_icons-BiBKu8x9.js","./AdminConsoleSheet-ppPofpH2.js","./HtmlPreviewModal-DiaCHD0r.js","./LinuxAiView-Bf-xTEw9.js","./TopTermuxConsole-BpbpUN5c.js","./ApkVaultModal-D45IQtPS.js"])))=>i.map(i=>d[i]);
 import { n as __require, r as __toESM, t as __commonJSMin } from "./rolldown-runtime-DmbVjlHr.js";
 import { n as require_client, r as require_react, t as require_jsx_runtime } from "./react_vendor-bryvzHt-.js";
 import { $ as MessageSquare, $t as Bot, At as EyeOff, B as Pin, Bt as CodeXml, C as ShieldCheck, Ct as FolderArchive, D as Server, Dt as FileText, E as Settings, Et as FileUp, G as Package, Gt as CircleCheck, H as PhoneOff, Ht as CloudUpload, I as Radio, It as Crown, J as Monitor, Jt as ChevronRight, K as Music, Kt as CircleAlert, Lt as Cpu, M as RotateCcw, N as Rocket, Nt as EllipsisVertical, O as Send, Ot as FileCode2, P as RefreshCw, Pt as Download, Q as MicOff, R as Plus, Rt as Copy, St as FolderDown, T as Share2, Tt as Film, U as PenLine, Ut as Clock, V as Phone, Vt as Cloud, W as Palette, X as Minimize2, Xt as Check, Y as MonitorOff, Yt as ChevronDown, Z as Mic, Zt as Camera, _ as Square, _t as GitBranch, at as LoaderCircle, bt as FolderKanban, c as VolumeX, dt as Image$1, en as Bookmark, et as Maximize2, ft as ImagePlus, gt as Github, h as Terminal, ht as Globe, in as ArrowDown, it as LockOpen, j as RotateCw, jt as ExternalLink, k as Search, kt as Eye, l as Volume2, lt as KeyRound, m as Trash2, mt as HardDrive, n as X, nt as LogOut, on as Accessibility, ot as Link2, p as TriangleAlert, pt as History, qt as ChevronUp, r as Wrench, rn as ArrowLeft, rt as Lock, s as Wallet, st as Layers, t as Zap, tn as Bell, tt as Mail, u as Video, ut as Inbox, v as Sparkles, vt as Gauge, w as ShieldAlert, x as Shield, xt as FolderGit2, y as Smartphone, yt as Gamepad2, z as Play } from "./ui_icons-BiBKu8x9.js";
@@ -4742,6 +4742,141 @@ async function queryLocalOllamaChat(prompt, systemPrompt, preferredModel) {
 		window.clearTimeout(timer);
 	}
 }
+function evaluateSimpleArithmetic(raw) {
+	const src = raw.replace(/\s+/g, "");
+	if (!src || src.length > 60 || !/^[\d+\-*/().]+$/.test(src)) return null;
+	let pos = 0;
+	const parseExpression = () => {
+		let left = parseTerm();
+		if (left === null) return null;
+		while (pos < src.length && (src[pos] === "+" || src[pos] === "-")) {
+			const op = src[pos++];
+			const right = parseTerm();
+			if (right === null) return null;
+			left = op === "+" ? left + right : left - right;
+		}
+		return left;
+	};
+	const parseTerm = () => {
+		let left = parseFactor();
+		if (left === null) return null;
+		while (pos < src.length && (src[pos] === "*" || src[pos] === "/")) {
+			const op = src[pos++];
+			const right = parseFactor();
+			if (right === null) return null;
+			if (op === "/") {
+				if (right === 0) return null;
+				left /= right;
+			} else left *= right;
+		}
+		return left;
+	};
+	const parseFactor = () => {
+		if (src[pos] === "+") {
+			pos++;
+			return parseFactor();
+		}
+		if (src[pos] === "-") {
+			pos++;
+			const v = parseFactor();
+			return v === null ? null : -v;
+		}
+		if (src[pos] === "(") {
+			pos++;
+			const v = parseExpression();
+			if (v === null || src[pos] !== ")") return null;
+			pos++;
+			return v;
+		}
+		const start = pos;
+		let seenDot = false;
+		while (pos < src.length) {
+			const ch = src[pos];
+			if (ch >= "0" && ch <= "9") pos++;
+			else if (ch === "." && !seenDot) {
+				seenDot = true;
+				pos++;
+			} else break;
+		}
+		if (pos === start) return null;
+		const num = Number(src.slice(start, pos));
+		return Number.isFinite(num) ? num : null;
+	};
+	const result = parseExpression();
+	if (result === null || pos !== src.length || !Number.isFinite(result)) return null;
+	return result;
+}
+/**
+* Instant, context-aware lightweight responder used when the device is offline
+* and no local Ollama daemon is reachable. Avoids dead error loops.
+*/
+function generateSmartOfflineReply(prompt) {
+	const clean = (prompt || "").trim();
+	const lower = clean.toLowerCase();
+	const isBangla = /[\u0980-\u09FF]/.test(clean);
+	const mathMatch = clean.match(/^(?:calc|calculate|হিসাব|=)?\s*([\d\s+\-*/().]{3,60})$/i);
+	if (mathMatch && /[+\-*/]/.test(mathMatch[1])) {
+		const val = evaluateSimpleArithmetic(mathMatch[1].trim());
+		if (val !== null) {
+			const rounded = Number.isInteger(val) ? val : Number(val.toFixed(6));
+			return isBangla ? `**ফলাফল:** \`${mathMatch[1].trim()} = ${rounded}\`` : `**Result:** \`${mathMatch[1].trim()} = ${rounded}\``;
+		}
+	}
+	if (/^(hi|hello|hey|salam|assalam|হাই|হ্যালো|সালাম|কেমন আছো|কি খবর)/i.test(clean)) return isBangla ? "হ্যালো! আমি প্রস্তুত। আপনি HTML/App তৈরি, কোড ডিবাগ, হিসাব, অথবা Android প্রজেক্ট নিয়ে যেকোনো প্রশ্ন লিখতে পারেন।" : "Hello! I am ready. Ask me to scaffold an HTML/app prototype, debug code, calculate expressions, or plan your next Android project.";
+	if (/\b(html|website|landing|web\s*app|calculator|todo|portfolio|game)\b|ওয়েবসাইট|অ্যাপ|গেম|ক্যালকুলেটর/i.test(clean)) {
+		const title = clean.slice(0, 42).replace(/[<>"'`]/g, "");
+		return [
+			isBangla ? `**"${title}"** এর জন্য একটি রেডি-টু-রান অফলাইন HTML স্টার্টার নিচে দিলাম — **Preview (PBV)** বাটনে ক্লিক করে এখনই Virtual Phone-এ দেখুন:` : `Here is a ready-to-run starter app for **"${title}"** — click **Preview (PBV)** to run it inside the Virtual Phone Frame:`,
+			"```html",
+			"<!doctype html>",
+			"<html lang=\"en\">",
+			"<head>",
+			"  <meta charset=\"utf-8\" />",
+			"  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\" />",
+			`  <title>${title || "BNX App"}</title>`,
+			"  <style>",
+			"    * { box-sizing: border-box; }",
+			"    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #070b18; color: #f8fafc; font-family: system-ui, sans-serif; padding: 20px; }",
+			"    .card { width: 100%; max-width: 360px; border-radius: 24px; padding: 24px; background: linear-gradient(145deg, rgba(34,211,238,0.12), rgba(168,85,247,0.14)); border: 1px solid rgba(34,211,238,0.35); box-shadow: 0 20px 50px rgba(0,0,0,0.45); }",
+			"    h1 { margin: 0 0 8px; font-size: 20px; color: #67e8f9; }",
+			"    p { margin: 0 0 18px; font-size: 13px; color: #cbd5e1; line-height: 1.5; }",
+			"    button { width: 100%; border: 0; border-radius: 14px; padding: 12px; font-weight: 700; color: #fff; background: linear-gradient(90deg, #06b6d4, #9333ea); cursor: pointer; }",
+			"    .count { margin-top: 14px; text-align: center; font-family: monospace; color: #c084fc; font-size: 15px; }",
+			"  </style>",
+			"</head>",
+			"<body>",
+			"  <div class=\"card\">",
+			`    <h1>${title || "BNX Starter App"}</h1>`,
+			"    <p>Interactive local prototype ready to customize and preview inside BNX AI STUDIO.</p>",
+			"    <button id=\"act\">Run Action</button>",
+			"    <div class=\"count\" id=\"out\">Ready · 0 taps</div>",
+			"  </div>",
+			"  <script>",
+			"    let n = 0;",
+			"    document.getElementById(\"act\").addEventListener(\"click\", () => {",
+			"      n++;",
+			"      document.getElementById(\"out\").textContent = \"Active · \" + n + \" taps\";",
+			"    });",
+			"  <\/script>",
+			"</body>",
+			"</html>",
+			"```"
+		].join("\n");
+	}
+	if (lower.includes("python") || lower.includes("পাইথন")) return [
+		isBangla ? "পাইথন স্টার্টার স্ক্রিপ্ট:" : "Here is a clean Python starter script:",
+		"```python",
+		"def main():",
+		`    prompt = ${JSON.stringify(clean.slice(0, 80))}`,
+		"    print(f\"Processing: {prompt}\")",
+		"",
+		"if __name__ == \"__main__\":",
+		"    main()",
+		"```"
+	].join("\n");
+	if (lower.includes("kotlin") || lower.includes("apk") || lower.includes("android")) return isBangla ? "Android APK বিল্ড ও Kotlin সেটআপের জন্য প্রজেক্টের `MainActivity.kt` এবং `build.gradle.kts` রেডি আছে। কোনো নির্দিষ্ট স্ক্রিন বা ফিচারের কোড চাইলে সেটির নাম লিখুন — অনলাইন হলেই পূর্ণ কোড জেনারেট হবে, আর এখন স্ট্রাকচার/প্ল্যান দিতে পারি।" : "Your Android project (`MainActivity.kt`, `build.gradle.kts`, JNI security layer) is ready. Specify the exact screen or feature you want scaffolded and I can outline the architecture or generate starter code.";
+	return isBangla ? `আপনার প্রশ্নটি বুঝতে পেরেছি: **"${clean.slice(0, 120)}"**\n\nএই মুহূর্তে ক্লাউড API বা লোকাল Ollama সংযুক্ত না থাকায় হালকা লোকাল ইঞ্জিন থেকে উত্তর দিচ্ছি।\n- HTML/App চাইলে লিখুন: \`calculator html app\`\n- হিসাব চাইলে লিখুন: \`25 * 14 + 80\`\n- ফুল AI মডেলের জন্য নেটওয়ার্ক কানেক্ট করে অথবা Termux-এ \`ollama serve\` চালু করে আবার পাঠান।` : `Got your request: **"${clean.slice(0, 120)}"**\n\nRunning on the lightweight local responder right now because neither the cloud API nor a local Ollama server responded.\n- Ask for an app starter: \`calculator html app\`\n- Run quick math: \`25 * 14 + 80\`\n- Connect internet (or start \`ollama serve\` locally) for full model generation.`;
+}
 // src/components/ImageGenShimmerGrid.tsx
 var ImageGenShimmerGrid = ({ aspectRatio = "1:1", label = "Creating image...", compact = false }) => {
 	const [progress, setProgress] = (0, import_react.useState)(14);
@@ -4889,13 +5024,46 @@ function renderTextBlock(text, keyPrefix) {
 		}, key);
 	});
 }
-var CodeBlockCard = ({ lang, code, label, filename, lineCount, bundledHtml, defaultCollapsed, onPreviewHtml, onCopy, onSaveProject }) => {
+var TOKEN_REGEX = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*|<!--[\s\S]*?-->|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|<\/?[a-zA-Z][a-zA-Z0-9-]*|\b(?:const|let|var|function|return|import|export|from|default|interface|type|class|extends|implements|fun|val|package|object|private|public|override|suspend|async|await|if|else|for|while|switch|case|break|try|catch|finally|throw|new|def|elif|True|False|None|true|false|null|undefined|this|super|void|int|float|double|string|boolean|bool)\b|\b\d+(?:\.\d+)?\b)/g;
+function highlightCodeSafe(code) {
+	const out = [];
+	let lastIndex = 0;
+	let match;
+	let keyIdx = 0;
+	TOKEN_REGEX.lastIndex = 0;
+	while ((match = TOKEN_REGEX.exec(code)) !== null) {
+		if (match.index > lastIndex) out.push(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_react.Fragment, { children: code.slice(lastIndex, match.index) }, keyIdx++));
+		const tok = match[0];
+		let cls = "text-slate-200";
+		if (tok.startsWith("//") || tok.startsWith("/*") || tok.startsWith("<!--") || tok.startsWith("#")) cls = "text-slate-500 italic";
+		else if (tok.startsWith("\"") || tok.startsWith("'") || tok.startsWith("`")) cls = "text-emerald-300";
+		else if (tok.startsWith("<")) cls = "text-cyan-300";
+		else if (/^\d/.test(tok)) cls = "text-amber-300";
+		else cls = "text-fuchsia-300 font-medium";
+		out.push(/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+			className: cls,
+			children: tok
+		}, keyIdx++));
+		lastIndex = TOKEN_REGEX.lastIndex;
+		if (keyIdx > 1800) {
+			out.push(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_react.Fragment, { children: code.slice(lastIndex) }, keyIdx++));
+			return out;
+		}
+	}
+	if (lastIndex < code.length) out.push(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_react.Fragment, { children: code.slice(lastIndex) }, keyIdx++));
+	return out;
+}
+var CodeBlockCard = ({ lang, code, label, filename, lineCount, bundledHtml, defaultCollapsed, isStreaming = false, onPreviewHtml, onCopy, onSaveProject }) => {
 	const totalLines = lineCount ?? (code ? code.split(/\r?\n/).length : 0);
-	const shouldStartCollapsed = typeof defaultCollapsed === "boolean" ? defaultCollapsed : totalLines > 16;
-	const [collapsed, setCollapsed] = import_react.useState(shouldStartCollapsed);
+	const shouldStartCollapsed = typeof defaultCollapsed === "boolean" ? defaultCollapsed : totalLines > 18;
+	const [collapsed, setCollapsed] = import_react.useState(isStreaming ? false : shouldStartCollapsed);
 	const [copied, setCopied] = import_react.useState(false);
 	const displayFilename = filename || label || lang || "code";
 	const canPreview = Boolean(onPreviewHtml) && (lang.toLowerCase() === "html" || lang.toLowerCase() === "htm" || Boolean(bundledHtml));
+	const highlighted = import_react.useMemo(() => {
+		if (code.length > 14e3) return code;
+		return highlightCodeSafe(code);
+	}, [code]);
 	const handleCopy = () => {
 		if (onCopy) onCopy(code);
 		else if (navigator.clipboard) navigator.clipboard.writeText(code).catch(() => {});
@@ -4930,9 +5098,9 @@ var CodeBlockCard = ({ lang, code, label, filename, lineCount, bundledHtml, defa
 		setTimeout(() => URL.revokeObjectURL(url), 1200);
 	};
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "my-2.5 overflow-hidden rounded-2xl border border-slate-200 bg-[#080C17] text-slate-100 dark:border-slate-800",
+		className: `my-2.5 overflow-hidden rounded-2xl border bg-[#070B16] text-slate-100 transition-all duration-300 ${isStreaming ? "bnx-deepseek-streaming border-cyan-400/70" : "border-slate-200 dark:border-purple-500/25"}`,
 		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#111829] px-3.5 py-2 text-xs text-slate-400",
+			className: `flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-gradient-to-r from-[#11182c] via-[#15152e] to-[#0f172a] px-3.5 py-2 text-xs text-slate-400 ${isStreaming ? "bnx-matrix-stream-bar" : ""}`,
 			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "flex min-w-0 items-center gap-2",
 				children: [
@@ -4949,6 +5117,10 @@ var CodeBlockCard = ({ lang, code, label, filename, lineCount, bundledHtml, defa
 							totalLines,
 							"L"
 						]
+					}),
+					isStreaming && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "inline-flex shrink-0 items-center gap-1 font-mono text-[10px] font-bold text-purple-300",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "h-1.5 w-1.5 rounded-full bg-cyan-400 animate-pulse" }), "Streaming"]
 					})
 				]
 			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -4956,21 +5128,21 @@ var CodeBlockCard = ({ lang, code, label, filename, lineCount, bundledHtml, defa
 				children: [
 					canPreview && onPreviewHtml && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
-						onClick: () => onPreviewHtml(bundledHtml || (lang.toLowerCase() === "html" || lang.toLowerCase() === "htm" ? code : code)),
-						className: "inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-cyan-500/35 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-300 transition hover:bg-cyan-500/25",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "h-3 w-3" }), "Preview / Run"]
+						onClick: () => onPreviewHtml(bundledHtml || code),
+						className: "inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-cyan-400/50 bg-gradient-to-r from-cyan-500/20 to-purple-500/20 px-2.5 py-1 text-[11px] font-bold text-cyan-200 transition hover:brightness-125",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "h-3 w-3" }), "Preview (PBV)"]
 					}),
 					onSaveProject && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
 						onClick: onSaveProject,
-						className: "inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-semibold text-emerald-300 transition hover:bg-emerald-500/20",
+						className: "inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/35 bg-emerald-500/12 px-2 py-1 text-[11px] font-semibold text-emerald-300 transition hover:bg-emerald-500/25",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bookmark, { className: "h-3 w-3" }), "Save"]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
 						onClick: () => setCollapsed((c) => !c),
 						className: "inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-semibold text-slate-200 transition hover:border-cyan-400",
-						children: [collapsed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronDown, { className: "h-3 w-3" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronUp, { className: "h-3 w-3" }), collapsed ? "Show Code" : "Hide Code"]
+						children: [collapsed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronDown, { className: "h-3 w-3" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronUp, { className: "h-3 w-3" }), collapsed ? "Show" : "Hide"]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
@@ -4998,12 +5170,15 @@ var CodeBlockCard = ({ lang, code, label, filename, lineCount, bundledHtml, defa
 				children: [
 					"Expand (",
 					totalLines,
-					" lines)"
+					"L)"
 				]
 			})]
 		}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", {
-			className: "max-h-[420px] overflow-auto p-3.5 font-mono text-xs leading-relaxed text-slate-200",
-			children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: code })
+			className: "max-h-[440px] overflow-auto p-3.5 font-mono text-xs leading-relaxed text-slate-200",
+			children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("code", { children: [highlighted, isStreaming && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+				className: "bnx-stream-cursor",
+				"aria-hidden": "true"
+			})] })
 		})]
 	});
 };
@@ -5012,43 +5187,51 @@ var MarkdownRenderer = ({ content, isStreaming = false, onPreviewHtml, onCopy, o
 	const bundledHtml = import_react.useMemo(() => bundleHtmlArtifacts(artifacts), [artifacts]);
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 		className: "break-words text-slate-800 dark:text-slate-100",
-		children: [artifacts.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-cyan-500/30 bg-cyan-500/8 px-3.5 py-2 text-xs",
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CodeXml, { className: "h-4 w-4 text-cyan-500" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-					"Artifacts Bundle · ",
-					artifacts.length,
-					" files (",
-					artifacts.map((a) => a.filename.split("/").pop()).slice(0, 3).join(", "),
-					artifacts.length > 3 ? ` +${artifacts.length - 3}` : "",
-					")"
-				] })]
-			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "flex items-center gap-1.5",
-				children: [bundledHtml && onPreviewHtml && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-					type: "button",
-					onClick: () => onPreviewHtml(bundledHtml),
-					className: "inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-cyan-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-cyan-500",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "h-3 w-3" }), "Run Bundle"]
-				}), onSaveProject && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-					type: "button",
-					onClick: onSaveProject,
-					className: "inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bookmark, { className: "h-3 w-3" }), "Save Project"]
+		children: [
+			artifacts.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-purple-500/35 bg-gradient-to-r from-cyan-500/10 to-purple-500/10 px-3.5 py-2 text-xs",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CodeXml, { className: "h-4 w-4 text-cyan-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+						"App Bundle · ",
+						artifacts.length,
+						" files (",
+						artifacts.map((a) => a.filename.split("/").pop()).slice(0, 3).join(", "),
+						artifacts.length > 3 ? ` +${artifacts.length - 3}` : "",
+						")"
+					] })]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center gap-1.5",
+					children: [bundledHtml && onPreviewHtml && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => onPreviewHtml(bundledHtml),
+						className: "inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-gradient-to-r from-cyan-500 to-purple-600 px-2.5 py-1 text-[11px] font-bold text-white hover:brightness-110",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "h-3 w-3" }), "Preview (PBV)"]
+					}), onSaveProject && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: onSaveProject,
+						className: "inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bookmark, { className: "h-3 w-3" }), "Save Project"]
+					})]
 				})]
-			})]
-		}), segments.map((seg, i) => seg.type === "code" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CodeBlockCard, {
-			lang: seg.artifact.lang,
-			code: seg.artifact.code,
-			filename: seg.artifact.filename,
-			lineCount: seg.artifact.lineCount,
-			bundledHtml: seg.artifact.lang === "html" || seg.artifact.lang === "css" || seg.artifact.lang === "js" || seg.artifact.lang === "javascript" ? bundledHtml : null,
-			defaultCollapsed: isStreaming ? true : seg.artifact.lineCount > 14,
-			onPreviewHtml,
-			onCopy,
-			onSaveProject
-		}, seg.artifact.id || i) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_react.Fragment, { children: renderTextBlock(seg.value, `txt-${i}`) }, i))]
+			}),
+			segments.map((seg, i) => seg.type === "code" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CodeBlockCard, {
+				lang: seg.artifact.lang,
+				code: seg.artifact.code,
+				filename: seg.artifact.filename,
+				lineCount: seg.artifact.lineCount,
+				isStreaming: isStreaming && i === segments.length - 1,
+				bundledHtml: seg.artifact.lang === "html" || seg.artifact.lang === "css" || seg.artifact.lang === "js" || seg.artifact.lang === "javascript" ? bundledHtml : null,
+				defaultCollapsed: isStreaming ? false : seg.artifact.lineCount > 18,
+				onPreviewHtml,
+				onCopy,
+				onSaveProject
+			}, seg.artifact.id || i) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_react.Fragment, { children: renderTextBlock(seg.value, `txt-${i}`) }, i)),
+			isStreaming && segments.length > 0 && segments[segments.length - 1]?.type === "text" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+				className: "bnx-stream-cursor",
+				"aria-hidden": "true"
+			})
+		]
 	});
 };
 // src/components/ChatView.tsx
@@ -5105,17 +5288,6 @@ function splitThinkingTrace(rawText) {
 		answer: rawText,
 		isThinkingOpen: false
 	};
-}
-function formatProviderBadgeLabel(provider) {
-	switch ((provider || "").toLowerCase()) {
-		case "hf": return "HUGGING FACE";
-		case "openrouter": return "OPENROUTER";
-		case "groq": return "GROQ";
-		case "grok": return "GROK";
-		case "agentrouter": return "AGENT ROUTER";
-		case "gemini": return "GEMINI";
-		default: return (provider || "").toUpperCase();
-	}
 }
 var ThinkingProcessBlock = ({ thinking, streaming, stillOpen, durationMs }) => {
 	const active = streaming && stillOpen;
@@ -5573,45 +5745,26 @@ var ChatTurnCard = (0, import_react.memo)(({ turn, thinkStyle, isSpeaking, githu
 			className: `border-b border-slate-200/70 pb-5 dark:border-slate-800/70 ${turn.streaming ? "border-l-2 border-l-cyan-500 pl-3 dark:border-l-cyan-400" : ""}`,
 			children: [
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex flex-wrap items-center gap-1.5",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "font-semibold text-slate-800 dark:text-slate-200",
-								children: turn.profileName
-							}),
-							turn.activeProvider && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								"aria-hidden": "true",
-								children: "·"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "rounded bg-cyan-500/12 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-cyan-600 dark:text-cyan-400",
-								children: formatProviderBadgeLabel(turn.activeProvider)
-							})] }),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								"aria-hidden": "true",
-								children: "·"
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "font-mono text-[10px]",
-								children: turn.model
-							}),
-							turn.fallbackUsed && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								"aria-hidden": "true",
-								children: "·"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "text-amber-500",
-								children: "Auto-Routed"
-							})] })
-						]
+					className: "mb-2 flex items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "flex min-w-0 items-center gap-1.5",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "truncate font-semibold text-slate-800 dark:text-slate-200",
+							children: turn.profileName === "Offline Local LLM" || turn.profileName === "Offline Mode" ? "BNX AI" : turn.profileName
+						})
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex shrink-0 items-center gap-2",
-						children: [isHeavyBuildTurn && turn.streaming && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-							className: "inline-flex items-center gap-1 font-mono text-[10px] font-bold text-cyan-500",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "h-3 w-3 animate-spin" }), "Thinking"]
-						}), isHeavyBuildTurn && !turn.streaming && turn.ms > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						children: [turn.streaming && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "inline-flex items-center gap-1.5 font-mono text-[10px] font-bold text-cyan-400",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "h-1.5 w-1.5 rounded-full bg-purple-400 bnx-think-dot-1" }),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "h-1.5 w-1.5 rounded-full bg-cyan-400 bnx-think-dot-2" }),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "h-1.5 w-1.5 rounded-full bg-fuchsia-400 bnx-think-dot-3" }),
+								"Thinking…"
+							]
+						}), !turn.streaming && turn.ms > 0 && isHeavyBuildTurn && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 							className: "font-mono text-[10px] tabular-nums",
-							children: [turn.ms, " ms"]
+							children: [(turn.ms / 1e3).toFixed(1), "s"]
 						})]
 					})]
 				}),
@@ -5645,13 +5798,19 @@ var ChatTurnCard = (0, import_react.memo)(({ turn, thinkStyle, isSpeaking, githu
 						})
 					})]
 				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center gap-1.5 py-2 text-cyan-500",
-					"aria-label": "Responding",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "h-2 w-2 rounded-full bg-cyan-400 animate-pulse" }),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "h-2 w-2 rounded-full bg-indigo-400 animate-pulse [animation-delay:150ms]" }),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "h-2 w-2 rounded-full bg-fuchsia-400 animate-pulse [animation-delay:300ms]" })
-					]
+					className: "flex items-center gap-2 py-2.5 text-xs font-semibold text-cyan-400",
+					"aria-label": "Thinking",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "flex items-center gap-1",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "h-2 w-2 rounded-full bg-cyan-400 bnx-think-dot-1" }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "h-2 w-2 rounded-full bg-purple-400 bnx-think-dot-2" }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "h-2 w-2 rounded-full bg-fuchsia-400 bnx-think-dot-3" })
+						]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "bg-gradient-to-r from-cyan-300 via-purple-300 to-fuchsia-300 bg-clip-text text-transparent",
+						children: "Thinking…"
+					})]
 				}) : (() => {
 					const parsed = splitThinkingTrace(turn.response);
 					return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [(isHeavyBuildTurn || parsed.thinking) && parsed.thinking && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ThinkingProcessBlock, {
@@ -5683,8 +5842,8 @@ var ChatTurnCard = (0, import_react.memo)(({ turn, thinkStyle, isSpeaking, githu
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 							type: "button",
 							onClick: () => onPreviewHtml(bundledHtml),
-							className: "inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-full border border-slate-300/80 bg-white px-3.5 text-[11px] font-extrabold tracking-wide text-slate-900 shadow-sm transition hover:border-cyan-400 hover:text-cyan-700 active:scale-95",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "h-3.5 w-3.5 text-cyan-600" }), "PREVIEW / RUN"]
+							className: "inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-full border border-cyan-400/50 bg-gradient-to-r from-cyan-500 to-purple-600 px-3.5 text-[11px] font-extrabold tracking-wide text-white shadow-md shadow-cyan-500/20 transition hover:brightness-110 active:scale-95",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "h-3.5 w-3.5" }), "Preview (PBV)"]
 						})]
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "grid grid-cols-2 gap-2.5 p-3 sm:grid-cols-4",
@@ -5695,7 +5854,7 @@ var ChatTurnCard = (0, import_react.memo)(({ turn, thinkStyle, isSpeaking, githu
 								className: "bnx-corner-tile flex flex-col items-center justify-center gap-1.5 rounded-xl border border-white/20 px-2.5 py-3 text-center transition hover:border-cyan-400/65 active:scale-95",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Smartphone, { className: "h-5 w-5 text-cyan-300 drop-shadow-[0_0_8px_rgba(34,211,238,0.8)]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									className: "font-mono text-[10px] font-bold tracking-wider text-slate-100 uppercase",
-									children: "PREVIEW"
+									children: "PBV PHONE"
 								})]
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -5729,12 +5888,12 @@ var ChatTurnCard = (0, import_react.memo)(({ turn, thinkStyle, isSpeaking, githu
 					})]
 				}),
 				!turn.streaming && turn.generatedImageUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "mt-2",
+					className: "mt-2 bnx-media-reveal",
 					children: [
 						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
 							src: turn.generatedImageUrl,
 							alt: turn.prompt,
-							className: "max-h-[460px] w-auto max-w-full rounded-xl object-contain"
+							className: "max-h-[460px] w-auto max-w-full rounded-xl border border-purple-500/20 object-contain shadow-[0_12px_32px_rgba(168,85,247,0.16)]"
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 							className: "mt-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400",
@@ -5772,12 +5931,12 @@ var ChatTurnCard = (0, import_react.memo)(({ turn, thinkStyle, isSpeaking, githu
 					]
 				}),
 				!turn.streaming && turn.generatedVideoUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "mt-2",
+					className: "mt-2 bnx-media-reveal",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
 						src: turn.generatedVideoUrl,
 						controls: true,
 						playsInline: true,
-						className: "max-h-[380px] w-full rounded-xl bg-black"
+						className: "max-h-[380px] w-full rounded-xl border border-cyan-500/25 bg-black shadow-[0_12px_32px_rgba(34,211,238,0.14)]"
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
@@ -5806,42 +5965,26 @@ var ChatTurnCard = (0, import_react.memo)(({ turn, thinkStyle, isSpeaking, githu
 						})]
 					})]
 				}),
-				!turn.streaming && turn.automationAction && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: `mt-3 border-l-2 py-1.5 pl-3 transition-all duration-200 ${turn.automationAction.status === "blocked" ? "border-rose-500" : "border-emerald-500"}`,
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex flex-wrap items-center justify-between gap-2",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white",
-								children: [turn.automationAction.status === "blocked" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShieldAlert, { className: "h-3.5 w-3.5 text-rose-500" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Terminal, { className: "h-3.5 w-3.5 text-emerald-500" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["App Automation · ", turn.automationAction.targetApp] })]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "font-mono text-[10px] font-bold tracking-wider text-slate-500 uppercase dark:text-slate-400",
-								children: turn.automationAction.status
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "mt-1.5 overflow-x-auto rounded-lg bg-slate-950 px-3 py-2 font-mono text-[11px] text-cyan-300",
-							children: turn.automationAction.command
-						}),
-						turn.automationAction.blockedReason && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "mt-1.5 text-[11px] text-rose-600 dark:text-rose-300",
-							children: turn.automationAction.blockedReason
-						}),
-						turn.automationAction.status !== "blocked" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "mt-2 flex flex-wrap gap-3 text-xs font-semibold",
-							children: [onRunAutomationTurn && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								onClick: () => onRunAutomationTurn(turn),
-								className: "inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-bold text-white transition hover:bg-emerald-500 active:scale-[0.98]",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "h-3.5 w-3.5" }), "Execute Automation"]
-							}), onSaveMacroTurn && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								onClick: () => onSaveMacroTurn(turn),
-								className: "inline-flex min-h-[34px] items-center gap-1.5 text-slate-600 transition hover:text-cyan-600 dark:text-slate-300 dark:hover:text-cyan-400",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bookmark, { className: "h-3.5 w-3.5" }), "Save Macro"]
-							})]
-						})
-					]
+				!turn.streaming && turn.automationAction && turn.automationAction.targetApp !== "Termux" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "mt-2.5 flex flex-wrap items-center gap-2 text-xs",
+					children: turn.automationAction.status === "blocked" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "inline-flex items-center gap-1.5 text-rose-400",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShieldAlert, { className: "h-3.5 w-3.5" }), turn.automationAction.blockedReason || "Action blocked by safety filter"]
+					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [onRunAutomationTurn && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => onRunAutomationTurn(turn),
+						className: "inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-purple-600 px-3 text-xs font-bold text-white transition hover:brightness-110 active:scale-[0.98]",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "h-3.5 w-3.5" }),
+							"Open ",
+							turn.automationAction.targetApp
+						]
+					}), onSaveMacroTurn && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => onSaveMacroTurn(turn),
+						className: "inline-flex min-h-[34px] items-center gap-1.5 text-slate-500 transition hover:text-cyan-400",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bookmark, { className: "h-3.5 w-3.5" }), "Save"]
+					})] })
 				}),
 				!turn.streaming && mergedSources.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "mt-3 space-y-2 border-t border-slate-200/70 pt-2.5 text-[11px] dark:border-slate-800/70",
@@ -11293,7 +11436,7 @@ var SupportHeadsetIcon = ({ className = "h-4 w-4" }) => /* @__PURE__ */ (0, impo
 	]
 });
 // src/components/SettingsSheet.tsx
-var SettingsSheet = ({ user, isAdmin, isPro, isProActive, developerToken, onSetDeveloperToken, hasSecurityPin, lockOnStart = true, visibility = DEFAULT_VISIBILITY_CONFIG, socialLinks, deviceId, theme, bgTheme, bgUrl, bgPhotoData, bgOpacity, selectedModel, activeModels = [], activeProviders = [], onRenameProfile, think, bar, ambientColorShift, overlayEnabled, voiceLanguage, voiceGender, customVoiceUrl, voicePitch, voiceRate, ttsEnabled, notificationsEnabled, enableWebSearch, sycophancyEnabled = false, canLinuxAi = false, notificationPermission, micPermission, automationPermissions, macros, onClose, onSetTheme, onSetBgTheme, onSetBgUrl, onSetBgPhotoData, onSetBgOpacity, onSetSelectedModel, onSetThink, onSetBar, onSetVoiceLanguage, onSetVoiceGender, onSetCustomVoiceUrl, onSetVoicePitch, onSetVoiceRate, onTestVoice, onToggleTts, onToggleNotificationsEnabled, onToggleWebSearch, onToggleSycophancy, onToggleAmbientShift, onToggleOverlay, onUpdateAutomationPermissions, onAddMacro, onDeleteMacro, onRequestNotifications, onRequestMic, onRefreshSecurityStatus, onLockApp, onClearAllMemory, onOpenPro, onOpenAdmin, onOpenSupportHub, onOpenDeveloperOption, onOpenLinuxAi, onOpenGithubImport, onOpenGithubPublish, onOpenMailbox, onLogout, onToast }) => {
+var SettingsSheet = ({ user, isAdmin, isPro, isProActive, developerToken, onSetDeveloperToken, hasSecurityPin, lockOnStart = true, visibility = DEFAULT_VISIBILITY_CONFIG, socialLinks, deviceId, theme, bgTheme, bgUrl, bgPhotoData, bgOpacity, selectedModel, activeModels = [], activeProviders = [], onRenameProfile, think, bar, ambientColorShift, overlayEnabled, voiceLanguage, voiceGender, customVoiceUrl, voicePitch, voiceRate, ttsEnabled, notificationsEnabled, enableWebSearch, masterAgentMode = false, sycophancyEnabled = false, canLinuxAi = false, notificationPermission, micPermission, automationPermissions, macros, onClose, onSetTheme, onSetBgTheme, onSetBgUrl, onSetBgPhotoData, onSetBgOpacity, onSetSelectedModel, onSetThink, onSetBar, onSetVoiceLanguage, onSetVoiceGender, onSetCustomVoiceUrl, onSetVoicePitch, onSetVoiceRate, onTestVoice, onToggleTts, onToggleNotificationsEnabled, onToggleWebSearch, onToggleMasterAgentMode, onToggleSycophancy, onToggleAmbientShift, onToggleOverlay, onUpdateAutomationPermissions, onAddMacro, onDeleteMacro, onRequestNotifications, onRequestMic, onRefreshSecurityStatus, onLockApp, onClearAllMemory, onOpenPro, onOpenAdmin, onOpenSupportHub, onOpenDeveloperOption, onOpenLinuxAi, onOpenGithubImport, onOpenGithubPublish, onOpenMailbox, onLogout, onToast }) => {
 	const [urlInput, setUrlInput] = (0, import_react.useState)(bgUrl);
 	const [customModelInput, setCustomModelInput] = (0, import_react.useState)(selectedModel);
 	const [voiceUrlInput, setVoiceUrlInput] = (0, import_react.useState)(customVoiceUrl);
@@ -11450,25 +11593,30 @@ var SettingsSheet = ({ user, isAdmin, isPro, isProActive, developerToken, onSetD
 		reader.readAsDataURL(file);
 	};
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "fixed inset-0 z-40 flex flex-col bg-slate-50 text-slate-900 dark:bg-[#070B14] dark:text-slate-100",
+		className: "fixed inset-0 z-40 flex h-[100dvh] flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#070B14] dark:text-slate-100",
 		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
-			className: "flex items-center justify-between gap-2 border-b border-slate-200 bg-white/90 px-4 py-3 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90",
+			className: "shrink-0 flex items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-4 pt-[max(1.1rem,calc(env(safe-area-inset-top)+0.7rem))] pb-3 backdrop-blur-md dark:border-purple-500/20 dark:bg-[#0a0f1f]/95",
 			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					type: "button",
+					onClick: onClose,
+					className: "inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-slate-100 px-3 text-xs font-bold text-slate-800 transition hover:border-cyan-400 active:scale-95 dark:bg-slate-800/90 dark:text-cyan-200",
+					"aria-label": "Exit Profile Settings",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "h-4 w-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Back" })]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+					className: "font-display min-w-0 truncate text-center text-sm font-bold sm:text-base",
+					children: "Profile & Settings"
+				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 					type: "button",
 					onClick: onClose,
-					className: "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-100 hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800",
-					"aria-label": "Back",
-					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "h-4 w-4" })
-				}),
-				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-					className: "font-display min-w-0 truncate text-base font-bold",
-					children: "Profile, Voice, Themes & Permissions"
-				}),
-				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "w-10 shrink-0" })
+					className: "inline-flex min-h-[42px] shrink-0 items-center rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-600 hover:border-cyan-400 dark:border-slate-700 dark:text-slate-300",
+					children: "Done"
+				})
 			]
 		}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-			className: "flex-1 overflow-y-auto px-4 py-4",
+			className: "min-h-0 flex-1 overflow-y-auto px-4 py-4 bnx-safe-bottom",
 			children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "mx-auto flex w-full max-w-2xl flex-col gap-3.5",
 				children: [
@@ -11515,6 +11663,39 @@ var SettingsSheet = ({ user, isAdmin, isPro, isProActive, developerToken, onSetD
 									className: `inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3.5 text-xs font-bold transition ${profileGearOpen ? "border-cyan-500 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300" : "border-slate-200 bg-slate-50 text-slate-700 hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"}`,
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Settings, { className: `h-4 w-4 transition-transform ${profileGearOpen ? "rotate-45" : ""}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Profile Settings" })]
 								})
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: `mt-4 flex items-center justify-between gap-3 rounded-2xl border p-3.5 text-left transition-all ${masterAgentMode ? "bnx-agent-glow border-cyan-400/80 bg-gradient-to-r from-cyan-500/15 via-purple-500/15 to-fuchsia-500/15" : "border-purple-500/30 bg-slate-50 dark:bg-slate-950/75"}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex min-w-0 items-center gap-3",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: `flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border transition-all ${masterAgentMode ? "border-cyan-300/70 bg-gradient-to-br from-cyan-500 to-purple-600 text-white shadow-[0_0_20px_rgba(34,211,238,0.65)]" : "border-purple-500/35 bg-purple-500/10 text-purple-400"}`,
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bot, { className: "h-5 w-5" })
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "min-w-0",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex items-center gap-2",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "font-display text-sm font-extrabold text-slate-900 dark:text-white",
+												children: "Agent Mode"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: `rounded-md px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${masterAgentMode ? "bg-cyan-500/25 text-cyan-200" : "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400"}`,
+												children: masterAgentMode ? "AUTONOMOUS ON" : "OFF"
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+											className: "truncate text-[11px] text-slate-500 dark:text-slate-400",
+											children: masterAgentMode ? "Full app locked to autonomous Plan → Code → Debug → Build execution" : "Switch entire studio into autonomous multi-step Agent execution"
+										})]
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									role: "switch",
+									"aria-checked": masterAgentMode,
+									"aria-label": "Toggle Agent Mode",
+									onClick: () => onToggleMasterAgentMode?.(),
+									className: `relative inline-flex h-7 w-13 shrink-0 items-center rounded-full border transition-all ${masterAgentMode ? "border-cyan-300/80 bg-gradient-to-r from-cyan-400 via-purple-500 to-fuchsia-500 shadow-[0_0_16px_rgba(34,211,238,0.55)]" : "border-slate-300 bg-slate-200 dark:border-slate-700 dark:bg-slate-800"}`,
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${masterAgentMode ? "translate-x-7" : "translate-x-1"}` })
+								})]
 							}),
 							profileGearOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "mt-3.5 rounded-2xl border border-cyan-500/35 bg-slate-50 p-3 text-left dark:bg-slate-950/85",
@@ -16883,12 +17064,12 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var MediaStudioView = import_react.lazy(() => __vitePreload(() => import("./MediaStudioView-CeRtEDBV.js").then((m) => ({ default: m.MediaStudioView })), __vite__mapDeps([0,1,2,3]), import.meta.url));
-var AdminConsoleSheet = import_react.lazy(() => __vitePreload(() => import("./AdminConsoleSheet-Dpc2EF_E.js").then((m) => ({ default: m.AdminConsoleSheet })), __vite__mapDeps([4,1,2,3]), import.meta.url));
-var HtmlPreviewModal = import_react.lazy(() => __vitePreload(() => import("./HtmlPreviewModal-BOhQvmfQ.js").then((m) => ({ default: m.HtmlPreviewModal })), __vite__mapDeps([5,1,2,3]), import.meta.url));
-var LinuxAiView = import_react.lazy(() => __vitePreload(() => import("./LinuxAiView-DK6u3D5Z.js").then((m) => ({ default: m.LinuxAiView })), __vite__mapDeps([6,1,2,3]), import.meta.url));
-var TopTermuxConsole = import_react.lazy(() => __vitePreload(() => import("./TopTermuxConsole-B6Skl92H.js").then((m) => ({ default: m.TopTermuxConsole })), __vite__mapDeps([7,1,2,3]), import.meta.url));
-var ApkVaultModal = import_react.lazy(() => __vitePreload(() => import("./ApkVaultModal-CijSAAdY.js").then((m) => ({ default: m.ApkVaultModal })), __vite__mapDeps([8,1,2,3]), import.meta.url));
+var MediaStudioView = import_react.lazy(() => __vitePreload(() => import("./MediaStudioView-CJ3jLfG3.js").then((m) => ({ default: m.MediaStudioView })), __vite__mapDeps([0,1,2,3]), import.meta.url));
+var AdminConsoleSheet = import_react.lazy(() => __vitePreload(() => import("./AdminConsoleSheet-ppPofpH2.js").then((m) => ({ default: m.AdminConsoleSheet })), __vite__mapDeps([4,1,2,3]), import.meta.url));
+var HtmlPreviewModal = import_react.lazy(() => __vitePreload(() => import("./HtmlPreviewModal-DiaCHD0r.js").then((m) => ({ default: m.HtmlPreviewModal })), __vite__mapDeps([5,1,2,3]), import.meta.url));
+var LinuxAiView = import_react.lazy(() => __vitePreload(() => import("./LinuxAiView-Bf-xTEw9.js").then((m) => ({ default: m.LinuxAiView })), __vite__mapDeps([6,1,2,3]), import.meta.url));
+var TopTermuxConsole = import_react.lazy(() => __vitePreload(() => import("./TopTermuxConsole-BpbpUN5c.js").then((m) => ({ default: m.TopTermuxConsole })), __vite__mapDeps([7,1,2,3]), import.meta.url));
+var ApkVaultModal = import_react.lazy(() => __vitePreload(() => import("./ApkVaultModal-D45IQtPS.js").then((m) => ({ default: m.ApkVaultModal })), __vite__mapDeps([8,1,2,3]), import.meta.url));
 var GEMINI_AURORA_PALETTES = [
 	{
 		name: "Cyan Blue",
@@ -19201,7 +19382,7 @@ function App() {
 							...t,
 							response: `**Safety Guard Paused Offline Model:** ${snap.safetyWarning}\n\nআপনার ফোন ঠান্ডা হওয়া বা RAM খালি না হওয়া পর্যন্ত ভারী লোকাল মডেল লোড স্থগিত রাখা হয়েছে।`,
 							model: "offline-safety-guard",
-							profileName: "Safety Guard",
+							profileName: "BNX AI",
 							ms: Math.max(1, Math.round(performance.now() - t0)),
 							streaming: false,
 							failed: false
@@ -19211,14 +19392,14 @@ function App() {
 					return;
 				}
 				const localRes = await queryLocalOllamaChat(text, state.masterAgentMode ? "You are BNX AI STUDIO Master Agent running offline. Give direct, step-by-step runnable solutions." : casualSys, activeModel);
-				const offlineReply = localRes.ok ? localRes.text : `**অফলাইন লোকাল মোড সক্রিয়** — ইন্টারনেট ছাড়াই আপনার ডিভাইসে Ollama (\`127.0.0.1:11434\`) অথবা External Storage-এ \`tinyllama-1.1b-Q4_K_M.gguf\` চালু থাকলে সরাসরি উত্তর পাবেন।\n\nTermux-এ লোকাল মডেল চালু করতে:\n\`\`\`bash\nollama serve\nollama run llama3.2\n\`\`\``;
+				const offlineReply = localRes.ok ? localRes.text : generateSmartOfflineReply(text);
 				setState((prev) => ({
 					...prev,
 					turns: prev.turns.map((t) => t.id === turnId ? {
 						...t,
 						response: offlineReply,
-						model: localRes.ok ? localRes.model : "offline-local",
-						profileName: localRes.ok ? "Offline Local LLM" : "Offline Mode",
+						model: localRes.ok ? localRes.model : "local-smart",
+						profileName: "BNX AI",
 						ms: Math.max(1, Math.round(performance.now() - t0)),
 						streaming: false,
 						failed: false
@@ -19390,17 +19571,34 @@ function App() {
 					} : t)
 				}));
 			} else {
-				failed = true;
 				const rawErr = err instanceof Error ? err.message : "Request failed.";
-				const friendlyMsg = /failed to fetch|networkerror|load failed|fetch/i.test(rawErr) ? "API সার্ভারে সংযোগ করা যায়নি। আপনার ইন্টারনেট সংযোগ, ব্যাকএন্ড URL, অথবা CORS সেটিংস চেক করুন — অথবা Quick Actions মেনু থেকে \"Offline Chat Mode\" চালু করুন।" : rawErr;
-				setState((prev) => ({
-					...prev,
-					turns: prev.turns.map((t) => t.id === turnId ? {
-						...t,
-						failed: true,
-						response: `সংযোগ সমস্যা: ${friendlyMsg}`
-					} : t)
-				}));
+				if (/failed to fetch|networkerror|load failed|fetch/i.test(rawErr)) {
+					const localFallback = await queryLocalOllamaChat(text, casualSys, activeModel);
+					const replyText = localFallback.ok ? localFallback.text : generateSmartOfflineReply(text);
+					failed = false;
+					setState((prev) => ({
+						...prev,
+						turns: prev.turns.map((t) => t.id === turnId ? {
+							...t,
+							failed: false,
+							streaming: false,
+							profileName: "BNX AI",
+							model: localFallback.ok ? localFallback.model : "local-smart",
+							fallbackUsed: true,
+							response: replyText
+						} : t)
+					}));
+				} else {
+					failed = true;
+					setState((prev) => ({
+						...prev,
+						turns: prev.turns.map((t) => t.id === turnId ? {
+							...t,
+							failed: true,
+							response: rawErr
+						} : t)
+					}));
+				}
 			}
 		} finally {
 			if (activeAbortRef.current === reqAbort) activeAbortRef.current = null;
@@ -20584,7 +20782,7 @@ function App() {
 									};
 								}),
 								title: "Toggle Autonomous Master Agent Mode",
-								className: `inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-mono text-[10px] font-bold transition ${state.masterAgentMode ? "border-cyan-400/80 bg-cyan-500/20 text-cyan-600 shadow-[0_0_10px_rgba(34,211,238,0.28)] dark:text-cyan-300" : "border-slate-300/70 text-slate-600 hover:border-cyan-400/60 dark:border-slate-700 dark:text-slate-300"}`,
+								className: `inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-mono text-[10px] font-bold transition ${state.masterAgentMode ? "bnx-agent-glow border-cyan-400/80 bg-cyan-500/20 text-cyan-600 dark:text-cyan-300" : "border-slate-300/70 text-slate-600 hover:border-cyan-400/60 dark:border-slate-700 dark:text-slate-300"}`,
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bot, { className: "h-3 w-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									className: "hidden sm:inline",
 									children: "Agent"
@@ -21769,6 +21967,7 @@ function App() {
 				ttsEnabled: state.ttsEnabled,
 				notificationsEnabled: state.notificationsEnabled,
 				enableWebSearch: state.enableWebSearch,
+				masterAgentMode: Boolean(state.masterAgentMode),
 				sycophancyEnabled: Boolean(state.sycophancyEnabled),
 				canLinuxAi: canAccessLinuxAi,
 				socialLinks: state.socialLinks,
@@ -21857,6 +22056,14 @@ function App() {
 					...prev,
 					enableWebSearch: !prev.enableWebSearch
 				})),
+				onToggleMasterAgentMode: () => setState((prev) => {
+					const next = !prev.masterAgentMode;
+					showToast(next ? "Agent Mode ON — Autonomous Plan → Code → Debug → Build active!" : "Agent Mode OFF");
+					return {
+						...prev,
+						masterAgentMode: next
+					};
+				}),
 				onToggleSycophancy: () => setState((prev) => ({
 					...prev,
 					sycophancyEnabled: !prev.sycophancyEnabled

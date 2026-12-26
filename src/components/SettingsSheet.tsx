@@ -130,6 +130,7 @@ interface SettingsSheetProps {
   ttsEnabled: boolean;
   notificationsEnabled: boolean;
   enableWebSearch: boolean;
+  masterAgentMode?: boolean;
   sycophancyEnabled?: boolean;
   canLinuxAi?: boolean;
   notificationPermission: string;
@@ -154,6 +155,7 @@ interface SettingsSheetProps {
   onToggleTts: () => void;
   onToggleNotificationsEnabled: () => void;
   onToggleWebSearch: () => void;
+  onToggleMasterAgentMode?: () => void;
   onToggleSycophancy?: () => void;
   onToggleAmbientShift: () => void;
   onToggleOverlay: () => void;
@@ -213,6 +215,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   ttsEnabled,
   notificationsEnabled,
   enableWebSearch,
+  masterAgentMode = false,
   sycophancyEnabled = false,
   canLinuxAi = false,
   notificationPermission,
@@ -237,6 +240,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   onToggleTts,
   onToggleNotificationsEnabled,
   onToggleWebSearch,
+  onToggleMasterAgentMode,
   onToggleSycophancy,
   onToggleAmbientShift,
   onToggleOverlay,
@@ -464,21 +468,30 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex flex-col bg-slate-50 text-slate-900 dark:bg-[#070B14] dark:text-slate-100">
-      <header className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white/90 px-4 py-3 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90">
+    <div className="fixed inset-0 z-40 flex h-[100dvh] flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#070B14] dark:text-slate-100">
+      <header className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-4 pt-[max(1.1rem,calc(env(safe-area-inset-top)+0.7rem))] pb-3 backdrop-blur-md dark:border-purple-500/20 dark:bg-[#0a0f1f]/95">
         <button
           type="button"
           onClick={onClose}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-100 hover:border-cyan-500 dark:border-slate-700 dark:bg-slate-800"
-          aria-label="Back"
+          className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-slate-100 px-3 text-xs font-bold text-slate-800 transition hover:border-cyan-400 active:scale-95 dark:bg-slate-800/90 dark:text-cyan-200"
+          aria-label="Exit Profile Settings"
         >
           <ArrowLeft className="h-4 w-4" />
+          <span>Back</span>
         </button>
-        <h2 className="font-display min-w-0 truncate text-base font-bold">Profile, Voice, Themes &amp; Permissions</h2>
-        <span className="w-10 shrink-0" />
+        <h2 className="font-display min-w-0 truncate text-center text-sm font-bold sm:text-base">
+          Profile &amp; Settings
+        </h2>
+        <button
+          type="button"
+          onClick={onClose}
+          className="inline-flex min-h-[42px] shrink-0 items-center rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-600 hover:border-cyan-400 dark:border-slate-700 dark:text-slate-300"
+        >
+          Done
+        </button>
       </header>
 
-      <div className="flex-1 overflow-y-auto px-4 py-4">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 bnx-safe-bottom">
         <div className="mx-auto flex w-full max-w-2xl flex-col gap-3.5">
           {/* Profile Card */}
           <div className="rounded-2xl border border-slate-200 bg-white p-4 text-center dark:border-slate-800 dark:bg-slate-900/85">
@@ -513,6 +526,66 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               >
                 <Settings className={`h-4 w-4 transition-transform ${profileGearOpen ? 'rotate-45' : ''}`} />
                 <span>Profile Settings</span>
+              </button>
+            </div>
+
+            {/* Dedicated Glowing Agent Mode Toggle */}
+            <div
+              className={`mt-4 flex items-center justify-between gap-3 rounded-2xl border p-3.5 text-left transition-all ${
+                masterAgentMode
+                  ? 'bnx-agent-glow border-cyan-400/80 bg-gradient-to-r from-cyan-500/15 via-purple-500/15 to-fuchsia-500/15'
+                  : 'border-purple-500/30 bg-slate-50 dark:bg-slate-950/75'
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <div
+                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border transition-all ${
+                    masterAgentMode
+                      ? 'border-cyan-300/70 bg-gradient-to-br from-cyan-500 to-purple-600 text-white shadow-[0_0_20px_rgba(34,211,238,0.65)]'
+                      : 'border-purple-500/35 bg-purple-500/10 text-purple-400'
+                  }`}
+                >
+                  <Bot className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-display text-sm font-extrabold text-slate-900 dark:text-white">
+                      Agent Mode
+                    </span>
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${
+                        masterAgentMode
+                          ? 'bg-cyan-500/25 text-cyan-200'
+                          : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                      }`}
+                    >
+                      {masterAgentMode ? 'AUTONOMOUS ON' : 'OFF'}
+                    </span>
+                  </div>
+                  <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                    {masterAgentMode
+                      ? 'Full app locked to autonomous Plan → Code → Debug → Build execution'
+                      : 'Switch entire studio into autonomous multi-step Agent execution'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={masterAgentMode}
+                aria-label="Toggle Agent Mode"
+                onClick={() => onToggleMasterAgentMode?.()}
+                className={`relative inline-flex h-7 w-13 shrink-0 items-center rounded-full border transition-all ${
+                  masterAgentMode
+                    ? 'border-cyan-300/80 bg-gradient-to-r from-cyan-400 via-purple-500 to-fuchsia-500 shadow-[0_0_16px_rgba(34,211,238,0.55)]'
+                    : 'border-slate-300 bg-slate-200 dark:border-slate-700 dark:bg-slate-800'
+                }`}
+              >
+                <span
+                  className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                    masterAgentMode ? 'translate-x-7' : 'translate-x-1'
+                  }`}
+                />
               </button>
             </div>
 
